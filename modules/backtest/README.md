@@ -12,11 +12,15 @@ rounds; its name lookup contains these rounds only.
 
 ## Candle history size
 
-Market-data monitors configure their candle count individually. Backtests use the
-same `CandleCount` type, defaulting to 100, and keep it fixed for a complete run.
-Set `BatchBacktester.candleCount` or `StrategyAnalyser.candleCount` for standalone
-runs; both methods also accept an explicit count. For optimisation, set
-`OptimisationRound.candleCount`, for example:
+Market-data monitors and backtests use the same `CandleCount` type. Entries in
+`StrategyCatalogue` are included in batch runs by default and start with a
+single window of `CandleCount.Default` (100 candles). Set `includeInBatch = false` to skip a strategy.
+To compare window sizes for one strategy, set its entry's
+`batchCandleCounts = List(150, 250).map(CandleCount.fromUnsafe)`. Every batch
+period prints one row per configured count, in list order.
+
+`StrategyAnalyser.candleCount` and `OptimisationRound.candleCount` each default
+to 100. For example, an optimisation round can use 250 candles.
 
 ```scala
 import currexx.domain.market.CandleCount

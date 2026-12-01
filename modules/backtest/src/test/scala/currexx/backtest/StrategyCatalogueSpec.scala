@@ -60,8 +60,7 @@ class StrategyCatalogueSpec extends AnyWordSpec with Matchers {
         "s12_optimized"      -> TestStrategy.s12_optimized
       )
 
-      StrategyCatalogue.batch mustBe expected
-      BatchBacktester.strategies mustBe expected
+      StrategyCatalogue.batch.map(entry => entry.name -> entry.strategy) mustBe expected
     }
 
     "include every retained strategy in batch evaluation" in {

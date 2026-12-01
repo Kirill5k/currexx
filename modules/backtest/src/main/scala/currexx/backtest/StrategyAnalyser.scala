@@ -150,14 +150,14 @@ object StrategyAnalyser extends IOApp {
   }
 
   override def run(args: List[String]): IO[ExitCode] = {
-    val catalogue = BatchBacktester.strategies
-    val unknown   = args.filterNot(name => catalogue.exists(_._1 == name))
+    val catalogue = StrategyCatalogue.batch
+    val unknown   = args.filterNot(name => catalogue.exists(_.name == name))
     if (unknown.nonEmpty)
-      IO.println(s"Unknown strategy: ${unknown.mkString(", ")}. Known: ${catalogue.map(_._1).mkString(", ")}").as(ExitCode.Error)
+      IO.println(s"Unknown strategy: ${unknown.mkString(", ")}. Known: ${catalogue.map(_.name).mkString(", ")}").as(ExitCode.Error)
     else {
-      val selected = if (args.isEmpty) catalogue else catalogue.filter(kv => args.contains(kv._1))
+      val selected = if (args.isEmpty) catalogue else catalogue.filter(entry => args.contains(entry.name))
       selected
-        .traverse { case (name, strategy) => statsPerPair(strategy).map(stats => report(name, stats)) }
+        .traverse(entry => statsPerPair(entry.strategy).map(stats => report(entry.name, stats)))
         .flatMap(reports => IO.println("\n===== STRATEGY ANALYSIS =====\n" + reports.mkString("\n\n")))
         .as(ExitCode.Success)
     }

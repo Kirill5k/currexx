@@ -12,18 +12,13 @@ import org.typelevel.log4cats.slf4j.Slf4jLogger
 object BatchBacktester extends IOApp.Simple {
   inline given logger: Logger[IO] = Slf4jLogger.getLogger[IO]
 
-  /** The vals worth the runtime, including research candidates, with selection history recorded on each val.
-    */
-  val strategies: List[(String, TestStrategy)] = StrategyCatalogue.batch
-
   val riskSettings: RiskSettings = RiskSettings()
-  val candleCount: CandleCount   = CandleCount.fromUnsafe(250)
 
   def runOne(
       name: String,
       ts: TestStrategy,
       datasets: List[MarketDataProvider.Dataset],
-      candleCount: CandleCount = BatchBacktester.candleCount
+      candleCount: CandleCount
   ): IO[String] =
     Stream
       .emits(datasets)
@@ -65,8 +60,11 @@ object BatchBacktester extends IOApp.Simple {
     "searched 2023-07..2025-07 (24 months, in sample)"                      -> MarketDataProvider.majors1hSearched,
     "historical 2025-12..2026-06 (7 months, reused for s10_v2 development)" -> MarketDataProvider.majors1hHoldout
   ).traverse { case (label, datasets) =>
-    strategies
-      .traverse { case (name, strategy) => runOne(name, strategy, datasets) }
+    StrategyCatalogue
+      .batch
+      .flatTraverse { entry =>
+        entry.batchCandleCounts.traverse(count => runOne(entry.name, entry.strategy, datasets, count))
+      }
       .map(lines => s"--- $label ---\n${lines.mkString("\n")}")
   }.flatMap { sections =>
     IO.println(s"""

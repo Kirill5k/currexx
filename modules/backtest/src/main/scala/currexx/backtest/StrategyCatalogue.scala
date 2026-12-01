@@ -1,34 +1,36 @@
 package currexx.backtest
 
-/** Named strategy definitions with explicit batch membership and evaluation order.
-  *
-  * Keep batch membership and ordering explicit. StrategyCatalogueSpec checks completeness against every public TestStrategy definition.
-  */
-object StrategyCatalogue {
-  final case class Entry(name: String, strategy: TestStrategy, includeInBatch: Boolean)
+import currexx.domain.market.CandleCount
 
-  val entries: List[Entry] = List(
-    Entry("s2_optimized", TestStrategy.s2_optimized, includeInBatch = true),
-    Entry("s2_optimized_v2", TestStrategy.s2_optimized_v2, includeInBatch = true),
-    Entry("s2_optimized_v3", TestStrategy.s2_optimized_v3, includeInBatch = true),
-    Entry("s10", TestStrategy.s10, includeInBatch = true),
-    Entry("s10_optimized", TestStrategy.s10_optimized, includeInBatch = true),
-    Entry("s10_v2", TestStrategy.s10_v2, includeInBatch = true),
-    Entry("s5_optimized_v2", TestStrategy.s5_optimized_v2, includeInBatch = true),
-    Entry("s5_optimized_v3", TestStrategy.s5_optimized_v3, includeInBatch = true),
-    Entry("s1_v2_optimized", TestStrategy.s1_v2_optimized, includeInBatch = true),
-    Entry("s1_v2_optimized_v2", TestStrategy.s1_v2_optimized_v2, includeInBatch = true),
-    Entry("s4_optimized_v1", TestStrategy.s4_optimized_v1, includeInBatch = true),
-    Entry("s4_optimized_v2", TestStrategy.s4_optimized_v2, includeInBatch = true),
-    Entry("s6_optimized", TestStrategy.s6_optimized, includeInBatch = true),
-    Entry("s6", TestStrategy.s6, includeInBatch = true),
-    Entry("s13", TestStrategy.s13, includeInBatch = true),
-    Entry("s13_optimized", TestStrategy.s13_optimized, includeInBatch = true),
-    Entry("s12", TestStrategy.s12, includeInBatch = true),
-    Entry("s12_optimized", TestStrategy.s12_optimized, includeInBatch = true)
+/** Named strategy definitions in batch evaluation order, with optional exclusions and per-strategy candle counts. */
+object StrategyCatalogue {
+  final case class Entry(
+      name: String,
+      strategy: TestStrategy,
+      includeInBatch: Boolean = true,
+      batchCandleCounts: List[CandleCount] = List(CandleCount.Default)
   )
 
-  val batch: List[(String, TestStrategy)] = entries.collect { case Entry(name, strategy, true) =>
-    name -> strategy
-  }
+  val entries: List[Entry] = List(
+    Entry("s2_optimized", TestStrategy.s2_optimized),
+    Entry("s2_optimized_v2", TestStrategy.s2_optimized_v2),
+    Entry("s2_optimized_v3", TestStrategy.s2_optimized_v3),
+    Entry("s10", TestStrategy.s10),
+    Entry("s10_optimized", TestStrategy.s10_optimized),
+    Entry("s10_v2", TestStrategy.s10_v2),
+    Entry("s5_optimized_v2", TestStrategy.s5_optimized_v2),
+    Entry("s5_optimized_v3", TestStrategy.s5_optimized_v3),
+    Entry("s1_v2_optimized", TestStrategy.s1_v2_optimized),
+    Entry("s1_v2_optimized_v2", TestStrategy.s1_v2_optimized_v2),
+    Entry("s4_optimized_v1", TestStrategy.s4_optimized_v1),
+    Entry("s4_optimized_v2", TestStrategy.s4_optimized_v2),
+    Entry("s6_optimized", TestStrategy.s6_optimized),
+    Entry("s6", TestStrategy.s6),
+    Entry("s13", TestStrategy.s13),
+    Entry("s13_optimized", TestStrategy.s13_optimized),
+    Entry("s12", TestStrategy.s12),
+    Entry("s12_optimized", TestStrategy.s12_optimized)
+  )
+
+  val batch: List[Entry] = entries.filter(_.includeInBatch)
 }
