@@ -2,19 +2,19 @@ import sbt.*
 
 object Dependencies {
   object Versions {
-    val fs2            = "3.14.0"
+    val fs2            = "3.16.0"
     val cats           = "2.13.0"
     val commonScala    = "0.1.29"
     val mongo4cats     = "0.8.0"
     val pureConfig     = "0.17.11"
     val circe          = "0.14.17"
     val circeRefined   = "0.15.1"
-    val sttp4          = "4.1.2"
-    val logback        = "1.6.7"
+    val sttp4          = "4.1.4"
+    val logback        = "1.6.8"
     val log4cats       = "2.8.0"
     val bcrypt         = "4.3.0"
     val refined        = "0.11.4"
-    val tapir          = "1.14.1"
+    val tapir          = "1.14.2"
     val jwt            = "12.0.0"
     val cronUtils      = "9.2.1"
     val caffeine       = "3.3.1"
