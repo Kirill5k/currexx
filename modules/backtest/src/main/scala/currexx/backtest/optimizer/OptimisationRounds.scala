@@ -25,7 +25,7 @@ final case class OptimisationRound(
     target: OptimisationTarget = OptimisationTarget.Both,
     /** Named bounds apply only where that condition exists. Indicator-only rounds ignore rule bounds. */
     ruleBounds: RuleParameterBounds = RuleParameterBounds.default,
-    candleCount: CandleCount = CandleCount.Default
+    candleCount: CandleCount = CandleCount.fromUnsafe(150)
 )
 
 /** Shared search presets, independent of either entry point's execution and random generator. */
@@ -89,19 +89,17 @@ object OptimisationRounds:
         NamedStrategy("s5_optimized_v3", TestStrategy.s5_optimized_v3)
       )
     ),
-    Family("s10_v2", TestStrategy.s10_v2, runScga = true),
-    Family("s13", TestStrategy.s13, List(NamedStrategy("s13_optimized", TestStrategy.s13_optimized)), runScga = true),
+    Family("s10_v2", TestStrategy.s10_v2),
+    Family("s13", TestStrategy.s13, List(NamedStrategy("s13_optimized", TestStrategy.s13_optimized))),
     Family(
       "s1_v2_optimized",
       TestStrategy.s1_v2_optimized,
-      List(NamedStrategy("s1_v2_optimized_v2", TestStrategy.s1_v2_optimized_v2)),
-      runScga = true
+      List(NamedStrategy("s1_v2_optimized_v2", TestStrategy.s1_v2_optimized_v2))
     ),
     Family(
       "s12_optimized",
       TestStrategy.s12_optimized,
-      List(NamedStrategy("s12", TestStrategy.s12)),
-      runScga = true
+      List(NamedStrategy("s12", TestStrategy.s12))
     )
   )
 
