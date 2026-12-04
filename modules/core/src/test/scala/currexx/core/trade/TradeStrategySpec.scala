@@ -1,7 +1,5 @@
 package currexx.core.trade
 
-import currexx.core.market.LegacyMarketProfile.*
-
 import currexx.core.fixtures.Markets.*
 import currexx.core.market.{MarketProfile, MarketState, MomentumZone, PositionState, Reading}
 import currexx.core.trade.Rule.Condition
@@ -18,72 +16,38 @@ class TradeStrategySpec extends AnyWordSpec with Matchers {
   val anotherTradeAction: TradeAction  = TradeAction.OpenShort
   val closePositionAction: TradeAction = TradeAction.ClosePosition
 
-  val previousProfile: MarketProfile = MarketProfile.fromLegacy(MarketProfile.toLegacy(profile).copy(lastMomentumValue = Some(10.0)))
+  private val momentum               = IndicatorId.forValue(ValueRole.Momentum)
+  private val middleBandLine         = IndicatorId.forLine(ValueRole.ChannelMiddleBand)
+  val previousProfile: MarketProfile = profile.updated(momentum, Reading.Value(BigDecimal(10)))
   val trendChangedState: MarketState = state.copy(
-    profile = MarketProfile.fromLegacy(
-      MarketProfile
-        .toLegacy(profile)
-        .copy(
-          trend = Some(TrendState(Direction.Downward, ts)),
-          crossover = Some(CrossoverState(Direction.Downward, ts)),
-          momentum = Some(MomentumState(MomentumZone.Oversold, ts)),
-          volatility = Some(VolatilityState(VolatilityRegime.High, ts)),
-          lastMomentumValue = Some(20.0)
-        )
-    )
+    profile = profile
+      .updated(IndicatorId.Trend, Reading.Trend(Direction.Downward, ts))
+      .updated(IndicatorId.Crossover, Reading.Crossing(Direction.Downward, ts))
+      .updated(IndicatorId.MomentumZone, Reading.Zone(MomentumZone.Oversold, ts))
+      .updated(IndicatorId.VolatilityRegime, Reading.Regime(VolatilityRegime.High, ts))
+      .updated(momentum, Reading.Value(BigDecimal(20)))
   )
   val trendActiveForState: MarketState = trendChangedState.copy(
-    profile = MarketProfile.fromLegacy(
-      MarketProfile
-        .toLegacy(trendChangedState.profile)
-        .copy(
-          trend = trendChangedState.profile.trend().map(t => TrendState(t.direction, ts.minusSeconds(100)))
-        )
-    )
+    profile = trendChangedState.profile.updated(IndicatorId.Trend, Reading.Trend(Direction.Downward, ts.minusSeconds(100)))
   )
-  val momentumIsState: MarketState =
-    trendChangedState.copy(profile =
-      MarketProfile.fromLegacy(MarketProfile.toLegacy(trendChangedState.profile).copy(lastMomentumValue = Some(20.0)))
-    )
   val positionOpenForState: MarketState = trendChangedState.copy(
     currentPosition = Some(positionState.copy(openedAt = ts.minusSeconds(70)))
   )
   val noPositionState: MarketState    = trendChangedState.copy(currentPosition = None)
-  val momentumStillState: MarketState =
-    trendChangedState.copy(profile =
-      MarketProfile.fromLegacy(MarketProfile.toLegacy(trendChangedState.profile).copy(lastMomentumValue = Some(10.0)))
-    )
+  val momentumStillState: MarketState = trendChangedState.copy(
+    profile = trendChangedState.profile.updated(momentum, Reading.Value(BigDecimal(10)))
+  )
   val momentumEnteredState: MarketState = trendChangedState.copy(
-    profile = MarketProfile.fromLegacy(
-      MarketProfile.toLegacy(trendChangedState.profile).copy(momentum = Some(MomentumState(MomentumZone.Overbought, ts)))
-    )
+    profile = trendChangedState.profile.updated(IndicatorId.MomentumZone, Reading.Zone(MomentumZone.Overbought, ts))
   )
-  val crossoverOccurredState: MarketState = trendChangedState.copy(
-    profile = MarketProfile.fromLegacy(
-      MarketProfile.toLegacy(trendChangedState.profile).copy(crossover = Some(CrossoverState(Direction.Downward, ts)))
-    )
-  )
-
   val upperBandCrossedState: MarketState = trendChangedState.copy(
-    profile = MarketProfile.fromLegacy(
-      MarketProfile
-        .toLegacy(trendChangedState.profile)
-        .copy(lastBandCrossing = Some(BandCrossingState(Boundary.Upper, Direction.Upward, ts)))
-    )
+    profile = trendChangedState.profile.updated(IndicatorId.Band, Reading.BandCrossing(Boundary.Upper, Direction.Upward, ts))
   )
   val lowerBandCrossedState: MarketState = trendChangedState.copy(
-    profile = MarketProfile.fromLegacy(
-      MarketProfile
-        .toLegacy(trendChangedState.profile)
-        .copy(lastBandCrossing = Some(BandCrossingState(Boundary.Lower, Direction.Downward, ts)))
-    )
+    profile = trendChangedState.profile.updated(IndicatorId.Band, Reading.BandCrossing(Boundary.Lower, Direction.Downward, ts))
   )
   val priceCrossedLineState: MarketState = trendChangedState.copy(
-    profile = MarketProfile.fromLegacy(
-      MarketProfile
-        .toLegacy(trendChangedState.profile)
-        .copy(lastPriceLineCrossing = Some(PriceLineCrossingState(ValueRole.ChannelMiddleBand, Direction.Upward, ts)))
-    )
+    profile = trendChangedState.profile.updated(middleBandLine, Reading.Crossing(Direction.Upward, ts))
   )
 
   "Rule readiness" should {
@@ -114,8 +78,7 @@ class TradeStrategySpec extends AnyWordSpec with Matchers {
     }
 
     "withhold history conditions until comparable history exists" in {
-      val momentum = IndicatorId.forValue(ValueRole.Momentum)
-      val current  = state.copy(
+      val current = state.copy(
         profile = MarketProfile().updated(momentum, Reading.Value(BigDecimal("0.1"))),
         previousProfile = Some(MarketProfile()),
         invalidated = Set(momentum)
@@ -163,7 +126,7 @@ class TradeStrategySpec extends AnyWordSpec with Matchers {
 
     "evaluate CrossoverOccurred condition" in {
       val rule = Rule(tradeAction, Condition.CrossoverOccurred(Direction.Downward))
-      Rule.findTriggeredAction(List(rule), crossoverOccurredState, previousProfile) mustBe Some(tradeAction)
+      Rule.findTriggeredAction(List(rule), trendChangedState, previousProfile) mustBe Some(tradeAction)
     }
 
     "evaluate MomentumEntered condition" in {
@@ -178,7 +141,7 @@ class TradeStrategySpec extends AnyWordSpec with Matchers {
 
     "evaluate MomentumIs condition" in {
       val upwardRule = Rule(tradeAction, Condition.MomentumIs(Direction.Upward))
-      Rule.findTriggeredAction(List(upwardRule), momentumIsState, previousProfile) mustBe Some(tradeAction)
+      Rule.findTriggeredAction(List(upwardRule), trendChangedState, previousProfile) mustBe Some(tradeAction)
 
       val stillRule = Rule(anotherTradeAction, Condition.MomentumIs(Direction.Still))
       Rule.findTriggeredAction(List(stillRule), momentumStillState, previousProfile) mustBe Some(anotherTradeAction)
@@ -233,10 +196,8 @@ class TradeStrategySpec extends AnyWordSpec with Matchers {
     }
 
     "not trigger UpperBandCrossed when it's not a fresh event" in {
-      val prevProfile = MarketProfile.fromLegacy(
-        MarketProfile.toLegacy(previousProfile).copy(lastBandCrossing = Some(BandCrossingState(Boundary.Upper, Direction.Upward, ts)))
-      )
-      val rule = Rule(tradeAction, Condition.UpperBandCrossed(Direction.Upward))
+      val prevProfile = previousProfile.updated(IndicatorId.Band, Reading.BandCrossing(Boundary.Upper, Direction.Upward, ts))
+      val rule        = Rule(tradeAction, Condition.UpperBandCrossed(Direction.Upward))
       Rule.findTriggeredAction(List(rule), upperBandCrossedState, prevProfile) mustBe None
     }
 
@@ -251,10 +212,8 @@ class TradeStrategySpec extends AnyWordSpec with Matchers {
     }
 
     "not trigger LowerBandCrossed when it's not a fresh event" in {
-      val prevProfile = MarketProfile.fromLegacy(
-        MarketProfile.toLegacy(previousProfile).copy(lastBandCrossing = Some(BandCrossingState(Boundary.Lower, Direction.Downward, ts)))
-      )
-      val rule = Rule(tradeAction, Condition.LowerBandCrossed(Direction.Downward))
+      val prevProfile = previousProfile.updated(IndicatorId.Band, Reading.BandCrossing(Boundary.Lower, Direction.Downward, ts))
+      val rule        = Rule(tradeAction, Condition.LowerBandCrossed(Direction.Downward))
       Rule.findTriggeredAction(List(rule), lowerBandCrossedState, prevProfile) mustBe None
     }
 
@@ -274,13 +233,8 @@ class TradeStrategySpec extends AnyWordSpec with Matchers {
     }
 
     "not trigger PriceCrossedLine when it's not a fresh event" in {
-      val prevProfile =
-        MarketProfile.fromLegacy(
-          MarketProfile
-            .toLegacy(previousProfile)
-            .copy(lastPriceLineCrossing = Some(PriceLineCrossingState(ValueRole.ChannelMiddleBand, Direction.Upward, ts)))
-        )
-      val rule = Rule(tradeAction, Condition.PriceCrossedLine(ValueRole.ChannelMiddleBand, Direction.Upward))
+      val prevProfile = previousProfile.updated(middleBandLine, Reading.Crossing(Direction.Upward, ts))
+      val rule        = Rule(tradeAction, Condition.PriceCrossedLine(ValueRole.ChannelMiddleBand, Direction.Upward))
       Rule.findTriggeredAction(List(rule), priceCrossedLineState, prevProfile) mustBe None
     }
   }

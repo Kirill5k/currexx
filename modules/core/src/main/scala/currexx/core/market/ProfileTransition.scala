@@ -1,7 +1,7 @@
 package currexx.core.market
 
 import currexx.core.signal.SignalBatch
-import currexx.domain.signal.{Indicator, IndicatorId, ValueRole}
+import currexx.domain.signal.IndicatorId
 
 /** Pure transition applied against the latest optimistic-locking snapshot. */
 object ProfileTransition:
@@ -28,18 +28,10 @@ object ProfileTransition:
     state.profile.readings.keySet ++ state.previousProfile.toList.flatMap(_.readings.keySet)
 
   private def reconcile(state: MarketState, batch: SignalBatch): MarketState =
-    def canAdopt(id: IndicatorId): Boolean =
-      val unique       = batch.sources.values.count(i => IndicatorId.defaultFor(i).contains(id)) == 1
-      val momentumSafe = id != IndicatorId.forValue(ValueRole.Momentum) || !batch.sources.values.exists(
-        _.definition.isInstanceOf[Indicator.ThresholdCrossing]
-      )
-      state.configRevision.isEmpty && unique && momentumSafe
-
-    val unchanged                      = state.sources == batch.sources && state.configRevision.nonEmpty
-    def keep(id: IndicatorId): Boolean = batch.sources.get(id).exists { definition =>
-      state.sources.get(id).contains(definition) || (state.sources.isEmpty && canAdopt(id))
-    }
-    val dropped                                         = if unchanged then Set.empty[IndicatorId] else readingIds(state).filterNot(keep)
+    val unchanged = state.sources == batch.sources && state.configRevision.nonEmpty
+    val dropped   =
+      if unchanged then Set.empty[IndicatorId]
+      else readingIds(state).filterNot(id => batch.sources.get(id).exists(state.sources.get(id).contains))
     def retained(profile: MarketProfile): MarketProfile =
       if dropped.isEmpty then profile else profile.copy(readings = profile.readings -- dropped)
 

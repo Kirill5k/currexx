@@ -55,14 +55,12 @@ final private class LiveMarketStateRepository[F[_]](
       case Some(version) => Filter.eq(VersionField, version) && Filter.eq("createdAt", state.createdAt)
 
   override def save(state: MarketState): F[Boolean] =
-    val mirror                           = MarketProfile.legacyCompatible(state.sources)
-    def document(profile: MarketProfile) = MarketProfile.encode(profile, mirror).asJson.toBson.asJava
     collection
       .updateOne(
         userIdAndCurrencyPairEq(state.userId, state.currencyPair) && sameSnapshot(state),
         Update
-          .set("profile", document(state.profile))
-          .set("previousProfile", state.previousProfile.map(document))
+          .set("profile", state.profile)
+          .set("previousProfile", state.previousProfile)
           .set("configRevision", state.configRevision)
           .set("interval", state.interval)
           .set("invalidated", state.invalidated.toList.map(_.value))

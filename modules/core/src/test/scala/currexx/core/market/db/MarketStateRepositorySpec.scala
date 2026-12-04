@@ -8,18 +8,7 @@ import cats.syntax.traverse.*
 import currexx.core.common.action.Action
 import currexx.core.common.db.Repository
 import currexx.core.fixtures.{Markets, Processing, Signals, Trades, Users}
-import currexx.core.market.LegacyMarketProfile.*
-import currexx.core.market.{
-  LegacyMarketProfile,
-  MarketProfile,
-  MarketProfileUpdater,
-  MarketService,
-  MarketState,
-  PositionState,
-  ProfileTransition,
-  Reading
-}
-import currexx.core.settings.{SignalSettings, StrategyConfiguration}
+import currexx.core.market.{MarketProfile, MarketService, MarketState, PositionState, ProfileTransition, Reading}
 import currexx.core.signal.SignalBatch
 import currexx.core.trade.BrokerPosition
 import currexx.core.{MockActionDispatcher, MongoSpec}
@@ -33,7 +22,6 @@ import mongo4cats.circe.given
 import mongo4cats.client.MongoClient
 import mongo4cats.database.MongoDatabase
 import mongo4cats.operations.{Filter, Update}
-import org.bson.BsonDocument
 import org.typelevel.log4cats.Logger
 import org.typelevel.log4cats.slf4j.Slf4jLogger
 
@@ -77,9 +65,36 @@ class MarketStateRepositorySpec extends MongoSpec {
         }
       }
 
-      "preserve candle cursors across downgrade, position repair and upgrade without replaying the candle" in withEmbeddedMongoDb { db =>
-        val legacy = initial.copy(
-          profile = Markets.profile,
+      "replace both snapshots with readings-only documents on a full save" in withEmbeddedMongoDb { db =>
+        val previous = MarketProfile().updated(IndicatorId.Trend, Reading.Trend(Direction.Downward, ts.minusSeconds(3600)))
+        val state    = initial.copy(
+          profile = MarketProfile().updated(IndicatorId.Trend, Reading.Trend(Direction.Upward, ts)),
+          previousProfile = Some(previous),
+          configRevision = Some(0L),
+          sources = Map(IndicatorId.Trend -> Processing.sources(IndicatorId.Trend))
+        )
+        val filter = Filter.eq("userId", Users.uid.toObjectId)
+        (for
+          repo       <- MarketStateRepository.make(db)
+          _          <- repo.save(state)
+          collection <- db.getCollection(Repository.Collection.MarketState)
+          _          <- collection.updateOne(filter, Update.set("profile.extra", true).set("previousProfile.extra", true))
+          stored     <- repo.find(Users.uid, Markets.gbpeur)
+          accepted   <- repo.save(stored.get)
+          raw        <- collection.find(filter).first
+          loaded     <- repo.find(Users.uid, Markets.gbpeur)
+        yield (accepted, raw, loaded)).map { (accepted, raw, loaded) =>
+          accepted mustBe true
+          val document = raw.get.asJson.hcursor
+          document.downField("profile").keys.map(_.toSet) mustBe Some(Set("readings"))
+          document.downField("previousProfile").keys.map(_.toSet) mustBe Some(Set("readings"))
+          loaded.map(_.withTime(ts)) mustBe Some(state.copy(version = Some(2L)))
+        }
+      }
+
+      "preserve candle cursors through position updates and entry price reconciliation" in withEmbeddedMongoDb { db =>
+        val state = initial.copy(
+          profile = MarketProfile().updated(IndicatorId.Trend, Reading.Trend(Direction.Upward, ts)),
           configRevision = Some(0L),
           lastCandleTime = Some(ts),
           lastTimeStateCandle = Some(ts),
@@ -89,12 +104,7 @@ class MarketStateRepositorySpec extends MongoSpec {
         val dispatcher = MockActionDispatcher[IO]
         (for
           repo       <- MarketStateRepository.make(db)
-          _          <- repo.save(legacy)
-          collection <- db.getCollection(Repository.Collection.MarketState)
-          _          <- collection.updateOne(
-            Filter.eq("userId", Users.uid.toObjectId),
-            Update.set("profile", BsonDocument.parse(MarketProfile.toLegacy(legacy.profile).asJson.noSpaces))
-          )
+          _          <- repo.save(state)
           service    <- MarketService.make[IO](repo, dispatcher, Processing.fixed)
           _          <- service.processTradeOrderPlacement(Trades.order.copy(time = ts))
           positioned <- service.getState(Users.uid, Markets.gbpeur)
@@ -104,55 +114,15 @@ class MarketStateRepositorySpec extends MongoSpec {
           sameActions = dispatcher.submittedActions.toList
           _          <- service.processSignals(Users.uid, Markets.gbpeur, Processing.batch(List(signal.copy(time = ts.plusSeconds(3600)))))
           nextCandle <- service.getState(Users.uid, Markets.gbpeur)
-        yield (positioned, sameCandle, sameActions, nextCandle)).map { (positioned, same, actions, next) =>
-          positioned.profile.readings mustBe empty
-          same.profile.readings mustBe empty
-          same.invalidated must contain(IndicatorId.Trend)
-          same.lastCandleTime mustBe Some(ts)
-          same.lastTimeStateCandle mustBe Some(ts)
-          same.currentPosition.flatMap(_.openPrice) mustBe Some(BigDecimal("1.25"))
-          actions mustBe empty
-          next.profile.trend() mustBe Some(Reading.Trend(Direction.Downward, ts.plusSeconds(3600)))
-          next.sources(IndicatorId.Trend) mustBe signal.triggeredBy
+        yield (sameCandle, sameActions, nextCandle)).map { (sameCandle, sameActions, nextCandle) =>
+          sameCandle.profile mustBe state.profile
+          sameCandle.lastCandleTime mustBe Some(ts)
+          sameCandle.lastTimeStateCandle mustBe Some(ts)
+          sameCandle.currentPosition.flatMap(_.openPrice) mustBe Some(BigDecimal("1.25"))
+          sameActions mustBe empty
+          nextCandle.profile.trend() mustBe Some(Reading.Trend(Direction.Downward, ts.plusSeconds(3600)))
+          nextCandle.previousProfile mustBe Some(state.profile)
           dispatcher.submittedActions mustBe List(Action.ProcessMarketStateUpdate(Users.uid, Markets.gbpeur))
-        }
-      }
-
-      "detect a downgrade writer and rebuild on upgrade even when the settings revision did not change" in withEmbeddedMongoDb { db =>
-        val signal  = Signals.trend(Direction.Upward, time = ts)
-        val profile = MarketProfileUpdater.update(MarketProfile(), signal)
-        val state   = initial.copy(profile = profile, configRevision = Some(0L))
-        (for
-          repo       <- MarketStateRepository.make(db)
-          _          <- repo.save(state)
-          collection <- db.getCollection(Repository.Collection.MarketState)
-          mirrored   <- collection.find(Filter.eq("userId", Users.uid.toObjectId)).first
-          _          <- collection.updateOne(
-            Filter.eq("userId", Users.uid.toObjectId),
-            Update.set("profile", BsonDocument.parse(MarketProfile.toLegacy(profile).asJson.noSpaces))
-          )
-          old <- repo.find(Users.uid, Markets.gbpeur)
-          changed = Processing.indicators.map {
-            case i: Indicator.TrendChangeDetection => i.copy(transformation = ValueTransformation.EMA(30))
-            case i                                 => i
-          }
-          config = StrategyConfiguration(
-            0L,
-            changed.flatMap(i => i.resolvedId.map(_ -> i)).toMap,
-            Some(SignalSettings(changed)),
-            None
-          )
-          runtime = Processing.runtime(_ => IO.pure(config))
-          service <- MarketService.make[IO](repo, MockActionDispatcher[IO], runtime)
-          _       <- service.processSignals(Users.uid, Markets.gbpeur, Processing.batch(Nil).copy(sources = config.sources))
-          rebuilt <- repo.find(Users.uid, Markets.gbpeur)
-        yield (mirrored, old, rebuilt)).map { (mirrored, old, rebuilt) =>
-          mirrored.get.asJson.hcursor.downField("profile").downField("trend").succeeded mustBe true
-          old.get.profile.readings mustBe empty
-          old.flatMap(_.configRevision) mustBe Some(0L)
-          rebuilt.get.profile.readings mustBe empty
-          rebuilt.get.invalidated must contain(IndicatorId.Trend)
-          rebuilt.get.sources must not be empty
         }
       }
 
@@ -238,14 +208,14 @@ class MarketStateRepositorySpec extends MongoSpec {
 
       "save a state stored before versioning as version 0" in withEmbeddedMongoDb { db =>
         val result = for
-          repo     <- MarketStateRepository.make(db)
-          legacy   <- storeLegacyState(db, repo)
-          accepted <- repo.save(legacy.copy(profile = Markets.profile))
-          res      <- repo.find(Users.uid, Markets.gbpeur)
-        yield (legacy, accepted, res)
+          repo        <- MarketStateRepository.make(db)
+          unversioned <- storeUnversionedState(db, repo)
+          accepted    <- repo.save(unversioned.copy(profile = Markets.profile))
+          res         <- repo.find(Users.uid, Markets.gbpeur)
+        yield (unversioned, accepted, res)
 
-        result.map { case (legacy, accepted, res) =>
-          legacy.version mustBe Some(0)
+        result.map { case (unversioned, accepted, res) =>
+          unversioned.version mustBe Some(0)
           accepted mustBe true
           res.flatMap(_.version) mustBe Some(1)
           res.map(_.profile) mustBe Some(Markets.profile)
@@ -254,11 +224,11 @@ class MarketStateRepositorySpec extends MongoSpec {
 
       "not recreate a state stored before versioning from a snapshot read before its deletion" in withEmbeddedMongoDb { db =>
         val result = for
-          repo     <- MarketStateRepository.make(db)
-          legacy   <- storeLegacyState(db, repo)
-          _        <- repo.delete(Users.uid, Markets.gbpeur)
-          accepted <- repo.save(legacy.copy(profile = Markets.profile))
-          res      <- repo.find(Users.uid, Markets.gbpeur)
+          repo        <- MarketStateRepository.make(db)
+          unversioned <- storeUnversionedState(db, repo)
+          _           <- repo.delete(Users.uid, Markets.gbpeur)
+          accepted    <- repo.save(unversioned.copy(profile = Markets.profile))
+          res         <- repo.find(Users.uid, Markets.gbpeur)
         yield (accepted, res)
 
         result.map { case (accepted, res) =>
@@ -350,7 +320,7 @@ class MarketStateRepositorySpec extends MongoSpec {
         result.map { case (trendState, state) =>
           trendState.flatMap(_.lastCandleTime) mustBe Some(completedCandle)
           state.flatMap(_.lastCandleTime) mustBe Some(followingCandle)
-          state.flatMap(s => MarketProfile.toLegacy(s.profile).lastClosePrice) mustBe Some(BigDecimal("1.25"))
+          state.flatMap(s => s.profile.number(IndicatorId.forValue(ValueRole.Price))) mustBe Some(BigDecimal("1.25"))
           state.flatMap(_.profile.trend()) mustBe Some(Reading.Trend(Direction.Upward, trendSignal.time))
           dispatcher.submittedActions.toList mustBe List.fill(3)(Action.ProcessMarketStateUpdate(Users.uid, Markets.gbpeur))
         }
@@ -366,8 +336,10 @@ class MarketStateRepositorySpec extends MongoSpec {
           repo <- MarketStateRepository.make(db)
           _    <- repo.save(
             initial.copy(
-              profile = MarketProfile.fromLegacy(LegacyMarketProfile(trend = Some(TrendState(Direction.Upward, ts)))),
-              lastCandleTime = Some(ts)
+              profile = MarketProfile().updated(IndicatorId.Trend, Reading.Trend(Direction.Upward, ts)),
+              lastCandleTime = Some(ts),
+              configRevision = Some(0L),
+              sources = Processing.sources
             )
           )
           _            <- repo.update(Users.uid, Markets.gbpeur, Some(PositionState(TradeOrder.Position.Buy, ts)))
@@ -458,7 +430,7 @@ class MarketStateRepositorySpec extends MongoSpec {
 
         result.map { state =>
           state.flatMap(_.profile.trend()) mustBe Some(Reading.Trend(Direction.Downward, olderTime))
-          state.flatMap(s => MarketProfile.toLegacy(s.profile).lastClosePrice) mustBe Some(BigDecimal("1.25"))
+          state.flatMap(s => s.profile.number(IndicatorId.forValue(ValueRole.Price))) mustBe Some(BigDecimal("1.25"))
           state.flatMap(_.lastCandleTime) mustBe Some(laterTime)
         }
       }
@@ -469,7 +441,11 @@ class MarketStateRepositorySpec extends MongoSpec {
         val result      = for
           realRepo <- MarketStateRepository.make(db)
           _        <- realRepo.save(
-            initial.copy(profile = MarketProfile.fromLegacy(LegacyMarketProfile(trend = Some(TrendState(Direction.Upward, ts)))))
+            initial.copy(
+              profile = MarketProfile().updated(IndicatorId.Trend, Reading.Trend(Direction.Upward, ts)),
+              configRevision = Some(0L),
+              sources = Processing.sources
+            )
           )
           _       <- realRepo.update(Users.uid, Markets.gbpeur, Some(PositionState(TradeOrder.Position.Buy, ts)))
           repo    <- interceptFirstSave(realRepo)(realRepo.update(Users.uid, Markets.gbpeur, Some(replacement)).void)
@@ -576,13 +552,13 @@ class MarketStateRepositorySpec extends MongoSpec {
 
   extension (s: MarketState) def withTime(ts: Instant): MarketState = s.copy(createdAt = ts, lastUpdatedAt = ts)
 
-  private def storeLegacyState(db: MongoDatabase[IO], repo: MarketStateRepository[IO]): IO[MarketState] =
+  private def storeUnversionedState(db: MongoDatabase[IO], repo: MarketStateRepository[IO]): IO[MarketState] =
     for
-      _          <- repo.update(Users.uid, Markets.gbpeur, None)
-      collection <- db.getCollection(Repository.Collection.MarketState)
-      _          <- collection.updateOne(Filter.eq("userId", Users.uid.toObjectId), Update.unset("version"))
-      legacy     <- repo.find(Users.uid, Markets.gbpeur)
-    yield legacy.get
+      _           <- repo.update(Users.uid, Markets.gbpeur, None)
+      collection  <- db.getCollection(Repository.Collection.MarketState)
+      _           <- collection.updateOne(Filter.eq("userId", Users.uid.toObjectId), Update.unset("version"))
+      unversioned <- repo.find(Users.uid, Markets.gbpeur)
+    yield unversioned.get
 
   private def weekendData(reopenedAt: Instant) =
     Markets.timeSeriesData.copy(prices = NonEmptyList.of(Markets.priceRange.copy(time = reopenedAt), Markets.priceRange.copy(time = ts)))

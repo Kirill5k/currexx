@@ -857,8 +857,7 @@ object TestStrategy {
         upperBoundary = 66.0,
         lowerBoundary = 30.0
       ),
-      // Last, so this owns lastMomentumValue rather than the ThresholdCrossing above it, which only writes on a crossing.
-      // MomentumIs reads it to tell a turn from a drift. The length barely matters: RSX 5, 8 and 12 all agree on direction
+      // MomentumIs compares successive readings from this tracker. RSX lengths 5, 8 and 12 agree on direction
       // bar to bar and score identically.
       Indicator.ValueTracking(
         role = ValueRole.Momentum,

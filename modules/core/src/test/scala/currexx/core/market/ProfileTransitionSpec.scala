@@ -74,7 +74,7 @@ class ProfileTransitionSpec extends AnyWordSpec with Matchers with OptionValues:
       fires(Rule.Condition.ValueIs(ValueRole.Momentum, Rule.Operator.GreaterThan, 0, slow.resolvedId), state.copy(profile = p)) mustBe false
     }
 
-    "retain the legacy JSON for unnamed indicator and rule definitions" in {
+    "omit optional indicator references from unnamed indicator and rule definitions" in {
       (cmf: Indicator).asJson.hcursor.downField("id").succeeded mustBe false
       (Rule.Condition.MomentumIs(Direction.Upward): Rule.Condition).asJson.hcursor.downField("of").succeeded mustBe false
       decode[Indicator]((cmf: Indicator).asJson.noSpaces) mustBe Right(cmf)
@@ -118,7 +118,7 @@ class ProfileTransitionSpec extends AnyWordSpec with Matchers with OptionValues:
       result.outcome mustBe ProfileTransition.Outcome.Unchanged
     }
 
-    "not repeat a closure adjustment persisted by the old pipeline before its signals" in {
+    "apply signals without repeating an already persisted closure adjustment" in {
       val at      = time.plusSeconds(3600)
       val shifted = state.copy(lastTimeStateCandle = Some(at))
       val update  = signal(cmf, Condition.ValueUpdated(ValueRole.Momentum, BigDecimal("0.3")))
@@ -141,12 +141,12 @@ class ProfileTransitionSpec extends AnyWordSpec with Matchers with OptionValues:
       result.invalidated must contain(momentum)
     }
 
-    "discard a legacy momentum slot when a threshold could have written it" in {
-      val old = MarketState
-        .initial(Users.uid, Markets.gbpeur, time)
-        .copy(profile = MarketProfile.fromLegacy(LegacyMarketProfile(lastMomentumValue = Some(BigDecimal(85)))))
-      val result = ProfileTransition(old, batch()).state
+    "discard readings without a matching source definition" in {
+      val result = ProfileTransition(state.copy(configRevision = None, sources = Map.empty), batch()).state
+      result.profile.trend() mustBe None
       result.profile.number(momentum) mustBe None
+      result.previousProfile.value.number(momentum) mustBe None
+      result.invalidated must contain(IndicatorId.Trend)
       result.invalidated must contain(momentum)
     }
 

@@ -1,9 +1,6 @@
 package currexx.core.trade
 
-import currexx.core.market.LegacyMarketProfile.*
-
 import currexx.core.fixtures.Processing
-import currexx.core.market.LegacyMarketProfile
 import cats.data.NonEmptyList
 import cats.effect.IO
 import currexx.clients.broker.{BrokerClient, BrokerParameters}
@@ -13,7 +10,7 @@ import currexx.core.common.action.{Action, ActionDispatcher}
 import currexx.core.settings.StrategyRuntime
 import currexx.core.common.http.SearchParams
 import currexx.core.fixtures.{Markets, Settings, Trades, Users}
-import currexx.core.market.MarketProfile
+import currexx.core.market.{MarketProfile, Reading}
 import currexx.core.trade.db.{OrderStatusRepository, TradeOrderRepository, TradeSettingsRepository}
 import kirill5k.common.cats.test.IOWordSpec
 import currexx.domain.errors.AppError
@@ -649,7 +646,7 @@ class TradeServiceSpec extends IOWordSpec {
     }
 
     "processMarketStateUpdate" should {
-      val marketProfile = MarketProfile.fromLegacy(LegacyMarketProfile(trend = Some(TrendState(Direction.Downward, Markets.ts))))
+      val marketProfile = MarketProfile().updated(IndicatorId.Trend, Reading.Trend(Direction.Downward, Markets.ts))
       val state         = Markets.state
         .copy(
           configRevision = Some(0L),

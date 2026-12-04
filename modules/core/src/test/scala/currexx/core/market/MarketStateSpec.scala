@@ -1,14 +1,12 @@
 package currexx.core.market
 
-import currexx.core.market.LegacyMarketProfile.*
-
 import cats.data.NonEmptyList
 import currexx.core.fixtures.{Markets, Processing, Users}
 import currexx.calculations.MomentumOscillators
 import currexx.core.signal.SignalDetector
 import currexx.core.trade.{Rule, TradeAction}
 import currexx.domain.market.{PriceRange, TradeOrder}
-import currexx.domain.signal.{Boundary, Condition, Direction, Indicator, ValueRole, ValueSource, ValueTransformation}
+import currexx.domain.signal.{Boundary, Condition, Direction, Indicator, IndicatorId, ValueRole, ValueSource, ValueTransformation}
 import org.scalatest.OptionValues
 import org.scalatest.matchers.must.Matchers
 import org.scalatest.wordspec.AnyWordSpec
@@ -25,7 +23,7 @@ class MarketStateSpec extends AnyWordSpec with Matchers with OptionValues {
   val state: MarketState = MarketState
     .initial(Users.uid, Markets.gbpeur, ts)
     .copy(
-      profile = MarketProfile.fromLegacy(LegacyMarketProfile(trend = Some(TrendState(Direction.Upward, ts)))),
+      profile = MarketProfile().updated(IndicatorId.Trend, Reading.Trend(Direction.Upward, ts)),
       lastCandleTime = Some(ts)
     )
 
@@ -51,24 +49,22 @@ class MarketStateSpec extends AnyWordSpec with Matchers with OptionValues {
       transformed(1) must be >= indicator.upperBoundary
       transformed.head must be <= indicator.lowerBoundary
 
-      val previous = state.copy(
-        currentPosition = Some(PositionState(TradeOrder.Position.Sell, ts)),
-        profile = MarketProfile.fromLegacy(
-          MarketProfile
-            .toLegacy(state.profile)
-            .copy(
-              momentum = Some(MomentumState(MomentumZone.Overbought, ts)),
-              lastMomentumValue = Some(BigDecimal.valueOf(transformed(1)))
-            )
-        )
-      )
       val signal = SignalDetector.pure.detect(Users.uid, data)(indicator).head
       signal.condition mustBe Condition.ThresholdCrossing(30.0, BigDecimal.valueOf(transformed.head), Direction.Downward, Boundary.Lower)
 
-      val batch   = Processing.batch(List(signal)).copy(sources = Processing.sources.updated(indicator.resolvedId.get, indicator))
+      val momentum = IndicatorId.forValue(ValueRole.Momentum)
+      val batch    = Processing.batch(List(signal)).copy(sources = Processing.sources.updated(indicator.resolvedId.value, indicator))
+      val previous = state.copy(
+        currentPosition = Some(PositionState(TradeOrder.Position.Sell, ts)),
+        configRevision = Some(batch.revision),
+        sources = batch.sources - momentum,
+        profile = state.profile
+          .updated(IndicatorId.MomentumZone, Reading.Zone(MomentumZone.Overbought, ts))
+          .updated(momentum, Reading.Value(BigDecimal.valueOf(transformed(1))))
+      )
       val updated = ProfileTransition(previous, batch).state
       updated.profile.momentum() mustBe Some(Reading.Zone(MomentumZone.Oversold, candleTime))
-      MarketProfile.toLegacy(updated.profile).lastMomentumValue mustBe None
+      updated.profile.number(momentum) mustBe None
       updated.previousProfile.flatMap(_.momentum()) mustBe previous.profile.momentum()
 
       val exitRule = Rule(
@@ -84,16 +80,14 @@ class MarketStateSpec extends AnyWordSpec with Matchers with OptionValues {
   }
 
   "MarketState.adjustForMarketClosure" should {
-    val profile = MarketProfile.fromLegacy(
-      LegacyMarketProfile(
-        trend = Some(TrendState(Direction.Upward, ts)),
-        momentum = Some(MomentumState(MomentumZone.Overbought, ts)),
-        crossover = Some(CrossoverState(Direction.Upward, ts)),
-        lastBandCrossing = Some(BandCrossingState(Boundary.Upper, Direction.Upward, ts)),
-        lastPriceLineCrossing = Some(PriceLineCrossingState(ValueRole.Price, Direction.Upward, ts)),
-        lastClosePrice = Some(BigDecimal("1.25"))
-      )
-    )
+    val price   = IndicatorId.forValue(ValueRole.Price)
+    val line    = IndicatorId.forLine(ValueRole.Price)
+    val profile = state.profile
+      .updated(IndicatorId.MomentumZone, Reading.Zone(MomentumZone.Overbought, ts))
+      .updated(IndicatorId.Crossover, Reading.Crossing(Direction.Upward, ts))
+      .updated(IndicatorId.Band, Reading.BandCrossing(Boundary.Upper, Direction.Upward, ts))
+      .updated(line, Reading.Crossing(Direction.Upward, ts))
+      .updated(price, Reading.Value(BigDecimal("1.25")))
     val withPosition = state.copy(profile = profile, currentPosition = Some(PositionState(TradeOrder.Position.Buy, ts)))
 
     "shift timestamps, clear crossings and record the candle after a market closure" in {
@@ -101,17 +95,10 @@ class MarketStateSpec extends AnyWordSpec with Matchers with OptionValues {
 
       withPosition.adjustForMarketClosure(gap, reopenedAt) mustBe (
         withPosition.copy(
-          profile = MarketProfile.fromLegacy(
-            MarketProfile
-              .toLegacy(profile)
-              .copy(
-                trend = Some(TrendState(Direction.Upward, shiftedAt)),
-                momentum = Some(MomentumState(MomentumZone.Overbought, shiftedAt)),
-                crossover = None,
-                lastBandCrossing = None,
-                lastPriceLineCrossing = None
-              )
-          ),
+          profile = MarketProfile()
+            .updated(IndicatorId.Trend, Reading.Trend(Direction.Upward, shiftedAt))
+            .updated(IndicatorId.MomentumZone, Reading.Zone(MomentumZone.Overbought, shiftedAt))
+            .updated(price, Reading.Value(BigDecimal("1.25"))),
           currentPosition = Some(PositionState(TradeOrder.Position.Buy, shiftedAt))
         )
       )
@@ -120,14 +107,9 @@ class MarketStateSpec extends AnyWordSpec with Matchers with OptionValues {
     "leave state confirmed after the market reopened untouched" in {
       val later = reopenedAt.plusSeconds(60)
       val fresh = withPosition.copy(
-        profile = MarketProfile.fromLegacy(
-          MarketProfile
-            .toLegacy(profile)
-            .copy(
-              trend = Some(TrendState(Direction.Downward, later)),
-              crossover = Some(CrossoverState(Direction.Downward, later))
-            )
-        ),
+        profile = profile
+          .updated(IndicatorId.Trend, Reading.Trend(Direction.Downward, later))
+          .updated(IndicatorId.Crossover, Reading.Crossing(Direction.Downward, later)),
         currentPosition = Some(PositionState(TradeOrder.Position.Sell, later))
       )
 
