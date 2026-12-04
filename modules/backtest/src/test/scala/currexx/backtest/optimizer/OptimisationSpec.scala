@@ -168,7 +168,7 @@ class OptimisationSpec extends IOWordSpec {
         val (path, content) = reports.head
         path.fileName.toString must startWith("ga-optimisation-")
         content must include(s"# Genetic Algorithm Run: $label")
-        content.linesIterator.takeWhile(_ != "## Final Results").toList must contain("Candle count: 100")
+        content.linesIterator.takeWhile(_ != "## Final Results").toList must contain("Candle count: 150")
         content must include(s"**Target:** ${strategy.indicator}")
         content must include(s"Base candidate: ${strategy.asJson.noSpaces}")
         content must include(s"**Parameters:** $params")

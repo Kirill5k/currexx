@@ -67,20 +67,14 @@ class OptimiserSpec extends AnyWordSpec with Matchers {
       resolved.flatMap(_.effective).map(_.indicator).distinct must have size 3
     }
 
-    "give every family two GA rounds and add SCGA only for enabled families" in {
-      val rounds         = Optimiser.rounds
-      val byStrategy     = rounds.groupBy(_.strategy)
-      val scgaStrategies = Set(
-        TestStrategy.s10_v2,
-        TestStrategy.s13,
-        TestStrategy.s1_v2_optimized,
-        TestStrategy.s12_optimized
-      )
+    "give every family two GA rounds and one SCGA round by default" in {
+      val rounds                  = Optimiser.rounds
+      val byStrategy              = rounds.groupBy(_.strategy)
       val gaParametersWithShuffle = Optimiser.gaParameters.copy(shuffle = true, initialOversampling = 3)
       val emptyStats              = List(OrderStats())
 
-      rounds must have size 22
-      rounds.map(_.name).distinct must have size 22
+      rounds must have size 27
+      rounds.map(_.name).distinct must have size 27
       byStrategy.keySet mustBe Set(
         TestStrategy.s2_optimized,
         TestStrategy.s10_optimized,
@@ -92,13 +86,15 @@ class OptimiserSpec extends AnyWordSpec with Matchers {
         TestStrategy.s1_v2_optimized,
         TestStrategy.s12_optimized
       )
-      byStrategy.foreach { case (strategy, familyRounds) =>
-        val expected: List[Parameters.GA | Parameters.SCGA] = List(Optimiser.gaParameters, gaParametersWithShuffle) :::
-          Option.when(scgaStrategies.contains(strategy))(Parameters.SCGA.from(gaParametersWithShuffle)).toList
-        familyRounds.map(_.parameters) mustBe expected
+      byStrategy.values.foreach { familyRounds =>
+        familyRounds.map(_.parameters) mustBe List(
+          Optimiser.gaParameters,
+          gaParametersWithShuffle,
+          Parameters.SCGA.from(gaParametersWithShuffle)
+        )
         familyRounds.head.name must endWith("_ga_refine")
         familyRounds(1).name must endWith("_ga_explore")
-        familyRounds.drop(2).foreach(_.name must endWith("_scga_explore"))
+        familyRounds(2).name must endWith("_scga_explore")
       }
       Optimiser.gaParameters mustBe Parameters.GA(300, 150, 0.7, 0.1, 0.02, shuffle = false)
       rounds.foreach { round =>

@@ -44,7 +44,7 @@ object OptimisationRounds:
       strategy: TestStrategy,
       extraSeeds: List[NamedStrategy] = Nil,
       // Include one additional SCGA exploration round.
-      runScga: Boolean = false
+      runScga: Boolean = true
   ):
     def toRound(params: Parameters.GA | Parameters.SCGA, mode: String): OptimisationRound =
       OptimisationRound(
