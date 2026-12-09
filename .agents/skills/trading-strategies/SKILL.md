@@ -336,9 +336,10 @@ split matters to the decision. Note the double space after `holdout …:` that a
 invent metrics — these figures come from `BatchBacktester` and nowhere else, and older vals carry
 pre-cost-model numbers explicitly marked as not comparable.
 
-The cost model is real: a 0.8 pip spread plus 0.1 pip slippage per side — one pip per round trip,
+The cost model is real: a 1.4 pip spread plus 0.1 pip slippage per side — 1.6 pips per round trip,
 charged once per completed trade at the exit price — on 0.1 lots against a 10,000 balance. It is why
-a variant that trades more often can look better on `gross` and worse on `net`.
+a variant that trades more often can look better on `gross` and worse on `net`. Figures recorded
+before 2026-12-09 used a 0.8 pip spread, one pip per round trip, and are not comparable to later ones.
 
 ### Reading it honestly
 

@@ -87,6 +87,9 @@ final case class TestStrategy(
   *
   * Version suffixes record only that a val once needed distinguishing from something; the report filename in each comment is the stable
   * link back; each evaluation line must be read with its selection history.
+  *
+  * Every net, expectancy and cost figure recorded here before 2026-12-09 used 1.0 pip per round trip. The model now charges 1.6 pips, so
+  * those figures are not comparable to a new `BatchBacktester` run until they are measured again.
   */
 object TestStrategy {
 

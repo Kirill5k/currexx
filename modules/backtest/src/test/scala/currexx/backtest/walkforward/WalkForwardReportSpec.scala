@@ -96,7 +96,7 @@ class WalkForwardReportSpec extends IOWordSpec {
       manifest.downField("search").downField("parameters").get[Int]("populationSize") mustBe Right(2)
       manifest.downField("search").get[String]("scoring").toOption.get must include("Consistent")
       manifest.downField("simulation").get[BigDecimal]("initialBalancePerPair") mustBe Right(BigDecimal(10000))
-      manifest.downField("simulation").get[BigDecimal]("spreadPips") mustBe Right(BigDecimal("0.8"))
+      manifest.downField("simulation").get[BigDecimal]("spreadPips") mustBe Right(BigDecimal("1.4"))
       manifest.downField("schedule").focus.flatMap(_.asArray).get must have size 5
       manifest.downField("sourceFiles").downArray.get[String]("sha256") mustBe Right("a" * 64)
       val frozen = WalkForwardReportRenderer.frozen(window, 42L, selection).hcursor

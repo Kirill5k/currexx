@@ -11,8 +11,10 @@ import eu.timepit.refined.types.numeric.{NonNegBigDecimal, PosBigDecimal}
 import java.time.Instant
 import scala.math.sqrt
 
+// A round trip costs spreadPips + 2 * slippagePipsPerSide = 1.6 pips. Live Oanda fills on the five USD majors (Oct-Dec 2026,
+// 405 trades) cost 1.53 pips against the signal-candle close, and 0.4 to 1.8 pips by account.
 final case class TransactionCosts(
-    spreadPips: NonNegBigDecimal = BigDecimal("0.8"),
+    spreadPips: NonNegBigDecimal = BigDecimal("1.4"),
     slippagePipsPerSide: NonNegBigDecimal = BigDecimal("0.1"),
     commissionPerTrade: NonNegBigDecimal = BigDecimal(0)
 )
