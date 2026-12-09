@@ -42,7 +42,7 @@ class OptimisationSpec extends IOWordSpec {
   )
 
   private def dataset(month: Int): Dataset = Dataset(
-    "aud-usd-1h-1year-2023-07-2024-06.csv",
+    "dukascopy-historic-data/aud-usd-1h-1year-2023-07-2024-06.csv",
     Some(DateRange(YearMonth.of(2023, month), YearMonth.of(2023, month + 1)))
   )
 

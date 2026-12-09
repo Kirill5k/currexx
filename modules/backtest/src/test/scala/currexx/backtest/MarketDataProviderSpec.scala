@@ -34,9 +34,9 @@ class MarketDataProviderSpec extends IOWordSpec {
   final private case class Export(filePath: String, firstBar: Instant, firstClose: Double, bars: Int)
 
   private val exports = List(
-    Export("eur-usd-1h-1year-2023-07-2024-06.csv", Instant.parse("2023-07-02T21:00:00Z"), 1.09089, 6204),
-    Export("eur-usd-1h-1year.csv", Instant.parse("2024-07-01T00:00:00Z"), 1.07456, 6113),
-    Export("eur-usd-1h-1year-2025-07-2026-06.csv", Instant.parse("2025-07-01T00:00:00Z"), 1.17973, 6226)
+    Export("dukascopy-historic-data/eur-usd-1h-1year-2023-07-2024-06.csv", Instant.parse("2023-07-02T21:00:00Z"), 1.09089, 6204),
+    Export("dukascopy-historic-data/eur-usd-1h-1year.csv", Instant.parse("2024-07-01T00:00:00Z"), 1.07456, 6113),
+    Export("dukascopy-historic-data/eur-usd-1h-1year-2025-07-2026-06.csv", Instant.parse("2025-07-01T00:00:00Z"), 1.17973, 6226)
   )
 
   private val fullFixture   = "eur-usd-1h-walk-forward-full.csv"

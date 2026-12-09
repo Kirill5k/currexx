@@ -84,32 +84,11 @@ object MarketDataProvider:
       } :+ s"Ranked finalists on ${validationFold.size} dataset(s): ${validationFold.mkString(", ")}"
   }
 
-  private val majorFiles1h_202307_202406 = List(
-    "aud-usd-1h-1year-2023-07-2024-06.csv",
-    "eur-usd-1h-1year-2023-07-2024-06.csv",
-    "gbp-usd-1h-1year-2023-07-2024-06.csv",
-    "nzd-usd-1h-1year-2023-07-2024-06.csv",
-    "usd-cad-1h-1year-2023-07-2024-06.csv",
-    "usd-chf-1h-1year-2023-07-2024-06.csv"
-  )
+  private val majorPairs = List("aud-usd", "eur-usd", "gbp-usd", "nzd-usd", "usd-cad", "usd-chf")
 
-  private val majorFiles1h = List(
-    "aud-usd-1h-1year.csv",
-    "eur-usd-1h-1year.csv",
-    "gbp-usd-1h-1year.csv",
-    "nzd-usd-1h-1year.csv",
-    "usd-cad-1h-1year.csv",
-    "usd-chf-1h-1year.csv"
-  )
-
-  private val majorFiles1h_202507_202606 = List(
-    "aud-usd-1h-1year-2025-07-2026-06.csv",
-    "eur-usd-1h-1year-2025-07-2026-06.csv",
-    "gbp-usd-1h-1year-2025-07-2026-06.csv",
-    "nzd-usd-1h-1year-2025-07-2026-06.csv",
-    "usd-cad-1h-1year-2025-07-2026-06.csv",
-    "usd-chf-1h-1year-2025-07-2026-06.csv"
-  )
+  private val majorFiles1h_202307_202406 = majorPairs.map(pair => s"dukascopy-historic-data/$pair-1h-1year-2023-07-2024-06.csv")
+  private val majorFiles1h               = majorPairs.map(pair => s"dukascopy-historic-data/$pair-1h-1year.csv")
+  private val majorFiles1h_202507_202606 = majorPairs.map(pair => s"dukascopy-historic-data/$pair-1h-1year-2025-07-2026-06.csv")
 
   /** The whole of the oldest export, 2023-07 to 2024-06. Searched, like `majors1h`. */
   val majors1h_202307_202406: List[Dataset] = majorFiles1h_202307_202406.map(Dataset(_))
@@ -144,8 +123,7 @@ object MarketDataProvider:
   /** Oanda midpoint candles for July 2023 through November 2026, grouped into one history per pair. */
   val oandaMajors1hHistory: List[Dataset] = {
     val periods = NonEmptyList.of("2023-07-2024-06", "2024-07-2025-06", "2025-07-2026-06", "2026-07-2026-11")
-    majorFiles1h.map { file =>
-      val pair = file.stripSuffix("-1h-1year.csv")
+    majorPairs.map { pair =>
       Dataset(periods.map(period => s"oanda-historic-data/$pair-1h-$period.csv"))
     }
   }
