@@ -13,6 +13,56 @@ import java.time.{Instant, OffsetDateTime, YearMonth, ZoneOffset, ZonedDateTime}
 import java.security.MessageDigest
 import java.util.HexFormat
 
+final class MarketDataProvider(provider: DataProvider):
+  import MarketDataProvider.{Corpus, Dataset, DateRange, majorPairs}
+
+  val name: String       = provider.name
+  val segmentMonths: Int = 4
+
+  private def datasetsFor(suffix: String): List[Dataset] =
+    majorPairs.map(pair => Dataset(provider.filePath(pair, suffix)))
+
+  val majors1h_202307_202406: List[Dataset]         = datasetsFor(provider.july2023)
+  val majors1h_202407_202506: List[Dataset]         = datasetsFor(provider.july2024)
+  val majors1h_202507_202606: List[Dataset]         = datasetsFor(provider.july2025)
+  val majors1h_202607_202611: Option[List[Dataset]] = provider.july2026.map(datasetsFor)
+
+  /** The two annual exports covering the original search dates, with each export scored independently. */
+  val majors1hSearched: List[Dataset] = majors1h_202307_202406 ::: majors1h_202407_202506
+
+  /** One chronological series per pair, with prior bars available to warm up a selected range. */
+  val majors1hHistory: List[Dataset] = {
+    val suffixes = NonEmptyList(provider.july2023, List(provider.july2024, provider.july2025) ++ provider.july2026)
+    majorPairs.map(pair => Dataset(suffixes.map(suffix => provider.filePath(pair, suffix))))
+  }
+
+  private def within(datasets: List[Dataset], range: DateRange): List[Dataset] =
+    datasets.map(_.copy(range = Some(range)))
+
+  /** Start each search year with its own export so later folds can warm up on preceding bars from that year. */
+  private def segmentsOf(datasets: List[Dataset], from: YearMonth, until: YearMonth): List[List[Dataset]] =
+    Iterator
+      .iterate(from)(_.plusMonths(segmentMonths))
+      .takeWhile(start => !start.plusMonths(segmentMonths).isAfter(until))
+      .map(start => within(datasets, DateRange(start, start.plusMonths(segmentMonths))))
+      .toList
+
+  val majors1hSearchFolds: List[List[Dataset]] =
+    segmentsOf(majors1h_202307_202406, YearMonth.of(2023, 7), YearMonth.of(2024, 7)) :::
+      segmentsOf(majors1h_202407_202506, YearMonth.of(2024, 7), YearMonth.of(2025, 7))
+
+  /** The four months used to rank finalists, with July 2025 available for warm-up. */
+  val majors1hValidationFold: List[Dataset] = {
+    val start = YearMonth.of(2025, 8)
+    within(majors1h_202507_202606, DateRange(start, start.plusMonths(segmentMonths)))
+  }
+
+  val majors1hCorpus: Corpus = Corpus(majors1hSearchFolds, majors1hValidationFold)
+
+  /** Evaluation dates later reused for s10_v2 development. */
+  val majors1h_202512_202606: List[Dataset] =
+    within(majors1h_202507_202606, DateRange(YearMonth.of(2025, 12), YearMonth.of(2026, 7)))
+
 object MarketDataProvider:
 
   /** A half-open span of calendar months, `[from, until)`, used to carve one export into disjoint segments.
@@ -86,112 +136,8 @@ object MarketDataProvider:
 
   private val majorPairs = List("aud-usd", "eur-usd", "gbp-usd", "nzd-usd", "usd-cad", "usd-chf")
 
-  private val majorFiles1h_202307_202406 = majorPairs.map(pair => s"dukascopy-historic-data/$pair-1h-1year-2023-07-2024-06.csv")
-  private val majorFiles1h               = majorPairs.map(pair => s"dukascopy-historic-data/$pair-1h-1year.csv")
-  private val majorFiles1h_202507_202606 = majorPairs.map(pair => s"dukascopy-historic-data/$pair-1h-1year-2025-07-2026-06.csv")
-
-  /** The whole of the oldest export, 2023-07 to 2024-06. Searched, like `majors1h`. */
-  val majors1h_202307_202406: List[Dataset] = majorFiles1h_202307_202406.map(Dataset(_))
-
-  /** The whole of the middle export, 2024-07 to 2025-06. Fine for measuring a strategy that already exists; not for choosing one, since a
-    * search that scores against this has nothing left to be checked against.
-    */
-  val majors1h: List[Dataset] = majorFiles1h.map(Dataset(_))
-
-  /** Everything the search folds cover, as whole files rather than segments: both older exports, 2023-07 to 2025-06.
-    *
-    * What "in sample" means once the folds span two exports. Measuring over either export alone would report half the data a champion was
-    * chosen on and label it as all of it, which is the mislabelling this exists to prevent.
-    */
-  val majors1hSearched: List[Dataset] = majors1h_202307_202406 ::: majors1h
-
-  /** The whole of the newest export, 2025-07 to 2026-06.
-    *
-    * Not the test set, despite reading like one: `majors1hValidationFold` is carved out of it, so four of these twelve months are what
-    * every champion's finalist ranking selected on. Measuring here mixes selection and evaluation months and reports the blend as
-    * out-of-sample. `majors1hHoldout` isolates the originally reserved evaluation period; s10_v2 has now reused it for manual development.
-    */
-  val majors1h_202507_202606: List[Dataset] = majorFiles1h_202507_202606.map(Dataset(_))
-
-  /** One uninterrupted series per pair, July 2023 through June 2026. Requested ranges also retain preceding price history for warm-up. */
-  val majors1hHistory: List[Dataset] =
-    majorFiles1h_202307_202406
-      .zip(majorFiles1h)
-      .zip(majorFiles1h_202507_202606)
-      .map { case ((oldest, middle), newest) => Dataset(NonEmptyList.of(oldest, middle, newest)) }
-
-  /** Oanda midpoint candles for July 2023 through November 2026, grouped into one history per pair. */
-  val oandaMajors1hHistory: List[Dataset] = {
-    val periods = NonEmptyList.of("2023-07-2024-06", "2024-07-2025-06", "2025-07-2026-06", "2026-07-2026-11")
-    majorPairs.map { pair =>
-      Dataset(periods.map(period => s"oanda-historic-data/$pair-1h-$period.csv"))
-    }
-  }
-
-  /** How many calendar months one scored segment holds.
-    *
-    * Four, which divides each twelve-month export into exactly three folds. Every consistency threshold is counted in months, so a shorter
-    * segment measures each of them on less: at three months a pair contributes only three monthly buckets, and the counting statistics over
-    * so few are nothing like the same statistics over a year.
-    */
-  val segmentMonths: Int = 4
-
-  /** One export carved into contiguous segments of `segmentMonths`, oldest first, each carrying every pair.
-    *
-    * Non-overlapping, because the segments are meant to be separate pieces of evidence: a bar in two of them is one stretch of market
-    * counted twice, and a candidate fitted to it rewarded twice.
-    */
-  private def segmentsOf(files: List[String], from: YearMonth, until: YearMonth): List[List[Dataset]] =
-    Iterator
-      .iterate(from)(_.plusMonths(segmentMonths))
-      .takeWhile(start => !start.plusMonths(segmentMonths).isAfter(until))
-      .map(start => files.map(f => Dataset(f, Some(DateRange(start, start.plusMonths(segmentMonths))))))
-      .toList
-
-  /** The segments a search is allowed to score against, oldest first: both older exports, six folds of four months spanning two years.
-    *
-    * More than one on purpose. A candidate scored on a single stretch of market can win by fitting that stretch, and nothing in the fitness
-    * tells that apart from an edge; scored across time-disjoint stretches it has to hold up in each. This does not make the fitness
-    * out-of-sample — anything a search scores against is in-sample by definition — it makes one a single well-fitted regime cannot satisfy.
-    *
-    * Six rather than three because three did not refuse enough. Over one contiguous year the folds are three slices of one regime, and the
-    * 2026-08-24/25 rounds show what that buys: a median of 23% of the training score retained on validation, six of sixteen rounds finding
-    * nothing above zero at all. `FoldAggregation` is a geometric mean that zeroes if any fold fails, so folds are an AND — spanning them
-    * across two years asks a candidate to hold up in two regimes rather than in three views of one.
-    *
-    * Each export is segmented on its own boundaries rather than as one continuous span, because the two are separate files: a fold may not
-    * straddle them. Both are exactly twelve months, so each divides into three whole folds with no remainder.
-    *
-    * The first fold of each export opens on that file's first bar, so the configured candle count determines its initial warm-up loss.
-    * Later folds use the preceding bars in their export to form full windows; `coveredMonths` still counts whole calendar months.
-    */
-  val majors1hSearchFolds: List[List[Dataset]] =
-    segmentsOf(majorFiles1h_202307_202406, YearMonth.of(2023, 7), YearMonth.of(2024, 7)) :::
-      segmentsOf(majorFiles1h, YearMonth.of(2024, 7), YearMonth.of(2025, 7))
-
-  /** The segment a search's finalists are ranked on, having never been scored against during the search itself.
-    *
-    * Drawn from the newer export, so it is a later regime than any fold rather than a later slice of the same one, and the same length as a
-    * fold, so the month-counted thresholds mean the same thing on both and training and validation fitness stay comparable. It opens a
-    * month into its file, so `read` hands it a full window of prior history.
-    */
-  val majors1hValidationFold: List[Dataset] = {
-    val start = YearMonth.of(2025, 8)
-    segmentsOf(majorFiles1h_202507_202606, start, start.plusMonths(segmentMonths)).head
-  }
-
-  /** The split every round searches against, which is why no round names its own. */
-  val majors1hCorpus: Corpus = Corpus(majors1hSearchFolds, majors1hValidationFold)
-
-  /** The last seven months, which nothing in `Optimiser` reads.
-    *
-    * The folds and the validation segment are both spent by the time a round finishes, so neither can say whether the champion generalises.
-    * This is what is left to say it, and it says it once: measuring a strategy here is fine, choosing between strategies here is selection,
-    * and there is no more data to check that against. The manual s10_v2 follow-up did reuse this period for selection; its reports label it
-    * historical development data, not a fresh holdout.
-    */
-  val majors1hHoldout: List[Dataset] =
-    majorFiles1h_202507_202606.map(f => Dataset(f, Some(DateRange(YearMonth.of(2025, 12), YearMonth.of(2026, 7)))))
+  lazy val dukascopy: MarketDataProvider = new MarketDataProvider(DataProvider.Dukascopy)
+  lazy val oanda: MarketDataProvider     = new MarketDataProvider(DataProvider.Oanda)
 
   /** `Legacy` uses UK local timestamps, zero-volume padding for closed hours, and volumes in millions of base-currency units. `Utc` uses
     * ISO-8601 timestamps and raw volume, recorded as whole base-currency units in the previous exports and price counts in Oanda exports.

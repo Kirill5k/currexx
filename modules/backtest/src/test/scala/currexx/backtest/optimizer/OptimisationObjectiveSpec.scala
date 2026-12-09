@@ -30,8 +30,8 @@ class OptimisationObjectiveSpec extends IOWordSpec {
 
   /** The real split narrowed to one pair per segment, so these cases turn on the fold structure rather than on six files of each. */
   private val corpus = Corpus(
-    searchFolds = MarketDataProvider.majors1hCorpus.searchFolds.map(fold => List(fold.head)),
-    validationFold = List(MarketDataProvider.majors1hCorpus.validationFold.head)
+    searchFolds = MarketDataProvider.dukascopy.majors1hCorpus.searchFolds.map(fold => List(fold.head)),
+    validationFold = List(MarketDataProvider.dukascopy.majors1hCorpus.validationFold.head)
   )
 
   private def assembledValidator(

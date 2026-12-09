@@ -5,7 +5,7 @@ import cats.data.NonEmptyList
 import cats.effect.IO
 import cats.syntax.parallel.*
 import cats.syntax.traverse.*
-import currexx.backtest.MarketDataProvider.{Dataset, DateRange}
+import currexx.backtest.MarketDataProvider.{Dataset, DateRange, dukascopy, oanda}
 import currexx.domain.market.{CurrencyPair, Interval, PriceRange}
 import kirill5k.common.cats.test.IOWordSpec
 
@@ -213,7 +213,7 @@ class MarketDataProviderSpec extends IOWordSpec {
         .asserting(_ => succeed)
 
     "group all three annual exports per pair and retain history over the June boundary" in {
-      val histories = MarketDataProvider.majors1hHistory
+      val histories = MarketDataProvider.dukascopy.majors1hHistory
       val eur       = histories.find(_.currencyPair == CurrencyPair.fromUnsafe("EURUSD")).get
       MarketDataProvider.read[IO](eur.copy(range = range("2024-07", "2024-08")), CandleCount.Default).head.compile.lastOrError.asserting {
         first =>
@@ -235,14 +235,41 @@ class MarketDataProviderSpec extends IOWordSpec {
       }
   }
 
+  "MarketDataProvider dataset catalogs" should {
+    "provide matching comparison periods from each source" in {
+      val dukascopyYears   = dukascopy.majors1h_202307_202406 ::: dukascopy.majors1h_202407_202506
+      val oandaYears       = oanda.majors1h_202307_202406 ::: oanda.majors1h_202407_202506
+      val dukascopyPeriods = dukascopyYears ::: dukascopy.majors1h_202512_202606
+      val oandaPeriods     = oandaYears ::: oanda.majors1h_202512_202606
+
+      dukascopy.majors1hSearched mustBe dukascopyYears
+      oanda.majors1hSearched mustBe oandaYears
+      oandaPeriods.map(d => (d.currencyPair, d.range)) mustBe dukascopyPeriods.map(d => (d.currencyPair, d.range))
+      dukascopyPeriods.forall(_.filePaths.head.startsWith("dukascopy-historic-data/")) mustBe true
+      oandaPeriods.forall(_.filePaths.head.startsWith("oanda-historic-data/")) mustBe true
+      dukascopy.majors1h_202607_202611 mustBe None
+      oanda.majors1h_202607_202611.map(_.map(_.currencyPair)) mustBe Some(dukascopy.majors1h_202307_202406.map(_.currencyPair))
+      oanda.majors1h_202607_202611.exists(_.forall(_.filePaths.head.endsWith("-2026-07-2026-11.csv"))) mustBe true
+    }
+
+    "build matching search and validation folds for both providers" in {
+      val dukascopyFolds = dukascopy.majors1hCorpus.searchFolds :+ dukascopy.majors1hCorpus.validationFold
+      val oandaFolds     = oanda.majors1hCorpus.searchFolds :+ oanda.majors1hCorpus.validationFold
+
+      oandaFolds.map(_.map(d => (d.currencyPair, d.range))) mustBe dukascopyFolds.map(_.map(d => (d.currencyPair, d.range)))
+      oandaFolds.flatten.forall(_.filePaths.head.startsWith("oanda-historic-data/")) mustBe true
+      oanda.majors1hCorpus.validationFold.forall(_.filePaths.head.endsWith("-2025-07-2026-06.csv")) mustBe true
+    }
+  }
+
   "MarketDataProvider.inspectHistory" should {
 
     "read all four Oanda exports per pair through November 2026" in {
-      val histories = MarketDataProvider.oandaMajors1hHistory
+      val histories = MarketDataProvider.oanda.majors1hHistory
       val months    = Iterator.iterate(YearMonth.of(2023, 7))(_.plusMonths(1)).take(41).toSet
       histories.traverse(MarketDataProvider.inspectHistory[IO]).asserting { coverages =>
         histories.map(_.filePaths.size).distinct mustBe List(4)
-        coverages.map(_.currencyPair) mustBe MarketDataProvider.majors1hHistory.map(_.currencyPair)
+        coverages.map(_.currencyPair) mustBe MarketDataProvider.dukascopy.majors1hHistory.map(_.currencyPair)
         coverages.map(_.interval).distinct mustBe List(Interval.H1)
         coverages.map(_.perMonth.keySet).distinct mustBe List(months)
       }
@@ -312,7 +339,7 @@ class MarketDataProviderSpec extends IOWordSpec {
       // A single bar in two folds is one stretch of market counted twice in the aggregate, and a candidate fitted to it
       // rewarded twice. A single bar shared with the validation segment is a bar of the champion's evidence that the
       // search was allowed to fit, and there is nothing downstream that would notice either.
-      (MarketDataProvider.majors1hSearchFolds.map(_.head) :+ MarketDataProvider.majors1hValidationFold.head)
+      (MarketDataProvider.dukascopy.majors1hSearchFolds.map(_.head) :+ MarketDataProvider.dukascopy.majors1hValidationFold.head)
         .parTraverse(tradedBars)
         .asserting { segments =>
           segments.combinations(2).foreach(pair => pair.head.toSet.intersect(pair.last.toSet) mustBe empty)
@@ -328,7 +355,7 @@ class MarketDataProviderSpec extends IOWordSpec {
       // Four, which divides a twelve-month export into exactly three folds and gives the validation segment the same
       // length, so the thresholds mean the same thing on both. Six folds, because the search spans two exports: three
       // months of 2023-07..2024-06 followed by three of 2024-07..2025-07, contiguous across the boundary between them.
-      (MarketDataProvider.majors1hSearchFolds.map(_.head) :+ MarketDataProvider.majors1hValidationFold.head)
+      (MarketDataProvider.dukascopy.majors1hSearchFolds.map(_.head) :+ MarketDataProvider.dukascopy.majors1hValidationFold.head)
         .parTraverse(dataset => tradedBars(dataset).map(monthsOf))
         .asserting { segments =>
           segments mustBe List(
@@ -345,7 +372,7 @@ class MarketDataProviderSpec extends IOWordSpec {
     "hold back a segment that the search never reads" in
       // The folds are scored against and the validation segment ranks the shortlist, so both are spent by the time a
       // round ends. This is what is left to say whether the champion generalises, and it only says it once.
-      tradedBars(MarketDataProvider.majors1hHoldout.head).map(monthsOf).asserting {
+      tradedBars(MarketDataProvider.dukascopy.majors1h_202512_202606.head).map(monthsOf).asserting {
         _ mustBe List("2025-12", "2026-01", "2026-02", "2026-03", "2026-04", "2026-05", "2026-06")
       }
 
@@ -357,9 +384,9 @@ class MarketDataProviderSpec extends IOWordSpec {
       // in full either way. Every scored segment starts mid-file except the first fold of each export, which has nothing
       // before it to inherit; those two are asserted below.
       val opensItsOwnExport = Set(0, 3)
-      val scored            = MarketDataProvider.majors1hSearchFolds.zipWithIndex.collect {
+      val scored            = MarketDataProvider.dukascopy.majors1hSearchFolds.zipWithIndex.collect {
         case (fold, index) if !opensItsOwnExport(index) => fold.head
-      } ::: List(MarketDataProvider.majors1hValidationFold.head, MarketDataProvider.majors1hHoldout.head)
+      } ::: List(MarketDataProvider.dukascopy.majors1hValidationFold.head, MarketDataProvider.dukascopy.majors1h_202512_202606.head)
 
       scored
         .parTraverse(dataset => MarketDataProvider.read[IO](dataset, CandleCount.Default).head.compile.lastOrError.map(dataset -> _))
@@ -390,8 +417,8 @@ class MarketDataProviderSpec extends IOWordSpec {
       // folds. On the segment that ranks the shortlist it would bias the one measurement the whole split exists to keep
       // clean, which is why the validation fold still opens a month into its own file.
       List(
-        MarketDataProvider.majors1hSearchFolds.head -> ("2023-07-02T21:00:00Z", "2023-07-07T00:00:00Z"),
-        MarketDataProvider.majors1hSearchFolds(3)   -> ("2024-07-01T00:00:00Z", "2024-07-05T03:00:00Z")
+        MarketDataProvider.dukascopy.majors1hSearchFolds.head -> ("2023-07-02T21:00:00Z", "2023-07-07T00:00:00Z"),
+        MarketDataProvider.dukascopy.majors1hSearchFolds(3)   -> ("2024-07-01T00:00:00Z", "2024-07-05T03:00:00Z")
       ).parTraverse { case (fold, (oldest, latest)) =>
         fold
           .parTraverse(dataset => MarketDataProvider.read[IO](dataset, CandleCount.Default).head.compile.lastOrError.map(dataset -> _))

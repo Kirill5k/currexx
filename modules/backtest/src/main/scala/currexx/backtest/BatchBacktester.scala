@@ -14,6 +14,9 @@ object BatchBacktester extends IOApp.Simple {
 
   val riskSettings: RiskSettings = RiskSettings()
 
+  // Choose DataProvider.Oanda or DataProvider.Dukascopy before running from the IDE.
+  private val dataSource = MarketDataProvider.dukascopy
+
   def runOne(
       name: String,
       ts: TestStrategy,
@@ -48,27 +51,21 @@ object BatchBacktester extends IOApp.Simple {
           f"costs=${portfolio.totalCosts}%9.5f"
       }
 
-  /** The searched years separately as well as pooled, because the pooled figure hides which of them paid for the other.
-    *
-    * A val that nets +6000 over the two might have earned +7600 in one and lost -1600 in the other, and a single number cannot show that -
-    * see the note in `TestStrategy` on what the 2023-24 year separates. The later evaluation is last; s10_v2 has reused it for development.
-    */
-
+  /** Report the Dukascopy search years separately and pooled, followed by the period reused for s10_v2 development. */
   override val run: IO[Unit] = List(
-    "searched 2023-07..2024-06 (12 months, in sample)"                      -> MarketDataProvider.majors1h_202307_202406,
-    "searched 2024-07..2025-07 (12 months, in sample)"                      -> MarketDataProvider.majors1h,
-    "searched 2023-07..2025-07 (24 months, in sample)"                      -> MarketDataProvider.majors1hSearched,
-    "historical 2025-12..2026-06 (7 months, reused for s10_v2 development)" -> MarketDataProvider.majors1hHoldout
+    "2023-07..2024-06 (12 months, Dukascopy search period)"                -> dataSource.majors1h_202307_202406,
+    "2024-07..2025-06 (12 months, Dukascopy search period)"                -> dataSource.majors1h_202407_202506,
+    "2023-07..2025-06 (24 months, pooled Dukascopy search periods)"        -> dataSource.majors1hSearched,
+    "2025-12..2026-06 (7 months, reused for s10_v2 development)"           -> dataSource.majors1h_202512_202606
   ).traverse { case (label, datasets) =>
-    StrategyCatalogue
-      .batch
+    StrategyCatalogue.batch
       .flatTraverse { entry =>
         entry.batchCandleCounts.traverse(count => runOne(entry.name, entry.strategy, datasets, count))
       }
       .map(lines => s"--- $label ---\n${lines.mkString("\n")}")
   }.flatMap { sections =>
     IO.println(s"""
-         |===== BATCH RESULTS =====
+         |===== BATCH RESULTS (${dataSource.name}) =====
          |
          |${sections.mkString("\n\n")}
          |

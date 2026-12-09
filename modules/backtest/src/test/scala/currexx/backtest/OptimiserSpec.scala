@@ -98,7 +98,7 @@ class OptimiserSpec extends AnyWordSpec with Matchers {
       }
       Optimiser.gaParameters mustBe Parameters.GA(300, 150, 0.7, 0.1, 0.02, shuffle = false)
       rounds.foreach { round =>
-        round.corpus mustBe MarketDataProvider.majors1hCorpus
+        round.corpus mustBe MarketDataProvider.dukascopy.majors1hCorpus
         round.scoringFunction.score(emptyStats) mustBe consistentScoring.score(emptyStats)
         round.scoringFunction.violations(emptyStats) mustBe consistentScoring.violations(emptyStats)
         round.shortlistSize mustBe 25

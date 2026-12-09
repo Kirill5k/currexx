@@ -20,7 +20,7 @@ object WalkForwardEvaluator extends IOApp.Simple {
     SearchObjectiveConfig.BaselineRelative(weight = 0.5)
   )
   val masterSeeds       = List(42L, 43L)
-  val history           = MarketDataProvider.majors1hHistory
+  val history           = MarketDataProvider.dukascopy.majors1hHistory
   val plan              = WalkForwardPlan.default
   val evaluatorPoolSize = Runtime.getRuntime.availableProcessors()
 

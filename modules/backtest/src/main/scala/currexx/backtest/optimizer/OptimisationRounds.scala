@@ -12,7 +12,7 @@ final case class OptimisationRound(
     strategy: TestStrategy,
     parameters: Parameters.GA | Parameters.SCGA,
     scoringFunction: ScoringFunction,
-    corpus: Corpus = MarketDataProvider.majors1hCorpus,
+    corpus: Corpus = MarketDataProvider.dukascopy.majors1hCorpus,
     shortlistSize: Int = 25,
     /** Named complete seeds. The target restores inactive components before validation and deduplication. */
     extraSeeds: List[NamedStrategy] = Nil,
