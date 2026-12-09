@@ -68,9 +68,8 @@ final case class TestStrategy(
   * not change that decision. See docs/ga-promotions-2026-10-29.md for measurements, the rename/deletion mapping and the replaced
   * s12_optimized definition.
   *
-  * The 2026-12-06..07 reports used 150 candles and the Current search objective (search-objective-v1). Each final rank 1 and distinct best
-  * all-fold search candidate is represented in the catalogue. The SCGA exploration of s4_optimized_v2 approved s4_optimized_v12 under
-  * trial-v1. The other 26 reports retained their respective bases.
+  * The 2026-12-06..07 batch evaluated 41 candidates at 150 candles. After review, s10_optimized_v21, s10_v2_optimized_v24 and
+  * s5_optimized_v19 remain in batch evaluation.
   *
   * Register every public strategy val in `StrategyCatalogue`, which controls batch membership and order. Its completeness test catches
   * omitted definitions. All remaining definitions are included in batch evaluation; removed candidates retain their report provenance in
@@ -214,90 +213,6 @@ object TestStrategy {
     )
   )
 
-  // Final rank 1 from scga-optimisation-2026-12-06-2137-s10_v2_scga_explore.md (SCGA, shuffle=true).
-  // Search fitness 1.020479 and absolute validation fitness 0.176333. First seen in generation 139. Validation recorded 3 constraint
-  // breaches.
-  // Fitness changed by +0.833710 on search and +0.176333 on validation versus the target.
-  // Selection versus s10_v2: net +519.54 (required 120.00), drawdown -0.63 pp, winning months 3/4, cost-stressed net difference +487.24.
-  // Rejection reasons: worst-month, absolute-constraint.
-  // Base retained under trial-v1. Diagnostic reference for batch evaluation.
-  // Candle count: 150.
-  // searched 2023-07..2025-07: net=5811.32793, closed=816, forced=3, win=69.73%, exp=7.121725, PF=1.948, DD=0.31%, Sharpe=3.702
-  // historical 2025-12..2026-06: net=628.84577, closed=246, forced=3, win=67.48%, exp=2.556284, PF=1.259, DD=0.84%, Sharpe=1.295
-  // Net change vs s10_v2 at 150 candles: +933.34 first searched year, +842.74 second,
-  // +1776.08 combined, -226.14 historical.
-  // Costs: 797.58654 combined search, 244.88997 historical.
-  val s10_v2_optimized_v22 = TestStrategy(
-    indicator = Indicator.compositeAnyOf(
-      Indicator.TrendChangeDetection(
-        source = ValueSource.HLC3,
-        transformation = ValueTransformation.JMA(length = 100, phase = -31, power = 2)
-      ),
-      Indicator.BollingerBands(
-        source = ValueSource.Close,
-        middleBand = ValueTransformation.SMA(length = 96),
-        stdDevLength = 49,
-        stdDevMultiplier = 2.8
-      ),
-      Indicator.VolatilityRegimeDetection(atrLength = 39, smoothingType = ValueTransformation.SMA(length = 55)),
-      Indicator.ValueTracking(
-        role = ValueRole.Volatility,
-        source = ValueSource.Close,
-        transformation = ValueTransformation.ATR(length = 23)
-      ),
-      Indicator.ValueTracking(role = ValueRole.Price, source = ValueSource.Close, transformation = ValueTransformation.SMA(length = 1)),
-      Indicator.ThresholdCrossing(
-        source = ValueSource.Close,
-        transformation = ValueTransformation.RSX(length = 9),
-        upperBoundary = 66.0,
-        lowerBoundary = 40.0
-      )
-    ),
-    rules = s10V2Rules(atrStop = 15.0)
-  )
-
-  // Final rank 1 from ga-optimisation-2026-12-06-2107-s10_v2_ga_explore.md (GA, shuffle=true).
-  // Search fitness 0.966376 and absolute validation fitness 0.110109. First seen in generation 145. Validation recorded 4 constraint
-  // breaches.
-  // Fitness changed by +0.779607 on search and +0.110109 on validation versus the target.
-  // Selection versus s10_v2: net +619.74 (required 120.00), drawdown -0.65 pp, winning months 2/4, cost-stressed net difference +590.21.
-  // Rejection reasons: winning-months, worst-month, absolute-constraint.
-  // Base retained under trial-v1. Diagnostic reference for batch evaluation.
-  // Candle count: 150.
-  // searched 2023-07..2025-07: net=6689.42038, closed=768, forced=7, win=74.74%, exp=8.710183, PF=1.647, DD=0.48%, Sharpe=4.657
-  // historical 2025-12..2026-06: net=177.53763, closed=228, forced=3, win=66.67%, exp=0.778674, PF=1.050, DD=0.80%, Sharpe=0.564
-  // Net change vs s10_v2 at 150 candles: +1046.18 first searched year, +1607.99 second,
-  // +2654.17 combined, -677.44 historical.
-  // Costs: 753.02098 combined search, 227.07298 historical.
-  val s10_v2_optimized_v23 = TestStrategy(
-    indicator = Indicator.compositeAnyOf(
-      Indicator.TrendChangeDetection(
-        source = ValueSource.HLC3,
-        transformation = ValueTransformation.JMA(length = 75, phase = 28, power = 1)
-      ),
-      Indicator.BollingerBands(
-        source = ValueSource.Close,
-        middleBand = ValueTransformation.SMA(length = 91),
-        stdDevLength = 49,
-        stdDevMultiplier = 2.8
-      ),
-      Indicator.VolatilityRegimeDetection(atrLength = 32, smoothingType = ValueTransformation.SMA(length = 71)),
-      Indicator.ValueTracking(
-        role = ValueRole.Volatility,
-        source = ValueSource.Close,
-        transformation = ValueTransformation.ATR(length = 20)
-      ),
-      Indicator.ValueTracking(role = ValueRole.Price, source = ValueSource.Close, transformation = ValueTransformation.SMA(length = 1)),
-      Indicator.ThresholdCrossing(
-        source = ValueSource.Close,
-        transformation = ValueTransformation.RSX(length = 10),
-        upperBoundary = 67.0,
-        lowerBoundary = 29.0
-      )
-    ),
-    rules = s10V2Rules(atrStop = 5.0)
-  )
-
   // Final rank 1 and best all-fold search fitness from ga-optimisation-2026-12-06-2039-s10_v2_ga_refine.md (GA, shuffle=false).
   // Search fitness 1.327448 and absolute validation fitness 0.000000. First seen in generation 78. Validation recorded 9 constraint
   // breaches.
@@ -339,91 +254,6 @@ object TestStrategy {
       )
     ),
     rules = s10V2Rules(atrStop = 8.5)
-  )
-
-  // Best all-fold search fitness from ga-optimisation-2026-12-06-2107-s10_v2_ga_explore.md (GA, shuffle=true).
-  // Search fitness 1.052067 and absolute validation fitness 0.000000. First seen in generation 78. Validation recorded 6 constraint
-  // breaches.
-  // Fitness changed by +0.865298 on search and +0.000000 on validation versus the target.
-  // Selection versus s10_v2: net +546.75 (required 120.00), drawdown -0.71 pp, winning months 3/4, cost-stressed net difference +517.21.
-  // Rejection reasons: absolute-fitness, worst-month, absolute-constraint.
-  // Base retained under trial-v1. Diagnostic reference for batch evaluation.
-  // Candle count: 150.
-  // searched 2023-07..2025-07: net=7029.56392, closed=771, forced=7, win=75.23%, exp=9.117463, PF=1.697, DD=0.48%, Sharpe=4.518
-  // historical 2025-12..2026-06: net=-83.88990, closed=225, forced=3, win=65.33%, exp=-0.372844, PF=0.976, DD=0.82%, Sharpe=-0.282
-  // Net change vs s10_v2 at 150 candles: +1186.84 first searched year, +1807.47 second,
-  // +2994.31 combined, -938.87 historical.
-  // Costs: 756.51551 combined search, 224.35520 historical.
-  val s10_v2_optimized_v25 = TestStrategy(
-    indicator = Indicator.compositeAnyOf(
-      Indicator.TrendChangeDetection(
-        source = ValueSource.HLC3,
-        transformation = ValueTransformation.JMA(length = 75, phase = 26, power = 1)
-      ),
-      Indicator.BollingerBands(
-        source = ValueSource.Close,
-        middleBand = ValueTransformation.SMA(length = 91),
-        stdDevLength = 49,
-        stdDevMultiplier = 2.8
-      ),
-      Indicator.VolatilityRegimeDetection(atrLength = 33, smoothingType = ValueTransformation.SMA(length = 71)),
-      Indicator.ValueTracking(
-        role = ValueRole.Volatility,
-        source = ValueSource.Close,
-        transformation = ValueTransformation.ATR(length = 20)
-      ),
-      Indicator.ValueTracking(role = ValueRole.Price, source = ValueSource.Close, transformation = ValueTransformation.SMA(length = 1)),
-      Indicator.ThresholdCrossing(
-        source = ValueSource.Close,
-        transformation = ValueTransformation.RSX(length = 10),
-        upperBoundary = 67.0,
-        lowerBoundary = 29.0
-      )
-    ),
-    rules = s10V2Rules(atrStop = 5.0)
-  )
-
-  // Best all-fold search fitness from scga-optimisation-2026-12-06-2137-s10_v2_scga_explore.md (SCGA, shuffle=true).
-  // Search fitness 1.051585 and absolute validation fitness 0.000000. First seen in generation 117. Validation recorded 9 constraint
-  // breaches.
-  // Fitness changed by +0.864816 on search and +0.000000 on validation versus the target.
-  // Selection versus s10_v2: net -57.65 (required 120.00), drawdown -0.09 pp, winning months 2/4, cost-stressed net difference -99.64.
-  // Rejection reasons: absolute-fitness, positive-net-profit, net-improvement, winning-months, worst-month, stressed-net-profit, stressed-
-  // net-improvement, absolute-constraint.
-  // Base retained under trial-v1. Diagnostic reference for batch evaluation.
-  // Candle count: 150.
-  // searched 2023-07..2025-07: net=5849.31170, closed=970, forced=5, win=71.96%, exp=6.030218, PF=1.655, DD=1.13%, Sharpe=2.774
-  // historical 2025-12..2026-06: net=438.32675, closed=279, forced=5, win=69.18%, exp=1.571064, PF=1.144, DD=1.20%, Sharpe=0.908
-  // Net change vs s10_v2 at 150 candles: +2333.87 first searched year, -519.81 second,
-  // +1814.06 combined, -416.65 historical.
-  // Costs: 948.09238 combined search, 277.95327 historical.
-  val s10_v2_optimized_v26 = TestStrategy(
-    indicator = Indicator.compositeAnyOf(
-      Indicator.TrendChangeDetection(
-        source = ValueSource.HLC3,
-        transformation = ValueTransformation.JMA(length = 74, phase = 10, power = 1)
-      ),
-      Indicator.BollingerBands(
-        source = ValueSource.Close,
-        middleBand = ValueTransformation.SMA(length = 91),
-        stdDevLength = 42,
-        stdDevMultiplier = 2.7
-      ),
-      Indicator.VolatilityRegimeDetection(atrLength = 21, smoothingType = ValueTransformation.SMA(length = 37)),
-      Indicator.ValueTracking(
-        role = ValueRole.Volatility,
-        source = ValueSource.Close,
-        transformation = ValueTransformation.ATR(length = 33)
-      ),
-      Indicator.ValueTracking(role = ValueRole.Price, source = ValueSource.Close, transformation = ValueTransformation.SMA(length = 1)),
-      Indicator.ThresholdCrossing(
-        source = ValueSource.Close,
-        transformation = ValueTransformation.RSX(length = 9),
-        upperBoundary = 66.0,
-        lowerBoundary = 38.0
-      )
-    ),
-    rules = s10V2Rules(atrStop = 11.0)
   )
 
   // S10: Bollinger re-entry and squeeze breakout, with momentum profit-taking and a four-current-ATR adverse-price exit.
@@ -612,94 +442,6 @@ object TestStrategy {
     )
   )
 
-  // Final rank 1 from scga-optimisation-2026-12-06-1624-s10_optimized_scga_explore.md (SCGA, shuffle=true).
-  // Search fitness 0.992950 and absolute validation fitness 0.744856. First seen in generation 94. Validation recorded one constraint
-  // breach.
-  // Fitness changed by +0.477522 on search and +0.744856 on validation versus the target. Changes versus s10 were +0.366071 and +0.744856.
-  // Selection versus s10_optimized: net +896.67 (required 120.00), drawdown -1.42 pp, winning months 3/4, cost-stressed net difference
-  // +904.60.
-  // Rejection reasons: worst-month, absolute-constraint.
-  // Base retained under trial-v1. Diagnostic reference for batch evaluation.
-  // Candle count: 150.
-  // searched 2023-07..2025-07: net=4806.25283, closed=817, forced=1, win=66.71%, exp=5.882806, PF=1.803, DD=0.50%, Sharpe=3.820
-  // historical 2025-12..2026-06: net=218.02784, closed=214, forced=2, win=59.81%, exp=1.018822, PF=1.087, DD=0.91%, Sharpe=0.881
-  // Net change vs s10_optimized at 150 candles: +378.70 first searched year, -197.24 second,
-  // +181.46 combined, -806.61 historical.
-  // Costs: 795.06215 combined search, 216.56122 historical.
-  val s10_optimized_v19 = TestStrategy(
-    indicator = Indicator.compositeAnyOf(
-      Indicator.TrendChangeDetection(
-        source = ValueSource.HLC3,
-        transformation = ValueTransformation.JMA(length = 79, phase = -6, power = 1)
-      ),
-      Indicator.BollingerBands(
-        source = ValueSource.Close,
-        middleBand = ValueTransformation.SMA(length = 47),
-        stdDevLength = 36,
-        stdDevMultiplier = 2.9
-      ),
-      Indicator.VolatilityRegimeDetection(atrLength = 28, smoothingType = ValueTransformation.SMA(length = 44)),
-      Indicator.ValueTracking(
-        role = ValueRole.Volatility,
-        source = ValueSource.Close,
-        transformation = ValueTransformation.ATR(length = 32)
-      ),
-      Indicator.ValueTracking(role = ValueRole.Price, source = ValueSource.Close, transformation = ValueTransformation.SMA(length = 1)),
-      Indicator.ThresholdCrossing(
-        source = ValueSource.Close,
-        transformation = ValueTransformation.RSX(length = 5),
-        upperBoundary = 68.0,
-        lowerBoundary = 44.0
-      ),
-      Indicator.ValueTracking(role = ValueRole.Momentum, source = ValueSource.Close, transformation = ValueTransformation.RSX(length = 11))
-    ),
-    rules = s10OptimizedRules(atrStop = 12.0)
-  )
-
-  // Final rank 1 from ga-optimisation-2026-12-06-1523-s10_optimized_ga_refine.md (GA, shuffle=false).
-  // Search fitness 0.950658 and absolute validation fitness 0.009301. First seen in generation 148. Validation recorded 5 constraint
-  // breaches.
-  // Fitness changed by +0.435230 on search and +0.009301 on validation versus the target. Changes versus s10 were +0.323779 and +0.009301.
-  // Selection versus s10_optimized: net +532.29 (required 120.00), drawdown -0.77 pp, winning months 3/4, cost-stressed net difference
-  // +543.63.
-  // Rejection reasons: absolute-constraint.
-  // Base retained under trial-v1. Diagnostic reference for batch evaluation.
-  // Candle count: 150.
-  // searched 2023-07..2025-07: net=5331.95425, closed=760, forced=3, win=70.79%, exp=7.015729, PF=1.735, DD=0.49%, Sharpe=3.388
-  // historical 2025-12..2026-06: net=705.05982, closed=205, forced=2, win=61.95%, exp=3.439316, PF=1.256, DD=1.16%, Sharpe=2.234
-  // Net change vs s10_optimized at 150 candles: +706.52 first searched year, +0.64 second,
-  // +707.16 combined, -319.58 historical.
-  // Costs: 743.59355 combined search, 207.39703 historical.
-  val s10_optimized_v20 = TestStrategy(
-    indicator = Indicator.compositeAnyOf(
-      Indicator.TrendChangeDetection(
-        source = ValueSource.HLC3,
-        transformation = ValueTransformation.JMA(length = 74, phase = 15, power = 1)
-      ),
-      Indicator.BollingerBands(
-        source = ValueSource.Close,
-        middleBand = ValueTransformation.SMA(length = 32),
-        stdDevLength = 34,
-        stdDevMultiplier = 2.7
-      ),
-      Indicator.VolatilityRegimeDetection(atrLength = 23, smoothingType = ValueTransformation.SMA(length = 51)),
-      Indicator.ValueTracking(
-        role = ValueRole.Volatility,
-        source = ValueSource.Close,
-        transformation = ValueTransformation.ATR(length = 9)
-      ),
-      Indicator.ValueTracking(role = ValueRole.Price, source = ValueSource.Close, transformation = ValueTransformation.SMA(length = 1)),
-      Indicator.ThresholdCrossing(
-        source = ValueSource.Close,
-        transformation = ValueTransformation.RSX(length = 7),
-        upperBoundary = 64.0,
-        lowerBoundary = 35.0
-      ),
-      Indicator.ValueTracking(role = ValueRole.Momentum, source = ValueSource.Close, transformation = ValueTransformation.RSX(length = 8))
-    ),
-    rules = s10OptimizedRules(atrStop = 9.0)
-  )
-
   // Best all-fold search fitness from ga-optimisation-2026-12-06-1523-s10_optimized_ga_refine.md (GA, shuffle=false).
   // Search fitness 1.053198 and absolute validation fitness 0.000000. First seen in generation 147. Validation recorded 8 constraint
   // breaches.
@@ -740,96 +482,6 @@ object TestStrategy {
         lowerBoundary = 34.0
       ),
       Indicator.ValueTracking(role = ValueRole.Momentum, source = ValueSource.Close, transformation = ValueTransformation.RSX(length = 12))
-    ),
-    rules = s10OptimizedRules(atrStop = 8.5)
-  )
-
-  // Best all-fold search fitness from scga-optimisation-2026-12-06-1624-s10_optimized_scga_explore.md (SCGA, shuffle=true).
-  // Search fitness 1.006264 and absolute validation fitness 0.000000. First seen in generation 148. Validation recorded 9 constraint
-  // breaches.
-  // Fitness changed by +0.490835 on search and +0.000000 on validation versus the target. Changes versus s10 were +0.379385 and +0.000000.
-  // Selection versus s10_optimized: net +79.81 (required 120.00), drawdown -0.57 pp, winning months 2/4, cost-stressed net difference
-  // +95.44.
-  // Rejection reasons: absolute-fitness, positive-net-profit, net-improvement, winning-months, worst-month, stressed-net-profit, stressed-
-  // net-improvement, absolute-constraint.
-  // Base retained under trial-v1. Diagnostic reference for batch evaluation.
-  // Candle count: 150.
-  // searched 2023-07..2025-07: net=5969.45346, closed=761, forced=2, win=68.59%, exp=7.844223, PF=1.808, DD=0.68%, Sharpe=4.415
-  // historical 2025-12..2026-06: net=469.19358, closed=190, forced=2, win=64.74%, exp=2.469440, PF=1.172, DD=1.33%, Sharpe=0.775
-  // Net change vs s10_optimized at 150 candles: +1021.11 first searched year, +323.54 second,
-  // +1344.66 combined, -555.44 historical.
-  // Costs: 739.77046 combined search, 192.60761 historical.
-  val s10_optimized_v22 = TestStrategy(
-    indicator = Indicator.compositeAnyOf(
-      Indicator.TrendChangeDetection(
-        source = ValueSource.HLC3,
-        transformation = ValueTransformation.JMA(length = 83, phase = -43, power = 2)
-      ),
-      Indicator.BollingerBands(
-        source = ValueSource.Close,
-        middleBand = ValueTransformation.SMA(length = 47),
-        stdDevLength = 36,
-        stdDevMultiplier = 2.9
-      ),
-      Indicator.VolatilityRegimeDetection(atrLength = 14, smoothingType = ValueTransformation.SMA(length = 37)),
-      Indicator.ValueTracking(
-        role = ValueRole.Volatility,
-        source = ValueSource.Close,
-        transformation = ValueTransformation.ATR(length = 45)
-      ),
-      Indicator.ValueTracking(role = ValueRole.Price, source = ValueSource.Close, transformation = ValueTransformation.SMA(length = 1)),
-      Indicator.ThresholdCrossing(
-        source = ValueSource.Close,
-        transformation = ValueTransformation.RSX(length = 9),
-        upperBoundary = 66.0,
-        lowerBoundary = 46.0
-      ),
-      Indicator.ValueTracking(role = ValueRole.Momentum, source = ValueSource.Close, transformation = ValueTransformation.RSX(length = 9))
-    ),
-    rules = s10OptimizedRules(atrStop = 14.0)
-  )
-
-  // Final rank 1 and best all-fold search fitness from ga-optimisation-2026-12-06-1553-s10_optimized_ga_explore.md (GA, shuffle=true).
-  // Search fitness 0.928617 and absolute validation fitness 0.000000. First seen in generation 39. Validation recorded 9 constraint
-  // breaches.
-  // Fitness changed by +0.413188 on search and +0.000000 on validation versus the target. Changes versus s10 were +0.301738 and +0.000000.
-  // Selection versus s10_optimized: net +77.82 (required 120.00), drawdown +0.05 pp, winning months 3/4, cost-stressed net difference
-  // +81.81.
-  // Rejection reasons: absolute-fitness, positive-net-profit, net-improvement, worst-month, stressed-net-profit, stressed-net-improvement,
-  // absolute-constraint.
-  // Base retained under trial-v1. Diagnostic reference for batch evaluation.
-  // Candle count: 150.
-  // searched 2023-07..2025-07: net=6547.08187, closed=798, forced=6, win=71.43%, exp=8.204363, PF=1.696, DD=0.62%, Sharpe=3.416
-  // historical 2025-12..2026-06: net=691.53326, closed=214, forced=2, win=67.29%, exp=3.231464, PF=1.221, DD=2.30%, Sharpe=1.312
-  // Net change vs s10_optimized at 150 candles: +1405.29 first searched year, +517.00 second,
-  // +1922.29 combined, -333.10 historical.
-  // Costs: 777.07572 combined search, 214.86340 historical.
-  val s10_optimized_v23 = TestStrategy(
-    indicator = Indicator.compositeAnyOf(
-      Indicator.TrendChangeDetection(
-        source = ValueSource.HLC3,
-        transformation = ValueTransformation.JMA(length = 76, phase = 31, power = 1)
-      ),
-      Indicator.BollingerBands(
-        source = ValueSource.Close,
-        middleBand = ValueTransformation.SMA(length = 35),
-        stdDevLength = 42,
-        stdDevMultiplier = 2.6
-      ),
-      Indicator.VolatilityRegimeDetection(atrLength = 20, smoothingType = ValueTransformation.SMA(length = 54)),
-      Indicator.ValueTracking(
-        role = ValueRole.Volatility,
-        source = ValueSource.Close,
-        transformation = ValueTransformation.ATR(length = 11)
-      ),
-      Indicator.ValueTracking(role = ValueRole.Price, source = ValueSource.Close, transformation = ValueTransformation.SMA(length = 1)),
-      Indicator.ThresholdCrossing(
-        source = ValueSource.Close,
-        transformation = ValueTransformation.RSX(length = 8),
-        upperBoundary = 68.0,
-        lowerBoundary = 36.0
-      ),
-      Indicator.ValueTracking(role = ValueRole.Momentum, source = ValueSource.Close, transformation = ValueTransformation.RSX(length = 7))
     ),
     rules = s10OptimizedRules(atrStop = 8.5)
   )
@@ -974,145 +626,6 @@ object TestStrategy {
     )
   )
 
-  // Final rank 1 from scga-optimisation-2026-12-07-0026-s1_v2_optimized_scga_explore.md (SCGA, shuffle=true).
-  // Search fitness 0.644640 and absolute validation fitness 1.404294. First seen in generation 150. Validation recorded no constraint
-  // breaches.
-  // Fitness changed by +0.607734 on search and +0.944193 on validation versus the target. Changes versus s1_v2_optimized_v2 were +0.523218
-  // and +1.330203.
-  // Selection versus s1_v2_optimized: net -173.25 (required 120.00), drawdown -1.18 pp, winning months 2/4, cost-stressed net difference
-  // -159.60.
-  // Rejection reasons: net-improvement, winning-months, worst-month, stressed-net-improvement.
-  // Base retained under trial-v1. Diagnostic reference for batch evaluation.
-  // Candle count: 150.
-  // searched 2023-07..2025-07: net=3347.26720, closed=795, forced=2, win=70.57%, exp=4.210399, PF=1.486, DD=0.68%, Sharpe=2.481
-  // historical 2025-12..2026-06: net=-242.16954, closed=256, forced=2, win=65.63%, exp=-0.945975, PF=0.921, DD=1.69%, Sharpe=-0.588
-  // Net change vs s1_v2_optimized at 150 candles: +2326.62 first searched year, -980.89 second,
-  // +1345.73 combined, +1090.50 historical.
-  // Costs: 776.57422 combined search, 261.40631 historical.
-  val s1_v2_optimized_v23 = TestStrategy(
-    indicator = Indicator.compositeAnyOf(
-      Indicator.LinesCrossing(
-        source = ValueSource.HLC3,
-        line1Transformation = ValueTransformation.JMA(length = 26, phase = -26, power = 7),
-        line2Transformation = ValueTransformation.JMA(length = 8, phase = -35, power = 3)
-      ),
-      Indicator.ThresholdCrossing(
-        source = ValueSource.Close,
-        transformation = ValueTransformation.RSX(length = 13),
-        upperBoundary = 63.0,
-        lowerBoundary = 41.0
-      ),
-      Indicator.ValueTracking(role = ValueRole.Momentum, source = ValueSource.Close, transformation = ValueTransformation.RSX(length = 43)),
-      Indicator.VolatilityRegimeDetection(atrLength = 18, smoothingType = ValueTransformation.SMA(length = 56))
-    ),
-    rules = s1_v2_optimized.rules
-  )
-
-  // Best all-fold search fitness from scga-optimisation-2026-12-07-0026-s1_v2_optimized_scga_explore.md (SCGA, shuffle=true).
-  // Search fitness 1.013912 and absolute validation fitness 0.000000. First seen in generation 133. Validation recorded 6 constraint
-  // breaches.
-  // Fitness changed by +0.977006 on search and -0.460102 on validation versus the target. Changes versus s1_v2_optimized_v2 were +0.892490
-  // and -0.074092.
-  // Selection versus s1_v2_optimized: net -1190.53 (required 120.00), drawdown -0.55 pp, winning months 1/4, cost-stressed net difference
-  // -1184.48.
-  // Rejection reasons: absolute-fitness, positive-net-profit, net-improvement, winning-months, worst-month, stressed-net-profit, stressed-
-  // net-improvement, absolute-constraint.
-  // Base retained under trial-v1. Diagnostic reference for batch evaluation.
-  // Candle count: 150.
-  // searched 2023-07..2025-07: net=5250.46225, closed=853, forced=4, win=66.35%, exp=6.155290, PF=1.589, DD=0.72%, Sharpe=4.780
-  // historical 2025-12..2026-06: net=1122.95390, closed=279, forced=2, win=62.72%, exp=4.024924, PF=1.353, DD=1.32%, Sharpe=1.895
-  // Net change vs s1_v2_optimized at 150 candles: +3390.73 first searched year, -141.80 second,
-  // +3248.92 combined, +2455.63 historical.
-  // Costs: 838.62315 combined search, 281.28812 historical.
-  val s1_v2_optimized_v24 = TestStrategy(
-    indicator = Indicator.compositeAnyOf(
-      Indicator.LinesCrossing(
-        source = ValueSource.HLC3,
-        line1Transformation = ValueTransformation.JMA(length = 20, phase = -7, power = 5),
-        line2Transformation = ValueTransformation.JMA(length = 5, phase = 53, power = 2)
-      ),
-      Indicator.ThresholdCrossing(
-        source = ValueSource.Close,
-        transformation = ValueTransformation.RSX(length = 14),
-        upperBoundary = 68.0,
-        lowerBoundary = 39.0
-      ),
-      Indicator.ValueTracking(role = ValueRole.Momentum, source = ValueSource.Close, transformation = ValueTransformation.RSX(length = 35)),
-      Indicator.VolatilityRegimeDetection(atrLength = 20, smoothingType = ValueTransformation.SMA(length = 51))
-    ),
-    rules = s1_v2_optimized.rules
-  )
-
-  // Best all-fold search fitness from ga-optimisation-2026-12-06-2357-s1_v2_optimized_ga_explore.md (GA, shuffle=true).
-  // Search fitness 0.494497 and absolute validation fitness 0.000000. First seen in generation 107. Validation recorded 8 constraint
-  // breaches.
-  // Fitness changed by +0.457591 on search and -0.460102 on validation versus the target. Changes versus s1_v2_optimized_v2 were +0.373074
-  // and -0.074092.
-  // Selection versus s1_v2_optimized: net -1156.58 (required 120.00), drawdown +0.22 pp, winning months 0/4, cost-stressed net difference
-  // -1153.48.
-  // Rejection reasons: absolute-fitness, positive-net-profit, net-improvement, drawdown-increase, winning-months, worst-month, stressed-
-  // net-profit, stressed-net-improvement, absolute-constraint.
-  // Base retained under trial-v1. Diagnostic reference for batch evaluation.
-  // Candle count: 150.
-  // searched 2023-07..2025-07: net=7852.55259, closed=1174, forced=9, win=45.40%, exp=6.688716, PF=1.425, DD=1.84%, Sharpe=1.911
-  // historical 2025-12..2026-06: net=-333.35282, closed=308, forced=6, win=43.18%, exp=-1.082314, PF=0.947, DD=2.80%, Sharpe=-0.383
-  // Net change vs s1_v2_optimized at 150 candles: +2138.44 first searched year, +3712.57 second,
-  // +5851.01 combined, +999.32 historical.
-  // Costs: 1148.67500 combined search, 309.54186 historical.
-  val s1_v2_optimized_v25 = TestStrategy(
-    indicator = Indicator.compositeAnyOf(
-      Indicator.LinesCrossing(
-        source = ValueSource.HLC3,
-        line1Transformation = ValueTransformation.JMA(length = 10, phase = -84, power = 7),
-        line2Transformation = ValueTransformation.JMA(length = 6, phase = 20, power = 7)
-      ),
-      Indicator.ThresholdCrossing(
-        source = ValueSource.Close,
-        transformation = ValueTransformation.RSX(length = 12),
-        upperBoundary = 85.0,
-        lowerBoundary = 23.0
-      ),
-      Indicator.ValueTracking(role = ValueRole.Momentum, source = ValueSource.Close, transformation = ValueTransformation.RSX(length = 44)),
-      Indicator.VolatilityRegimeDetection(atrLength = 26, smoothingType = ValueTransformation.SMA(length = 51))
-    ),
-    rules = s1_v2_optimized.rules
-  )
-
-  // Best all-fold search fitness from ga-optimisation-2026-12-06-2329-s1_v2_optimized_ga_refine.md (GA, shuffle=false).
-  // Search fitness 0.489375 and absolute validation fitness 0.000000. First seen in generation 120. Validation recorded 5 constraint
-  // breaches.
-  // Fitness changed by +0.452469 on search and -0.460102 on validation versus the target. Changes versus s1_v2_optimized_v2 were +0.367953
-  // and -0.074092.
-  // Selection versus s1_v2_optimized: net -1007.58 (required 120.00), drawdown +0.04 pp, winning months 0/4, cost-stressed net difference
-  // -1006.11.
-  // Rejection reasons: absolute-fitness, net-improvement, winning-months, worst-month, stressed-net-profit, stressed-net-improvement,
-  // absolute-constraint.
-  // Base retained under trial-v1. Diagnostic reference for batch evaluation.
-  // Candle count: 150.
-  // searched 2023-07..2025-07: net=7615.63917, closed=1158, forced=9, win=44.82%, exp=6.576545, PF=1.401, DD=1.63%, Sharpe=1.939
-  // historical 2025-12..2026-06: net=-918.19023, closed=295, forced=6, win=42.71%, exp=-3.112509, PF=0.862, DD=3.30%, Sharpe=-0.893
-  // Net change vs s1_v2_optimized at 150 candles: +1993.12 first searched year, +3620.98 second,
-  // +5614.10 combined, +414.48 historical.
-  // Costs: 1137.51418 combined search, 296.18019 historical.
-  val s1_v2_optimized_v26 = TestStrategy(
-    indicator = Indicator.compositeAnyOf(
-      Indicator.LinesCrossing(
-        source = ValueSource.HLC3,
-        line1Transformation = ValueTransformation.JMA(length = 10, phase = -82, power = 7),
-        line2Transformation = ValueTransformation.JMA(length = 6, phase = 17, power = 7)
-      ),
-      Indicator.ThresholdCrossing(
-        source = ValueSource.Close,
-        transformation = ValueTransformation.RSX(length = 17),
-        upperBoundary = 81.0,
-        lowerBoundary = 26.0
-      ),
-      Indicator.ValueTracking(role = ValueRole.Momentum, source = ValueSource.Close, transformation = ValueTransformation.RSX(length = 44)),
-      Indicator.VolatilityRegimeDetection(atrLength = 22, smoothingType = ValueTransformation.SMA(length = 54))
-    ),
-    rules = s1_v2_optimized.rules
-  )
-
   // GA-optimized indicator params for s2, which is no longer in this catalogue (rules unchanged). Champion from
   // ga-optimisation-2026-08-03-1755-s2.md (training 2.047228 -> validation 0.063279).
   // BREACHES 3 constraint(s) on validation data:
@@ -1217,45 +730,43 @@ object TestStrategy {
       ),
       Indicator.VolatilityRegimeDetection(atrLength = 28, smoothingType = ValueTransformation.SMA(length = 48))
     ),
-    rules = s4OptimizedRules(trendAge = 1.hour)
-  )
-
-  private def s4OptimizedRules(trendAge: FiniteDuration): TradeStrategy = TradeStrategy(
-    openRules = List(
-      Rule(
-        action = TradeAction.OpenLong,
-        conditions = Rule.Condition.allOf(
-          Rule.Condition.NoPosition,
-          Rule.Condition.trendIsUpward,
-          Rule.Condition.TrendActiveFor(trendAge),
-          Rule.Condition.volatilityIsLow,                   // Squeeze
-          Rule.Condition.UpperBandCrossed(Direction.Upward) // Breakout
+    rules = TradeStrategy(
+      openRules = List(
+        Rule(
+          action = TradeAction.OpenLong,
+          conditions = Rule.Condition.allOf(
+            Rule.Condition.NoPosition,
+            Rule.Condition.trendIsUpward,
+            Rule.Condition.TrendActiveFor(1.hour),
+            Rule.Condition.volatilityIsLow,                   // Squeeze
+            Rule.Condition.UpperBandCrossed(Direction.Upward) // Breakout
+          )
+        ),
+        Rule(
+          action = TradeAction.OpenShort,
+          conditions = Rule.Condition.allOf(
+            Rule.Condition.NoPosition,
+            Rule.Condition.trendIsDownward,
+            Rule.Condition.TrendActiveFor(1.hour),
+            Rule.Condition.volatilityIsLow,
+            Rule.Condition.LowerBandCrossed(Direction.Downward)
+          )
         )
       ),
-      Rule(
-        action = TradeAction.OpenShort,
-        conditions = Rule.Condition.allOf(
-          Rule.Condition.NoPosition,
-          Rule.Condition.trendIsDownward,
-          Rule.Condition.TrendActiveFor(trendAge),
-          Rule.Condition.volatilityIsLow,
-          Rule.Condition.LowerBandCrossed(Direction.Downward)
-        )
-      )
-    ),
-    closeRules = List(
-      Rule(
-        action = TradeAction.ClosePosition,
-        conditions = Rule.Condition.anyOf(
-          Rule.Condition.TrendChangedTo(Direction.Downward),
-          Rule.Condition.TrendChangedTo(Direction.Upward),
-          Rule.Condition.allOf(
-            Rule.Condition.positionIsBuy,
-            Rule.Condition.momentumEnteredOverbought
-          ),
-          Rule.Condition.allOf(
-            Rule.Condition.positionIsSell,
-            Rule.Condition.momentumEnteredOversold
+      closeRules = List(
+        Rule(
+          action = TradeAction.ClosePosition,
+          conditions = Rule.Condition.anyOf(
+            Rule.Condition.TrendChangedTo(Direction.Downward),
+            Rule.Condition.TrendChangedTo(Direction.Upward),
+            Rule.Condition.allOf(
+              Rule.Condition.positionIsBuy,
+              Rule.Condition.momentumEnteredOverbought
+            ),
+            Rule.Condition.allOf(
+              Rule.Condition.positionIsSell,
+              Rule.Condition.momentumEnteredOversold
+            )
           )
         )
       )
@@ -1699,198 +1210,6 @@ object TestStrategy {
     )
   )
 
-  // Final rank 1 from scga-optimisation-2026-12-06-2302-s13_scga_explore.md (SCGA, shuffle=true).
-  // Search fitness 0.995161 and absolute validation fitness 0.120594. First seen in generation 150. Validation recorded 3 constraint
-  // breaches.
-  // Fitness changed by +0.398133 on search and +0.120594 on validation versus the target. Changes versus s13_optimized were +0.194012 and
-  // +0.120594.
-  // Selection versus s13: net +168.01 (required 120.00), drawdown -0.64 pp, winning months 2/4, cost-stressed net difference +148.73.
-  // Rejection reasons: winning-months, absolute-constraint.
-  // Base retained under trial-v1. Diagnostic reference for batch evaluation.
-  // Candle count: 150.
-  // searched 2023-07..2025-07: net=5665.67817, closed=797, forced=1, win=66.63%, exp=7.108756, PF=1.767, DD=0.58%, Sharpe=3.295
-  // historical 2025-12..2026-06: net=708.87084, closed=215, forced=2, win=61.86%, exp=3.297074, PF=1.277, DD=1.06%, Sharpe=1.905
-  // Net change vs s13 at 150 candles: -67.28 first searched year, -599.89 second,
-  // -667.17 combined, +334.59 historical.
-  // Costs: 776.42564 combined search, 217.79696 historical.
-  val s13_optimized_v21 = TestStrategy(
-    indicator = Indicator.compositeAnyOf(
-      Indicator.TrendChangeDetection(
-        source = ValueSource.HLC3,
-        transformation = ValueTransformation.JMA(length = 57, phase = 33, power = 4)
-      ),
-      Indicator.BollingerBands(
-        source = ValueSource.Close,
-        middleBand = ValueTransformation.SMA(length = 45),
-        stdDevLength = 34,
-        stdDevMultiplier = 2.8
-      ),
-      Indicator.VolatilityRegimeDetection(atrLength = 9, smoothingType = ValueTransformation.SMA(length = 21)),
-      Indicator.ThresholdCrossing(
-        source = ValueSource.Close,
-        transformation = ValueTransformation.RSX(length = 14),
-        upperBoundary = 51.0,
-        lowerBoundary = 47.0
-      ),
-      Indicator.ValueTracking(role = ValueRole.Momentum, source = ValueSource.Close, transformation = ValueTransformation.CMF(length = 40))
-    ),
-    rules = s13.rules
-  )
-
-  // Final rank 1 from ga-optimisation-2026-12-06-2234-s13_ga_explore.md (GA, shuffle=true).
-  // Search fitness 1.014161 and absolute validation fitness 0.001599. First seen in generation 131. Validation recorded 7 constraint
-  // breaches.
-  // Fitness changed by +0.417133 on search and +0.001599 on validation versus the target. Changes versus s13_optimized were +0.213012 and
-  // +0.001599.
-  // Selection versus s13: net -7.18 (required 120.00), drawdown -0.97 pp, winning months 3/4, cost-stressed net difference -13.64.
-  // Rejection reasons: net-improvement, worst-month, stressed-net-profit, stressed-net-improvement, absolute-constraint.
-  // Base retained under trial-v1. Diagnostic reference for batch evaluation.
-  // Candle count: 150.
-  // searched 2023-07..2025-07: net=5414.58053, closed=721, forced=4, win=67.68%, exp=7.509820, PF=1.856, DD=0.47%, Sharpe=3.290
-  // historical 2025-12..2026-06: net=232.41568, closed=213, forced=2, win=65.26%, exp=1.091153, PF=1.081, DD=1.79%, Sharpe=0.315
-  // Net change vs s13 at 150 candles: -828.57 first searched year, -89.70 second,
-  // -918.27 combined, -141.87 historical.
-  // Costs: 703.78896 combined search, 213.52447 historical.
-  val s13_optimized_v22 = TestStrategy(
-    indicator = Indicator.compositeAnyOf(
-      Indicator.TrendChangeDetection(
-        source = ValueSource.HLC3,
-        transformation = ValueTransformation.JMA(length = 66, phase = 52, power = 2)
-      ),
-      Indicator.BollingerBands(
-        source = ValueSource.Close,
-        middleBand = ValueTransformation.SMA(length = 44),
-        stdDevLength = 50,
-        stdDevMultiplier = 2.6
-      ),
-      Indicator.VolatilityRegimeDetection(atrLength = 35, smoothingType = ValueTransformation.SMA(length = 50)),
-      Indicator.ThresholdCrossing(
-        source = ValueSource.Close,
-        transformation = ValueTransformation.RSX(length = 6),
-        upperBoundary = 63.0,
-        lowerBoundary = 30.0
-      ),
-      Indicator.ValueTracking(role = ValueRole.Momentum, source = ValueSource.Close, transformation = ValueTransformation.CMF(length = 25))
-    ),
-    rules = s13.rules
-  )
-
-  // Best all-fold search fitness from ga-optimisation-2026-12-06-2234-s13_ga_explore.md (GA, shuffle=true).
-  // Search fitness 1.043878 and absolute validation fitness 0.000510. First seen in generation 132. Validation recorded 7 constraint
-  // breaches.
-  // Fitness changed by +0.446851 on search and +0.000510 on validation versus the target. Changes versus s13_optimized were +0.242729 and
-  // +0.000510.
-  // Selection versus s13: net -27.68 (required 120.00), drawdown -1.10 pp, winning months 3/4, cost-stressed net difference -33.64.
-  // Rejection reasons: net-improvement, worst-month, stressed-net-profit, stressed-net-improvement, absolute-constraint.
-  // Base retained under trial-v1. Diagnostic reference for batch evaluation.
-  // Candle count: 150.
-  // searched 2023-07..2025-07: net=5533.85595, closed=727, forced=4, win=67.54%, exp=7.611906, PF=1.880, DD=0.45%, Sharpe=3.557
-  // historical 2025-12..2026-06: net=179.89074, closed=215, forced=2, win=64.65%, exp=0.836701, PF=1.063, DD=1.95%, Sharpe=0.252
-  // Net change vs s13 at 150 candles: -787.73 first searched year, -11.27 second,
-  // -798.99 combined, -194.39 historical.
-  // Costs: 710.81907 combined search, 214.98146 historical.
-  val s13_optimized_v23 = TestStrategy(
-    indicator = Indicator.compositeAnyOf(
-      Indicator.TrendChangeDetection(
-        source = ValueSource.HLC3,
-        transformation = ValueTransformation.JMA(length = 74, phase = 37, power = 2)
-      ),
-      Indicator.BollingerBands(
-        source = ValueSource.Close,
-        middleBand = ValueTransformation.SMA(length = 45),
-        stdDevLength = 50,
-        stdDevMultiplier = 2.6
-      ),
-      Indicator.VolatilityRegimeDetection(atrLength = 35, smoothingType = ValueTransformation.SMA(length = 50)),
-      Indicator.ThresholdCrossing(
-        source = ValueSource.Close,
-        transformation = ValueTransformation.RSX(length = 6),
-        upperBoundary = 63.0,
-        lowerBoundary = 30.0
-      ),
-      Indicator.ValueTracking(role = ValueRole.Momentum, source = ValueSource.Close, transformation = ValueTransformation.CMF(length = 25))
-    ),
-    rules = s13.rules
-  )
-
-  // Final rank 1 and best all-fold search fitness from ga-optimisation-2026-12-06-2207-s13_ga_refine.md (GA, shuffle=false).
-  // Search fitness 1.152426 and absolute validation fitness 0.000000. First seen in generation 131. Validation recorded 10 constraint
-  // breaches.
-  // Fitness changed by +0.555398 on search and +0.000000 on validation versus the target. Changes versus s13_optimized were +0.351277 and
-  // +0.000000.
-  // Selection versus s13: net -287.38 (required 120.00), drawdown -0.76 pp, winning months 2/4, cost-stressed net difference -295.80.
-  // Rejection reasons: absolute-fitness, positive-net-profit, net-improvement, winning-months, worst-month, stressed-net-profit, stressed-
-  // net-improvement, absolute-constraint.
-  // Base retained under trial-v1. Diagnostic reference for batch evaluation.
-  // Candle count: 150.
-  // searched 2023-07..2025-07: net=5988.17277, closed=743, forced=4, win=68.37%, exp=8.059452, PF=1.921, DD=0.40%, Sharpe=3.825
-  // historical 2025-12..2026-06: net=392.26390, closed=225, forced=2, win=64.00%, exp=1.743395, PF=1.144, DD=1.71%, Sharpe=0.599
-  // Net change vs s13 at 150 candles: -706.73 first searched year, +362.05 second,
-  // -344.67 combined, +17.98 historical.
-  // Costs: 726.59153 combined search, 225.19566 historical.
-  val s13_optimized_v24 = TestStrategy(
-    indicator = Indicator.compositeAnyOf(
-      Indicator.TrendChangeDetection(
-        source = ValueSource.HLC3,
-        transformation = ValueTransformation.JMA(length = 63, phase = -6, power = 2)
-      ),
-      Indicator.BollingerBands(
-        source = ValueSource.Close,
-        middleBand = ValueTransformation.SMA(length = 45),
-        stdDevLength = 50,
-        stdDevMultiplier = 2.6
-      ),
-      Indicator.VolatilityRegimeDetection(atrLength = 35, smoothingType = ValueTransformation.SMA(length = 76)),
-      Indicator.ThresholdCrossing(
-        source = ValueSource.Close,
-        transformation = ValueTransformation.RSX(length = 6),
-        upperBoundary = 66.0,
-        lowerBoundary = 31.0
-      ),
-      Indicator.ValueTracking(role = ValueRole.Momentum, source = ValueSource.Close, transformation = ValueTransformation.CMF(length = 25))
-    ),
-    rules = s13.rules
-  )
-
-  // Best all-fold search fitness from scga-optimisation-2026-12-06-2302-s13_scga_explore.md (SCGA, shuffle=true).
-  // Search fitness 1.082862 and absolute validation fitness 0.000000. First seen in generation 108. Validation recorded 9 constraint
-  // breaches.
-  // Fitness changed by +0.485834 on search and +0.000000 on validation versus the target. Changes versus s13_optimized were +0.281712 and
-  // +0.000000.
-  // Selection versus s13: net -729.60 (required 120.00), drawdown -0.26 pp, winning months 2/4, cost-stressed net difference -743.19.
-  // Rejection reasons: absolute-fitness, positive-net-profit, net-improvement, winning-months, worst-month, stressed-net-profit, stressed-
-  // net-improvement, absolute-constraint.
-  // Base retained under trial-v1. Diagnostic reference for batch evaluation.
-  // Candle count: 150.
-  // searched 2023-07..2025-07: net=6922.57773, closed=800, forced=3, win=71.38%, exp=8.653222, PF=1.952, DD=0.71%, Sharpe=4.326
-  // historical 2025-12..2026-06: net=409.76611, closed=212, forced=2, win=67.93%, exp=1.932859, PF=1.150, DD=1.14%, Sharpe=0.879
-  // Net change vs s13 at 150 candles: +580.76 first searched year, +8.98 second,
-  // +589.73 combined, +35.48 historical.
-  // Costs: 779.37570 combined search, 212.63096 historical.
-  val s13_optimized_v25 = TestStrategy(
-    indicator = Indicator.compositeAnyOf(
-      Indicator.TrendChangeDetection(
-        source = ValueSource.HLC3,
-        transformation = ValueTransformation.JMA(length = 52, phase = -3, power = 2)
-      ),
-      Indicator.BollingerBands(
-        source = ValueSource.Close,
-        middleBand = ValueTransformation.SMA(length = 44),
-        stdDevLength = 33,
-        stdDevMultiplier = 2.8
-      ),
-      Indicator.VolatilityRegimeDetection(atrLength = 12, smoothingType = ValueTransformation.SMA(length = 22)),
-      Indicator.ThresholdCrossing(
-        source = ValueSource.Close,
-        transformation = ValueTransformation.RSX(length = 6),
-        upperBoundary = 71.0,
-        lowerBoundary = 32.0
-      ),
-      Indicator.ValueTracking(role = ValueRole.Momentum, source = ValueSource.Close, transformation = ValueTransformation.CMF(length = 28))
-    ),
-    rules = s13.rules
-  )
-
   // S12: CMF Trend Confirmation
   // Enter when CMF confirms trend direction — buying pressure aligns with uptrend, selling pressure with downtrend.
   // CMF threshold cross acts as the primary entry trigger; Ichimoku Kijun-Sen provides trend context.
@@ -2000,164 +1319,46 @@ object TestStrategy {
       ),
       Indicator.VolatilityRegimeDetection(atrLength = 23, smoothingType = ValueTransformation.SMA(length = 57))
     ),
-    rules = s12OptimizedRules(trendAge = 4.hours)
-  )
-
-  private def s12OptimizedRules(trendAge: FiniteDuration): TradeStrategy = TradeStrategy(
-    openRules = List(
-      Rule(
-        action = TradeAction.OpenLong,
-        conditions = Rule.Condition.allOf(
-          Rule.Condition.NoPosition,
-          Rule.Condition.trendIsUpward,
-          Rule.Condition.TrendActiveFor(trendAge),
-          Rule.Condition.momentumEnteredOverbought, // CMF crossed above its upper threshold
-          Rule.Condition.volatilityIsLow
+    rules = TradeStrategy(
+      openRules = List(
+        Rule(
+          action = TradeAction.OpenLong,
+          conditions = Rule.Condition.allOf(
+            Rule.Condition.NoPosition,
+            Rule.Condition.trendIsUpward,
+            Rule.Condition.TrendActiveFor(4.hours),
+            Rule.Condition.momentumEnteredOverbought, // CMF crossed above 0.32
+            Rule.Condition.volatilityIsLow
+          )
+        ),
+        Rule(
+          action = TradeAction.OpenShort,
+          conditions = Rule.Condition.allOf(
+            Rule.Condition.NoPosition,
+            Rule.Condition.trendIsDownward,
+            Rule.Condition.TrendActiveFor(4.hours),
+            Rule.Condition.momentumEnteredOversold, // CMF crossed below -0.02
+            Rule.Condition.volatilityIsLow
+          )
         )
       ),
-      Rule(
-        action = TradeAction.OpenShort,
-        conditions = Rule.Condition.allOf(
-          Rule.Condition.NoPosition,
-          Rule.Condition.trendIsDownward,
-          Rule.Condition.TrendActiveFor(trendAge),
-          Rule.Condition.momentumEnteredOversold, // CMF crossed below its lower threshold
-          Rule.Condition.volatilityIsLow
-        )
-      )
-    ),
-    closeRules = List(
-      Rule(
-        action = TradeAction.ClosePosition,
-        conditions = Rule.Condition.anyOf(
-          // Ride the trend; exit only when the Ichimoku trend reverses against the position.
-          Rule.Condition.allOf(
-            Rule.Condition.positionIsBuy,
-            Rule.Condition.TrendChangedTo(Direction.Downward)
-          ),
-          Rule.Condition.allOf(
-            Rule.Condition.positionIsSell,
-            Rule.Condition.TrendChangedTo(Direction.Upward)
+      closeRules = List(
+        Rule(
+          action = TradeAction.ClosePosition,
+          conditions = Rule.Condition.anyOf(
+            // Ride the trend; exit only when the Ichimoku trend reverses against the position.
+            Rule.Condition.allOf(
+              Rule.Condition.positionIsBuy,
+              Rule.Condition.TrendChangedTo(Direction.Downward)
+            ),
+            Rule.Condition.allOf(
+              Rule.Condition.positionIsSell,
+              Rule.Condition.TrendChangedTo(Direction.Upward)
+            )
           )
         )
       )
     )
-  )
-
-  // Final rank 1 from ga-optimisation-2026-12-07-0053-s12_optimized_ga_refine.md (GA, shuffle=false).
-  // Search fitness 0.181715 and absolute validation fitness 0.269552. First seen in generation 93. Validation recorded 2 constraint
-  // breaches.
-  // Fitness changed by +0.028097 on search and +0.269552 on validation versus the target. Changes versus s12 were +0.157015 and +0.269552.
-  // Selection versus s12_optimized: net +354.44 (required 120.00), drawdown +0.09 pp, winning months 3/4, cost-stressed net difference
-  // +351.85.
-  // Rejection reasons: worst-month, absolute-constraint.
-  // Base retained under trial-v1. Diagnostic reference for batch evaluation.
-  // Candle count: 150.
-  // searched 2023-07..2025-07: net=3261.36041, closed=782, forced=4, win=39.39%, exp=4.170538, PF=1.297, DD=1.31%, Sharpe=1.275
-  // historical 2025-12..2026-06: net=291.29768, closed=223, forced=4, win=37.67%, exp=1.306268, PF=1.075, DD=0.95%, Sharpe=0.717
-  // Net change vs s12_optimized at 150 candles: +420.93 first searched year, -330.12 second,
-  // +90.81 combined, -324.57 historical.
-  // Costs: 764.62623 combined search, 223.74514 historical.
-  val s12_optimized_v7 = TestStrategy(
-    indicator = Indicator.compositeAnyOf(
-      Indicator.TrendChangeDetection(source = ValueSource.HLC3, transformation = ValueTransformation.IchimokuKijunSen(length = 11)),
-      Indicator.ThresholdCrossing(
-        source = ValueSource.Close,
-        transformation = ValueTransformation.CMF(length = 13),
-        upperBoundary = 0.3,
-        lowerBoundary = -0.02
-      ),
-      Indicator.VolatilityRegimeDetection(atrLength = 14, smoothingType = ValueTransformation.SMA(length = 43))
-    ),
-    rules = s12_optimized.rules
-  )
-
-  // Final rank 1 and best all-fold search fitness from scga-optimisation-2026-12-07-0120-s12_optimized_scga_explore.md (SCGA,
-  // shuffle=true).
-  // Search fitness 0.522458 and absolute validation fitness 0.000000. First seen in generation 50. Validation recorded 9 constraint
-  // breaches.
-  // Fitness changed by +0.368840 on search and +0.000000 on validation versus the target. Changes versus s12 were +0.497758 and +0.000000.
-  // Selection versus s12_optimized: net -930.94 (required 120.00), drawdown +1.02 pp, winning months 1/4, cost-stressed net difference
-  // -943.62.
-  // Rejection reasons: absolute-fitness, positive-net-profit, net-improvement, drawdown-increase, winning-months, worst-month, stressed-
-  // net-profit, stressed-net-improvement, absolute-constraint.
-  // Base retained under trial-v1. Diagnostic reference for batch evaluation.
-  // Candle count: 150.
-  // searched 2023-07..2025-07: net=3393.61652, closed=786, forced=5, win=44.40%, exp=4.317578, PF=1.355, DD=0.48%, Sharpe=2.461
-  // historical 2025-12..2026-06: net=-52.02966, closed=281, forced=3, win=38.08%, exp=-0.185159, PF=0.988, DD=1.40%, Sharpe=-0.134
-  // Net change vs s12_optimized at 150 candles: +1885.56 first searched year, -1662.49 second,
-  // +223.07 combined, -667.90 historical.
-  // Costs: 770.18912 combined search, 280.28259 historical.
-  val s12_optimized_v8 = TestStrategy(
-    indicator = Indicator.compositeAnyOf(
-      Indicator.TrendChangeDetection(source = ValueSource.HLC3, transformation = ValueTransformation.IchimokuKijunSen(length = 9)),
-      Indicator.ThresholdCrossing(
-        source = ValueSource.Close,
-        transformation = ValueTransformation.CMF(length = 33),
-        upperBoundary = 0.0,
-        lowerBoundary = -0.02
-      ),
-      Indicator.VolatilityRegimeDetection(atrLength = 12, smoothingType = ValueTransformation.SMA(length = 10))
-    ),
-    rules = s12OptimizedRules(trendAge = 2.hours)
-  )
-
-  // Final rank 1 and best all-fold search fitness from ga-optimisation-2026-12-07-0106-s12_optimized_ga_explore.md (GA, shuffle=true).
-  // Search fitness 0.308275 and absolute validation fitness 0.000000. First seen in generation 49. Validation recorded 8 constraint
-  // breaches.
-  // Fitness changed by +0.154657 on search and +0.000000 on validation versus the target. Changes versus s12 were +0.283575 and +0.000000.
-  // Selection versus s12_optimized: net -121.05 (required 120.00), drawdown +0.09 pp, winning months 2/4, cost-stressed net difference
-  // -120.82.
-  // Rejection reasons: absolute-fitness, positive-net-profit, net-improvement, winning-months, worst-month, stressed-net-profit, stressed-
-  // net-improvement, absolute-constraint.
-  // Base retained under trial-v1. Diagnostic reference for batch evaluation.
-  // Candle count: 150.
-  // searched 2023-07..2025-07: net=2836.91789, closed=766, forced=6, win=39.30%, exp=3.703548, PF=1.260, DD=0.72%, Sharpe=1.267
-  // historical 2025-12..2026-06: net=332.88793, closed=209, forced=3, win=44.02%, exp=1.592765, PF=1.096, DD=1.15%, Sharpe=0.622
-  // Net change vs s12_optimized at 150 candles: +1401.90 first searched year, -1735.53 second,
-  // -333.63 combined, -282.98 historical.
-  // Costs: 745.84112 combined search, 210.38587 historical.
-  val s12_optimized_v9 = TestStrategy(
-    indicator = Indicator.compositeAnyOf(
-      Indicator.TrendChangeDetection(source = ValueSource.HLC3, transformation = ValueTransformation.IchimokuKijunSen(length = 11)),
-      Indicator.ThresholdCrossing(
-        source = ValueSource.Close,
-        transformation = ValueTransformation.CMF(length = 13),
-        upperBoundary = 0.34,
-        lowerBoundary = -0.02
-      ),
-      Indicator.VolatilityRegimeDetection(atrLength = 9, smoothingType = ValueTransformation.SMA(length = 24))
-    ),
-    rules = s12_optimized.rules
-  )
-
-  // Best all-fold search fitness from ga-optimisation-2026-12-07-0053-s12_optimized_ga_refine.md (GA, shuffle=false).
-  // Search fitness 0.191483 and absolute validation fitness 0.000000. First seen in generation 15. Validation recorded 8 constraint
-  // breaches.
-  // Fitness changed by +0.037865 on search and +0.000000 on validation versus the target. Changes versus s12 were +0.166783 and +0.000000.
-  // Selection versus s12_optimized: net -117.31 (required 120.00), drawdown +0.18 pp, winning months 1/4, cost-stressed net difference
-  // -117.43.
-  // Rejection reasons: absolute-fitness, positive-net-profit, net-improvement, drawdown-increase, winning-months, worst-month, stressed-
-  // net-profit, stressed-net-improvement, absolute-constraint.
-  // Base retained under trial-v1. Diagnostic reference for batch evaluation.
-  // Candle count: 150.
-  // searched 2023-07..2025-07: net=3181.09684, closed=676, forced=1, win=40.09%, exp=4.705765, PF=1.341, DD=1.44%, Sharpe=1.306
-  // historical 2025-12..2026-06: net=867.99620, closed=187, forced=4, win=44.39%, exp=4.641691, PF=1.273, DD=1.01%, Sharpe=1.601
-  // Net change vs s12_optimized at 150 candles: +204.24 first searched year, -193.70 second,
-  // +10.55 combined, +252.13 historical.
-  // Costs: 662.47455 combined search, 187.83239 historical.
-  val s12_optimized_v10 = TestStrategy(
-    indicator = Indicator.compositeAnyOf(
-      Indicator.TrendChangeDetection(source = ValueSource.HLC3, transformation = ValueTransformation.IchimokuKijunSen(length = 11)),
-      Indicator.ThresholdCrossing(
-        source = ValueSource.Close,
-        transformation = ValueTransformation.CMF(length = 13),
-        upperBoundary = 0.32,
-        lowerBoundary = -0.02
-      ),
-      Indicator.VolatilityRegimeDetection(atrLength = 24, smoothingType = ValueTransformation.SMA(length = 74))
-    ),
-    rules = s12_optimized.rules
   )
 
   // GA-optimized indicator params for s4_optimized_v1 (rules unchanged). Best by validation from ga-optimisation-2026-09-02-2305-s4_optimized_v1_shuffle.md (NOTHING SELECTED) (training 0.500224 -> validation 0.000000, retaining n/a, shuffled GA).
@@ -2229,232 +1430,6 @@ object TestStrategy {
         )
       )
     )
-  )
-
-  // Final rank 1 from scga-optimisation-2026-12-06-1857-s4_optimized_v2_scga_explore.md (SCGA, shuffle=true).
-  // Search fitness 0.444105 and absolute validation fitness 1.099289. First seen in generation 101. Validation recorded no constraint
-  // breaches.
-  // Fitness changed by +0.238859 on search and +1.099289 on validation versus the target. Changes versus s4_optimized_v1 were +0.198611 and
-  // +1.099289.
-  // Selection versus s4_optimized_v2: net +972.74 (required 120.00), drawdown -0.84 pp, winning months 4/4, cost-stressed net difference
-  // +954.01.
-  // Upgrade approved for further evaluation under trial-v1.
-  // Candle count: 150.
-  // searched 2023-07..2025-07: net=2880.62756, closed=767, forced=2, win=68.45%, exp=3.755707, PF=1.303, DD=0.84%, Sharpe=1.782
-  // historical 2025-12..2026-06: net=-979.22389, closed=232, forced=1, win=62.93%, exp=-4.220793, PF=0.723, DD=1.91%, Sharpe=-2.577
-  // Net change vs s4_optimized_v2 at 150 candles: -295.27 first searched year, +364.89 second,
-  // +69.61 combined, -1868.80 historical.
-  // Costs: 749.40389 combined search, 231.38013 historical.
-  val s4_optimized_v12 = TestStrategy(
-    indicator = Indicator.compositeAnyOf(
-      Indicator.TrendChangeDetection(
-        source = ValueSource.HLC3,
-        transformation = ValueTransformation.JMA(length = 68, phase = -68, power = 1)
-      ),
-      Indicator.KeltnerChannel(
-        source = ValueSource.Close,
-        middleBand = ValueTransformation.EMA(length = 54),
-        atrLength = 38,
-        atrMultiplier = 1.8
-      ),
-      Indicator.ThresholdCrossing(
-        source = ValueSource.Close,
-        transformation = ValueTransformation.RSX(length = 10),
-        upperBoundary = 65.0,
-        lowerBoundary = 25.0
-      ),
-      Indicator.VolatilityRegimeDetection(atrLength = 29, smoothingType = ValueTransformation.SMA(length = 51))
-    ),
-    rules = s4OptimizedRules(trendAge = 12.hours)
-  )
-
-  // Best all-fold search fitness from scga-optimisation-2026-12-06-1857-s4_optimized_v2_scga_explore.md (SCGA, shuffle=true).
-  // Search fitness 0.450860 and absolute validation fitness 0.636090. First seen in generation 125. Validation recorded one constraint
-  // breach.
-  // Fitness changed by +0.245615 on search and +0.636090 on validation versus the target. Changes versus s4_optimized_v1 were +0.205367 and
-  // +0.636090.
-  // The upgrade assessment stopped after approving the leading finalist.
-  // Diagnostic reference from a trial-v1 run that approved the leading finalist.
-  // Candle count: 150.
-  // searched 2023-07..2025-07: net=3041.35190, closed=789, forced=2, win=68.57%, exp=3.854692, PF=1.322, DD=0.88%, Sharpe=1.824
-  // historical 2025-12..2026-06: net=-827.51356, closed=241, forced=1, win=63.49%, exp=-3.433666, PF=0.773, DD=1.73%, Sharpe=-1.835
-  // Net change vs s4_optimized_v2 at 150 candles: -324.62 first searched year, +554.95 second,
-  // +230.34 combined, -1717.09 historical.
-  // Costs: 771.20082 combined search, 240.67734 historical.
-  val s4_optimized_v13 = TestStrategy(
-    indicator = Indicator.compositeAnyOf(
-      Indicator.TrendChangeDetection(
-        source = ValueSource.HLC3,
-        transformation = ValueTransformation.JMA(length = 68, phase = -68, power = 1)
-      ),
-      Indicator.KeltnerChannel(
-        source = ValueSource.Close,
-        middleBand = ValueTransformation.EMA(length = 53),
-        atrLength = 24,
-        atrMultiplier = 1.8
-      ),
-      Indicator.ThresholdCrossing(
-        source = ValueSource.Close,
-        transformation = ValueTransformation.RSX(length = 10),
-        upperBoundary = 65.0,
-        lowerBoundary = 25.0
-      ),
-      Indicator.VolatilityRegimeDetection(atrLength = 29, smoothingType = ValueTransformation.SMA(length = 49))
-    ),
-    rules = s4OptimizedRules(trendAge = 11.hours)
-  )
-
-  // Final rank 1 from ga-optimisation-2026-12-06-1811-s4_optimized_v2_ga_refine.md (GA, shuffle=false).
-  // Search fitness 0.478198 and absolute validation fitness 0.015144. First seen in generation 126. Validation recorded 7 constraint
-  // breaches.
-  // Fitness changed by +0.272952 on search and +0.015144 on validation versus the target. Changes versus s4_optimized_v1 were +0.232704 and
-  // +0.015144.
-  // Selection versus s4_optimized_v2: net +291.02 (required 120.00), drawdown -0.18 pp, winning months 4/4, cost-stressed net difference
-  // +292.51.
-  // Rejection reasons: absolute-constraint.
-  // Base retained under trial-v1. Diagnostic reference for batch evaluation.
-  // Candle count: 150.
-  // searched 2023-07..2025-07: net=3202.58548, closed=598, forced=2, win=70.23%, exp=5.355494, PF=1.518, DD=0.36%, Sharpe=2.533
-  // historical 2025-12..2026-06: net=741.35387, closed=167, forced=2, win=70.66%, exp=4.439245, PF=1.403, DD=0.82%, Sharpe=1.431
-  // Net change vs s4_optimized_v2 at 150 candles: +265.83 first searched year, +125.74 second,
-  // +391.57 combined, -148.22 historical.
-  // Costs: 585.02493 combined search, 165.73710 historical.
-  val s4_optimized_v14 = TestStrategy(
-    indicator = Indicator.compositeAnyOf(
-      Indicator.TrendChangeDetection(
-        source = ValueSource.HLC3,
-        transformation = ValueTransformation.JMA(length = 49, phase = -31, power = 1)
-      ),
-      Indicator.KeltnerChannel(
-        source = ValueSource.Close,
-        middleBand = ValueTransformation.EMA(length = 28),
-        atrLength = 21,
-        atrMultiplier = 2.5
-      ),
-      Indicator.ThresholdCrossing(
-        source = ValueSource.Close,
-        transformation = ValueTransformation.RSX(length = 13),
-        upperBoundary = 70.0,
-        lowerBoundary = 33.0
-      ),
-      Indicator.VolatilityRegimeDetection(atrLength = 25, smoothingType = ValueTransformation.SMA(length = 52))
-    ),
-    rules = s4_optimized_v2.rules
-  )
-
-  // Best all-fold search fitness from ga-optimisation-2026-12-06-1834-s4_optimized_v2_ga_explore.md (GA, shuffle=true).
-  // Search fitness 0.504354 and absolute validation fitness 0.000000. First seen in generation 44. Validation recorded 9 constraint
-  // breaches.
-  // Fitness changed by +0.299109 on search and +0.000000 on validation versus the target. Changes versus s4_optimized_v1 were +0.258861 and
-  // +0.000000.
-  // Selection versus s4_optimized_v2: net +138.64 (required 120.00), drawdown -0.10 pp, winning months 4/4, cost-stressed net difference
-  // +138.28.
-  // Rejection reasons: absolute-fitness, positive-net-profit, stressed-net-profit, absolute-constraint.
-  // Base retained under trial-v1. Diagnostic reference for batch evaluation.
-  // Candle count: 150.
-  // searched 2023-07..2025-07: net=3472.45498, closed=598, forced=2, win=70.57%, exp=5.806781, PF=1.580, DD=0.36%, Sharpe=2.684
-  // historical 2025-12..2026-06: net=770.75387, closed=167, forced=2, win=71.26%, exp=4.615293, PF=1.419, DD=0.86%, Sharpe=1.581
-  // Net change vs s4_optimized_v2 at 150 candles: +412.38 first searched year, +249.06 second,
-  // +661.44 combined, -118.82 historical.
-  // Costs: 583.78342 combined search, 165.73710 historical.
-  val s4_optimized_v15 = TestStrategy(
-    indicator = Indicator.compositeAnyOf(
-      Indicator.TrendChangeDetection(
-        source = ValueSource.HLC3,
-        transformation = ValueTransformation.JMA(length = 49, phase = -31, power = 1)
-      ),
-      Indicator.KeltnerChannel(
-        source = ValueSource.Close,
-        middleBand = ValueTransformation.EMA(length = 28),
-        atrLength = 21,
-        atrMultiplier = 2.5
-      ),
-      Indicator.ThresholdCrossing(
-        source = ValueSource.Close,
-        transformation = ValueTransformation.RSX(length = 13),
-        upperBoundary = 70.0,
-        lowerBoundary = 33.0
-      ),
-      Indicator.VolatilityRegimeDetection(atrLength = 26, smoothingType = ValueTransformation.SMA(length = 51))
-    ),
-    rules = s4OptimizedRules(trendAge = 0.nanos)
-  )
-
-  // Final rank 1 from ga-optimisation-2026-12-06-1834-s4_optimized_v2_ga_explore.md (GA, shuffle=true).
-  // Search fitness 0.489328 and absolute validation fitness 0.000000. First seen in generation 114. Validation recorded 6 constraint
-  // breaches.
-  // Fitness changed by +0.284083 on search and +0.000000 on validation versus the target. Changes versus s4_optimized_v1 were +0.243835 and
-  // +0.000000.
-  // Selection versus s4_optimized_v2: net +190.04 (required 120.00), drawdown -0.10 pp, winning months 4/4, cost-stressed net difference
-  // +190.68.
-  // Rejection reasons: stressed-net-profit, absolute-constraint.
-  // Base retained under trial-v1. Diagnostic reference for batch evaluation.
-  // Candle count: 150.
-  // searched 2023-07..2025-07: net=3533.35698, closed=585, forced=2, win=70.60%, exp=6.039926, PF=1.608, DD=0.36%, Sharpe=2.754
-  // historical 2025-12..2026-06: net=773.15004, closed=163, forced=2, win=71.78%, exp=4.743252, PF=1.442, DD=0.86%, Sharpe=1.559
-  // Net change vs s4_optimized_v2 at 150 candles: +340.08 first searched year, +382.26 second,
-  // +722.34 combined, -116.43 historical.
-  // Costs: 571.61594 combined search, 161.46787 historical.
-  val s4_optimized_v16 = TestStrategy(
-    indicator = Indicator.compositeAnyOf(
-      Indicator.TrendChangeDetection(
-        source = ValueSource.HLC3,
-        transformation = ValueTransformation.JMA(length = 49, phase = -32, power = 1)
-      ),
-      Indicator.KeltnerChannel(
-        source = ValueSource.Close,
-        middleBand = ValueTransformation.EMA(length = 28),
-        atrLength = 21,
-        atrMultiplier = 2.5
-      ),
-      Indicator.ThresholdCrossing(
-        source = ValueSource.Close,
-        transformation = ValueTransformation.RSX(length = 13),
-        upperBoundary = 70.0,
-        lowerBoundary = 33.0
-      ),
-      Indicator.VolatilityRegimeDetection(atrLength = 26, smoothingType = ValueTransformation.SMA(length = 51))
-    ),
-    rules = s4OptimizedRules(trendAge = 2.hours)
-  )
-
-  // Best all-fold search fitness from ga-optimisation-2026-12-06-1811-s4_optimized_v2_ga_refine.md (GA, shuffle=false).
-  // Search fitness 0.484742 and absolute validation fitness 0.000000. First seen in generation 80. Validation recorded 9 constraint
-  // breaches.
-  // Fitness changed by +0.279496 on search and +0.000000 on validation versus the target. Changes versus s4_optimized_v1 were +0.239248 and
-  // +0.000000.
-  // Selection versus s4_optimized_v2: net +86.10 (required 120.00), drawdown -0.10 pp, winning months 3/4, cost-stressed net difference
-  // +86.74.
-  // Rejection reasons: absolute-fitness, positive-net-profit, net-improvement, stressed-net-profit, stressed-net-improvement, absolute-
-  // constraint.
-  // Base retained under trial-v1. Diagnostic reference for batch evaluation.
-  // Candle count: 150.
-  // searched 2023-07..2025-07: net=3280.26527, closed=599, forced=2, win=70.28%, exp=5.476236, PF=1.533, DD=0.36%, Sharpe=2.576
-  // historical 2025-12..2026-06: net=830.75387, closed=169, forced=2, win=71.60%, exp=4.915703, PF=1.459, DD=0.82%, Sharpe=1.598
-  // Net change vs s4_optimized_v2 at 150 candles: +269.58 first searched year, +199.67 second,
-  // +469.25 combined, -58.82 historical.
-  // Costs: 586.18368 combined search, 167.73710 historical.
-  val s4_optimized_v17 = TestStrategy(
-    indicator = Indicator.compositeAnyOf(
-      Indicator.TrendChangeDetection(
-        source = ValueSource.HLC3,
-        transformation = ValueTransformation.JMA(length = 49, phase = -31, power = 1)
-      ),
-      Indicator.KeltnerChannel(
-        source = ValueSource.Close,
-        middleBand = ValueTransformation.EMA(length = 28),
-        atrLength = 21,
-        atrMultiplier = 2.5
-      ),
-      Indicator.ThresholdCrossing(
-        source = ValueSource.Close,
-        transformation = ValueTransformation.RSX(length = 13),
-        upperBoundary = 70.0,
-        lowerBoundary = 33.0
-      ),
-      Indicator.VolatilityRegimeDetection(atrLength = 25, smoothingType = ValueTransformation.SMA(length = 51))
-    ),
-    rules = s4OptimizedRules(trendAge = 0.nanos)
   )
 
   // GA-optimized indicator params for the previous s6_optimized (rules unchanged). Champion from
@@ -2545,163 +1520,6 @@ object TestStrategy {
         )
       )
     )
-  )
-
-  // Final rank 1 and best all-fold search fitness from scga-optimisation-2026-12-06-2013-s6_optimized_scga_explore.md (SCGA, shuffle=true).
-  // Search fitness 1.227617 and absolute validation fitness 0.000000. First seen in generation 85. Validation recorded 9 constraint
-  // breaches.
-  // Fitness changed by +0.807734 on search and +0.000000 on validation versus the target. Changes versus s5_optimized_v2 (fixed inputs
-  // restored) were +0.761271 and +0.000000.
-  // Selection versus s6_optimized: net -354.53 (required 120.00), drawdown -0.54 pp, winning months 2/4, cost-stressed net difference
-  // -353.50.
-  // Rejection reasons: absolute-fitness, positive-net-profit, net-improvement, winning-months, worst-month, stressed-net-profit, stressed-
-  // net-improvement, absolute-constraint.
-  // Base retained under trial-v1. Diagnostic reference for batch evaluation.
-  // Candle count: 150.
-  // searched 2023-07..2025-07: net=6110.80879, closed=857, forced=4, win=70.83%, exp=7.130465, PF=1.965, DD=0.39%, Sharpe=4.599
-  // historical 2025-12..2026-06: net=719.19374, closed=218, forced=1, win=66.97%, exp=3.299054, PF=1.334, DD=1.11%, Sharpe=1.609
-  // Net change vs s6_optimized at 150 candles: -328.34 first searched year, +1708.41 second,
-  // +1380.07 combined, -247.11 historical.
-  // Costs: 835.01097 combined search, 216.47783 historical.
-  val s6_optimized_v20 = TestStrategy(
-    indicator = Indicator.compositeAnyOf(
-      Indicator.TrendChangeDetection(
-        source = ValueSource.HLC3,
-        transformation = ValueTransformation.JMA(length = 58, phase = -70, power = 1)
-      ),
-      Indicator.BollingerBands(
-        source = ValueSource.Close,
-        middleBand = ValueTransformation.SMA(length = 96),
-        stdDevLength = 48,
-        stdDevMultiplier = 3.4
-      ),
-      Indicator.VolatilityRegimeDetection(atrLength = 24, smoothingType = ValueTransformation.SMA(length = 34)),
-      Indicator.ThresholdCrossing(
-        source = ValueSource.Close,
-        transformation = ValueTransformation.RSX(length = 5),
-        upperBoundary = 78.0,
-        lowerBoundary = 41.0
-      ),
-      Indicator.ValueTracking(role = ValueRole.Momentum, source = ValueSource.Close, transformation = ValueTransformation.RSX(length = 10))
-    ),
-    rules = s6_optimized.rules
-  )
-
-  // Final rank 1 from ga-optimisation-2026-12-06-1921-s6_optimized_ga_refine.md (GA, shuffle=false).
-  // Search fitness 1.095984 and absolute validation fitness 0.000000. First seen in generation 46. Validation recorded 4 constraint
-  // breaches.
-  // Fitness changed by +0.676100 on search and +0.000000 on validation versus the target. Changes versus s5_optimized_v2 (fixed inputs
-  // restored) were +0.629637 and +0.000000.
-  // Selection versus s6_optimized: net +399.65 (required 120.00), drawdown -0.28 pp, winning months 3/4, cost-stressed net difference
-  // +397.81.
-  // Rejection reasons: absolute-fitness, worst-month, absolute-constraint.
-  // Base retained under trial-v1. Diagnostic reference for batch evaluation.
-  // Candle count: 150.
-  // searched 2023-07..2025-07: net=6767.26558, closed=803, forced=6, win=70.86%, exp=8.427479, PF=1.863, DD=0.56%, Sharpe=4.478
-  // historical 2025-12..2026-06: net=110.13746, closed=217, forced=2, win=66.36%, exp=0.507546, PF=1.034, DD=2.55%, Sharpe=0.158
-  // Net change vs s6_optimized at 150 candles: +896.80 first searched year, +1139.72 second,
-  // +2036.52 combined, -856.16 historical.
-  // Costs: 783.02152 combined search, 218.48111 historical.
-  val s6_optimized_v21 = TestStrategy(
-    indicator = Indicator.compositeAnyOf(
-      Indicator.TrendChangeDetection(
-        source = ValueSource.HLC3,
-        transformation = ValueTransformation.JMA(length = 100, phase = 0, power = 1)
-      ),
-      Indicator.BollingerBands(
-        source = ValueSource.Close,
-        middleBand = ValueTransformation.SMA(length = 35),
-        stdDevLength = 42,
-        stdDevMultiplier = 2.6
-      ),
-      Indicator.VolatilityRegimeDetection(atrLength = 19, smoothingType = ValueTransformation.SMA(length = 51)),
-      Indicator.ThresholdCrossing(
-        source = ValueSource.Close,
-        transformation = ValueTransformation.RSX(length = 7),
-        upperBoundary = 64.0,
-        lowerBoundary = 32.0
-      ),
-      Indicator.ValueTracking(role = ValueRole.Momentum, source = ValueSource.Close, transformation = ValueTransformation.RSX(length = 10))
-    ),
-    rules = s6_optimized.rules
-  )
-
-  // Best all-fold search fitness from ga-optimisation-2026-12-06-1921-s6_optimized_ga_refine.md (GA, shuffle=false).
-  // Search fitness 1.095984 and absolute validation fitness 0.000000. First seen in generation 34. Validation recorded 4 constraint
-  // breaches.
-  // Fitness changed by +0.676100 on search and +0.000000 on validation versus the target. Changes versus s5_optimized_v2 (fixed inputs
-  // restored) were +0.629637 and +0.000000.
-  // Selection versus s6_optimized: net +402.54 (required 120.00), drawdown -0.28 pp, winning months 3/4, cost-stressed net difference
-  // +400.70.
-  // Rejection reasons: absolute-fitness, worst-month, absolute-constraint.
-  // Base retained under trial-v1. Diagnostic reference for batch evaluation.
-  // Candle count: 150.
-  // searched 2023-07..2025-07: net=6767.26558, closed=803, forced=6, win=70.86%, exp=8.427479, PF=1.863, DD=0.56%, Sharpe=4.478
-  // historical 2025-12..2026-06: net=110.13746, closed=217, forced=2, win=66.36%, exp=0.507546, PF=1.034, DD=2.55%, Sharpe=0.158
-  // Net change vs s6_optimized at 150 candles: +896.80 first searched year, +1139.72 second,
-  // +2036.52 combined, -856.16 historical.
-  // Costs: 783.02152 combined search, 218.48111 historical.
-  val s6_optimized_v22 = TestStrategy(
-    indicator = Indicator.compositeAnyOf(
-      Indicator.TrendChangeDetection(
-        source = ValueSource.HLC3,
-        transformation = ValueTransformation.JMA(length = 100, phase = 0, power = 1)
-      ),
-      Indicator.BollingerBands(
-        source = ValueSource.Close,
-        middleBand = ValueTransformation.SMA(length = 35),
-        stdDevLength = 42,
-        stdDevMultiplier = 2.6
-      ),
-      Indicator.VolatilityRegimeDetection(atrLength = 19, smoothingType = ValueTransformation.SMA(length = 51)),
-      Indicator.ThresholdCrossing(
-        source = ValueSource.Close,
-        transformation = ValueTransformation.RSX(length = 7),
-        upperBoundary = 64.0,
-        lowerBoundary = 32.0
-      ),
-      Indicator.ValueTracking(role = ValueRole.Momentum, source = ValueSource.Close, transformation = ValueTransformation.RSX(length = 7))
-    ),
-    rules = s6_optimized.rules
-  )
-
-  // Final rank 1 and best all-fold search fitness from ga-optimisation-2026-12-06-1947-s6_optimized_ga_explore.md (GA, shuffle=true).
-  // Search fitness 1.095984 and absolute validation fitness 0.000000. First seen in generation 140. Validation recorded 4 constraint
-  // breaches.
-  // Fitness changed by +0.676100 on search and +0.000000 on validation versus the target. Changes versus s5_optimized_v2 (fixed inputs
-  // restored) were +0.629637 and +0.000000.
-  // Selection versus s6_optimized: net +399.65 (required 120.00), drawdown -0.28 pp, winning months 3/4, cost-stressed net difference
-  // +397.81.
-  // Rejection reasons: absolute-fitness, worst-month, absolute-constraint.
-  // Base retained under trial-v1. Diagnostic reference for batch evaluation.
-  // Candle count: 150.
-  // searched 2023-07..2025-07: net=6767.26558, closed=803, forced=6, win=70.86%, exp=8.427479, PF=1.863, DD=0.56%, Sharpe=4.478
-  // historical 2025-12..2026-06: net=110.13746, closed=217, forced=2, win=66.36%, exp=0.507546, PF=1.034, DD=2.55%, Sharpe=0.158
-  // Net change vs s6_optimized at 150 candles: +896.80 first searched year, +1139.72 second,
-  // +2036.52 combined, -856.16 historical.
-  // Costs: 783.02152 combined search, 218.48111 historical.
-  val s6_optimized_v23 = TestStrategy(
-    indicator = Indicator.compositeAnyOf(
-      Indicator.TrendChangeDetection(
-        source = ValueSource.HLC3,
-        transformation = ValueTransformation.JMA(length = 100, phase = 0, power = 1)
-      ),
-      Indicator.BollingerBands(
-        source = ValueSource.Close,
-        middleBand = ValueTransformation.SMA(length = 35),
-        stdDevLength = 42,
-        stdDevMultiplier = 2.6
-      ),
-      Indicator.VolatilityRegimeDetection(atrLength = 19, smoothingType = ValueTransformation.SMA(length = 51)),
-      Indicator.ThresholdCrossing(
-        source = ValueSource.Close,
-        transformation = ValueTransformation.RSX(length = 7),
-        upperBoundary = 64.0,
-        lowerBoundary = 32.0
-      ),
-      Indicator.ValueTracking(role = ValueRole.Momentum, source = ValueSource.Close, transformation = ValueTransformation.RSX(length = 8))
-    ),
-    rules = s6_optimized.rules
   )
 
   // GA-optimized indicator params for s2_optimized_v3 (rules unchanged). Training fitness leader from ga-optimisation-2026-09-05-2037-s2_optimized_v3_shuffle.md (training 1.169610 -> validation 0.000000, retaining 0.0%), shuffled GA.
@@ -2834,107 +1652,6 @@ object TestStrategy {
     )
   )
 
-  // Best all-fold search fitness from scga-optimisation-2026-12-06-1501-s2_optimized_scga_explore.md (SCGA, shuffle=true).
-  // Search fitness 0.991565 and absolute validation fitness 0.000000. First seen in generation 130. Validation recorded 9 constraint
-  // breaches.
-  // Fitness changed by +0.857169 on search and -0.241849 on validation versus the target. Changes versus s2_optimized_v2 were +0.810367 and
-  // +0.000000.
-  // Selection versus s2_optimized: net -1213.24 (required 120.00), drawdown -0.11 pp, winning months 2/4, cost-stressed net difference
-  // -1108.06.
-  // Rejection reasons: absolute-fitness, positive-net-profit, net-improvement, winning-months, worst-month, stressed-net-profit, stressed-
-  // net-improvement, absolute-constraint.
-  // Base retained under trial-v1. Diagnostic reference for batch evaluation.
-  // Candle count: 150.
-  // searched 2023-07..2025-07: net=6183.54452, closed=1097, forced=4, win=73.84%, exp=5.636777, PF=1.514, DD=0.73%, Sharpe=3.086
-  // historical 2025-12..2026-06: net=-1268.15043, closed=344, forced=4, win=70.06%, exp=-3.686484, PF=0.781, DD=2.97%, Sharpe=-2.569
-  // Net change vs s2_optimized at 150 candles: +2448.49 first searched year, -1682.39 second,
-  // +766.10 combined, -3126.64 historical.
-  // Costs: 1069.75490 combined search, 345.43034 historical.
-  val s2_optimized_v23 = TestStrategy(
-    indicator = Indicator.compositeAnyOf(
-      Indicator.LinesCrossing(
-        source = ValueSource.HLC3,
-        line1Transformation = ValueTransformation.JMA(length = 41, phase = -88, power = 1),
-        line2Transformation = ValueTransformation.JMA(length = 33, phase = -39, power = 10)
-      ),
-      Indicator.ThresholdCrossing(
-        source = ValueSource.Close,
-        transformation = ValueTransformation.RSX(length = 8),
-        upperBoundary = 70.0,
-        lowerBoundary = 25.0
-      ),
-      Indicator.VolatilityRegimeDetection(atrLength = 11, smoothingType = ValueTransformation.SMA(length = 8))
-    ),
-    rules = s2_optimized.rules
-  )
-
-  // Best all-fold search fitness from ga-optimisation-2026-12-06-1437-s2_optimized_ga_explore.md (GA, shuffle=true).
-  // Search fitness 0.815596 and absolute validation fitness 0.000000. First seen in generation 139. Validation recorded 7 constraint
-  // breaches.
-  // Fitness changed by +0.681200 on search and -0.241849 on validation versus the target. Changes versus s2_optimized_v2 were +0.634398 and
-  // +0.000000.
-  // Selection versus s2_optimized: net -476.72 (required 120.00), drawdown +0.06 pp, winning months 1/4, cost-stressed net difference
-  // -478.81.
-  // Rejection reasons: absolute-fitness, net-improvement, winning-months, worst-month, stressed-net-improvement, absolute-constraint.
-  // Base retained under trial-v1. Diagnostic reference for batch evaluation.
-  // Candle count: 150.
-  // searched 2023-07..2025-07: net=9478.00972, closed=1792, forced=12, win=38.78%, exp=5.289068, PF=1.376, DD=1.27%, Sharpe=2.716
-  // historical 2025-12..2026-06: net=1293.51850, closed=570, forced=6, win=39.83%, exp=2.269331, PF=1.151, DD=1.75%, Sharpe=1.912
-  // Net change vs s2_optimized at 150 candles: +3038.71 first searched year, +1021.86 second,
-  // +4060.57 combined, -564.97 historical.
-  // Costs: 1752.17311 combined search, 568.46462 historical.
-  val s2_optimized_v24 = TestStrategy(
-    indicator = Indicator.compositeAnyOf(
-      Indicator.LinesCrossing(
-        source = ValueSource.HLC3,
-        line1Transformation = ValueTransformation.JMA(length = 17, phase = 57, power = 3),
-        line2Transformation = ValueTransformation.JMA(length = 26, phase = -12, power = 1)
-      ),
-      Indicator.ThresholdCrossing(
-        source = ValueSource.Close,
-        transformation = ValueTransformation.RSX(length = 29),
-        upperBoundary = 71.0,
-        lowerBoundary = 19.0
-      ),
-      Indicator.VolatilityRegimeDetection(atrLength = 36, smoothingType = ValueTransformation.SMA(length = 41))
-    ),
-    rules = s2_optimized.rules
-  )
-
-  // Best all-fold search fitness from ga-optimisation-2026-12-06-1409-s2_optimized_ga_refine.md (GA, shuffle=false).
-  // Search fitness 0.532028 and absolute validation fitness 0.000000. First seen in generation 78. Validation recorded 7 constraint
-  // breaches.
-  // Fitness changed by +0.397632 on search and -0.241849 on validation versus the target. Changes versus s2_optimized_v2 were +0.350830 and
-  // +0.000000.
-  // Selection versus s2_optimized: net -659.17 (required 120.00), drawdown -0.17 pp, winning months 1/4, cost-stressed net difference
-  // -647.50.
-  // Rejection reasons: absolute-fitness, net-improvement, winning-months, worst-month, stressed-net-profit, stressed-net-improvement,
-  // absolute-constraint.
-  // Base retained under trial-v1. Diagnostic reference for batch evaluation.
-  // Candle count: 150.
-  // searched 2023-07..2025-07: net=8297.07287, closed=1942, forced=12, win=40.11%, exp=4.272437, PF=1.304, DD=1.85%, Sharpe=2.139
-  // historical 2025-12..2026-06: net=2273.59535, closed=620, forced=6, win=42.10%, exp=3.667089, PF=1.277, DD=1.70%, Sharpe=3.490
-  // Net change vs s2_optimized at 150 candles: +1220.48 first searched year, +1659.15 second,
-  // +2879.63 combined, +415.11 historical.
-  // Costs: 1909.46461 combined search, 616.50222 historical.
-  val s2_optimized_v25 = TestStrategy(
-    indicator = Indicator.compositeAnyOf(
-      Indicator.LinesCrossing(
-        source = ValueSource.HLC3,
-        line1Transformation = ValueTransformation.JMA(length = 14, phase = 68, power = 2),
-        line2Transformation = ValueTransformation.JMA(length = 22, phase = -18, power = 1)
-      ),
-      Indicator.ThresholdCrossing(
-        source = ValueSource.Close,
-        transformation = ValueTransformation.RSX(length = 21),
-        upperBoundary = 73.0,
-        lowerBoundary = 26.0
-      ),
-      Indicator.VolatilityRegimeDetection(atrLength = 31, smoothingType = ValueTransformation.SMA(length = 34))
-    ),
-    rules = s2_optimized.rules
-  )
-
   // GA-optimized indicator params for s5_optimized_v2 (rules unchanged). Training fitness leader from ga-optimisation-2026-09-06-0219-s5_optimized_v2_shuffle.md (training 1.128736 -> validation 0.000000, retaining 0.0%), shuffled GA.
   // BREACHES 4 constraint(s) on validation data:
   //   - profitable pair-months is 0.538, required >= 0.550
@@ -3039,84 +1756,6 @@ object TestStrategy {
     )
   )
 
-  // Final rank 1 from scga-optimisation-2026-12-06-1746-s5_optimized_v2_scga_explore.md (SCGA, shuffle=true).
-  // Search fitness 0.968633 and absolute validation fitness 0.888963. First seen in generation 140. Validation recorded one constraint
-  // breach.
-  // Fitness changed by +0.645026 on search and +0.320137 on validation versus the target. Changes versus the strongest seeds were +0.274792
-  // on search (s5_optimized_v3 (fixed inputs restored)) and +0.888954 on validation (s6 (fixed inputs restored)).
-  // Selection versus s5_optimized_v2: net +51.06 (required 120.00), drawdown -0.17 pp, winning months 2/4, cost-stressed net difference
-  // +6.25.
-  // Rejection reasons: net-improvement, winning-months, worst-month, stressed-net-improvement, absolute-constraint.
-  // Base retained under trial-v1. Diagnostic reference for batch evaluation.
-  // Candle count: 150.
-  // searched 2023-07..2025-07: net=5263.62491, closed=1087, forced=2, win=69.27%, exp=4.842341, PF=1.564, DD=0.62%, Sharpe=3.295
-  // historical 2025-12..2026-06: net=41.39601, closed=342, forced=2, win=64.04%, exp=0.121041, PF=1.010, DD=1.27%, Sharpe=0.067
-  // Net change vs s5_optimized_v2 at 150 candles: +789.21 first searched year, +433.72 second,
-  // +1222.93 combined, -1367.41 historical.
-  // Costs: 1061.78456 combined search, 344.05577 historical.
-  val s5_optimized_v17 = TestStrategy(
-    indicator = Indicator.compositeAnyOf(
-      Indicator.TrendChangeDetection(
-        source = ValueSource.HLC3,
-        transformation = ValueTransformation.JMA(length = 100, phase = 97, power = 1)
-      ),
-      Indicator.BollingerBands(
-        source = ValueSource.Close,
-        middleBand = ValueTransformation.SMA(length = 100),
-        stdDevLength = 50,
-        stdDevMultiplier = 1.9
-      ),
-      Indicator.VolatilityRegimeDetection(atrLength = 7, smoothingType = ValueTransformation.SMA(length = 15)),
-      Indicator.ThresholdCrossing(
-        source = ValueSource.Close,
-        transformation = ValueTransformation.RSX(length = 10),
-        upperBoundary = 65.0,
-        lowerBoundary = 46.0
-      ),
-      Indicator.ValueTracking(role = ValueRole.Momentum, source = ValueSource.Close, transformation = ValueTransformation.RSX(length = 8))
-    ),
-    rules = s5_optimized_v2.rules
-  )
-
-  // Final rank 1 from ga-optimisation-2026-12-06-1720-s5_optimized_v2_ga_explore.md (GA, shuffle=true).
-  // Search fitness 0.886156 and absolute validation fitness 0.571170. First seen in generation 16. Validation recorded no constraint
-  // breaches.
-  // Fitness changed by +0.562549 on search and +0.002343 on validation versus the target. Changes versus the strongest seeds were +0.192315
-  // on search (s5_optimized_v3 (fixed inputs restored)) and +0.571160 on validation (s6 (fixed inputs restored)).
-  // Selection versus s5_optimized_v2: net -37.92 (required 120.00), drawdown +0.43 pp, winning months 3/4, cost-stressed net difference
-  // -55.24.
-  // Rejection reasons: net-improvement, drawdown-increase, worst-month, stressed-net-improvement.
-  // Base retained under trial-v1. Diagnostic reference for batch evaluation.
-  // Candle count: 150.
-  // searched 2023-07..2025-07: net=4954.05192, closed=683, forced=4, win=64.71%, exp=7.253370, PF=1.692, DD=0.39%, Sharpe=4.918
-  // historical 2025-12..2026-06: net=781.35126, closed=198, forced=1, win=63.64%, exp=3.946218, PF=1.338, DD=0.78%, Sharpe=2.766
-  // Net change vs s5_optimized_v2 at 150 candles: +1121.21 first searched year, -207.86 second,
-  // +913.35 combined, -627.45 historical.
-  // Costs: 667.56542 combined search, 198.94074 historical.
-  val s5_optimized_v18 = TestStrategy(
-    indicator = Indicator.compositeAnyOf(
-      Indicator.TrendChangeDetection(
-        source = ValueSource.HLC3,
-        transformation = ValueTransformation.JMA(length = 56, phase = -11, power = 1)
-      ),
-      Indicator.BollingerBands(
-        source = ValueSource.Close,
-        middleBand = ValueTransformation.SMA(length = 35),
-        stdDevLength = 42,
-        stdDevMultiplier = 2.4
-      ),
-      Indicator.VolatilityRegimeDetection(atrLength = 24, smoothingType = ValueTransformation.SMA(length = 52)),
-      Indicator.ThresholdCrossing(
-        source = ValueSource.Close,
-        transformation = ValueTransformation.RSX(length = 9),
-        upperBoundary = 66.0,
-        lowerBoundary = 26.0
-      ),
-      Indicator.ValueTracking(role = ValueRole.Momentum, source = ValueSource.Close, transformation = ValueTransformation.RSX(length = 8))
-    ),
-    rules = s5_optimized_v2.rules
-  )
-
   // Best all-fold search fitness from ga-optimisation-2026-12-06-1720-s5_optimized_v2_ga_explore.md (GA, shuffle=true).
   // Search fitness 0.922618 and absolute validation fitness 0.001946. First seen in generation 88. Validation recorded 5 constraint
   // breaches.
@@ -3156,85 +1795,4 @@ object TestStrategy {
     ),
     rules = s5_optimized_v2.rules
   )
-
-  // Best all-fold search fitness from scga-optimisation-2026-12-06-1746-s5_optimized_v2_scga_explore.md (SCGA, shuffle=true).
-  // Search fitness 1.096468 and absolute validation fitness 0.000000. First seen in generation 146. Validation recorded 9 constraint
-  // breaches.
-  // Fitness changed by +0.772861 on search and -0.568827 on validation versus the target. Changes versus the strongest seeds were +0.402627
-  // on search (s5_optimized_v3 (fixed inputs restored)) and -0.000010 on validation (s6 (fixed inputs restored)).
-  // Selection versus s5_optimized_v2: net -812.21 (required 120.00), drawdown +1.30 pp, winning months 1/4, cost-stressed net difference
-  // -833.12.
-  // Rejection reasons: absolute-fitness, positive-net-profit, net-improvement, drawdown-increase, winning-months, worst-month, stressed-
-  // net-profit, stressed-net-improvement, absolute-constraint.
-  // Base retained under trial-v1. Diagnostic reference for batch evaluation.
-  // Candle count: 150.
-  // searched 2023-07..2025-07: net=5595.81748, closed=787, forced=5, win=64.55%, exp=7.110314, PF=1.619, DD=0.36%, Sharpe=4.043
-  // historical 2025-12..2026-06: net=507.63413, closed=233, forced=0, win=67.81%, exp=2.178687, PF=1.139, DD=0.98%, Sharpe=1.620
-  // Net change vs s5_optimized_v2 at 150 candles: +1365.21 first searched year, +189.91 second,
-  // +1555.12 combined, -901.17 historical.
-  // Costs: 769.00582 combined search, 233.38066 historical.
-  val s5_optimized_v20 = TestStrategy(
-    indicator = Indicator.compositeAnyOf(
-      Indicator.TrendChangeDetection(
-        source = ValueSource.HLC3,
-        transformation = ValueTransformation.JMA(length = 100, phase = 60, power = 2)
-      ),
-      Indicator.BollingerBands(
-        source = ValueSource.Close,
-        middleBand = ValueTransformation.SMA(length = 38),
-        stdDevLength = 37,
-        stdDevMultiplier = 2.4
-      ),
-      Indicator.VolatilityRegimeDetection(atrLength = 25, smoothingType = ValueTransformation.SMA(length = 62)),
-      Indicator.ThresholdCrossing(
-        source = ValueSource.Close,
-        transformation = ValueTransformation.RSX(length = 10),
-        upperBoundary = 68.0,
-        lowerBoundary = 29.0
-      ),
-      Indicator.ValueTracking(role = ValueRole.Momentum, source = ValueSource.Close, transformation = ValueTransformation.RSX(length = 8))
-    ),
-    rules = s5_optimized_v2.rules
-  )
-
-  // Best all-fold search fitness from ga-optimisation-2026-12-06-1654-s5_optimized_v2_ga_refine.md (GA, shuffle=false).
-  // Search fitness 1.072482 and absolute validation fitness 0.000000. First seen in generation 138. Validation recorded 7 constraint
-  // breaches.
-  // Fitness changed by +0.748875 on search and -0.568827 on validation versus the target. Changes versus the strongest seeds were +0.378641
-  // on search (s5_optimized_v3 (fixed inputs restored)) and -0.000010 on validation (s6 (fixed inputs restored)).
-  // Selection versus s5_optimized_v2: net -440.05 (required 120.00), drawdown +0.65 pp, winning months 1/4, cost-stressed net difference
-  // -461.41.
-  // Rejection reasons: absolute-fitness, positive-net-profit, net-improvement, drawdown-increase, winning-months, worst-month, stressed-
-  // net-profit, stressed-net-improvement, absolute-constraint.
-  // Base retained under trial-v1. Diagnostic reference for batch evaluation.
-  // Candle count: 150.
-  // searched 2023-07..2025-07: net=5645.86314, closed=789, forced=3, win=65.65%, exp=7.155720, PF=1.609, DD=0.38%, Sharpe=4.198
-  // historical 2025-12..2026-06: net=1187.48540, closed=242, forced=0, win=66.53%, exp=4.906964, PF=1.377, DD=0.82%, Sharpe=4.172
-  // Net change vs s5_optimized_v2 at 150 candles: +1046.62 first searched year, +558.54 second,
-  // +1605.16 combined, -221.32 historical.
-  // Costs: 771.43693 combined search, 240.78433 historical.
-  val s5_optimized_v21 = TestStrategy(
-    indicator = Indicator.compositeAnyOf(
-      Indicator.TrendChangeDetection(
-        source = ValueSource.HLC3,
-        transformation = ValueTransformation.JMA(length = 92, phase = 5, power = 2)
-      ),
-      Indicator.BollingerBands(
-        source = ValueSource.Close,
-        middleBand = ValueTransformation.SMA(length = 35),
-        stdDevLength = 36,
-        stdDevMultiplier = 2.4
-      ),
-      Indicator.VolatilityRegimeDetection(atrLength = 34, smoothingType = ValueTransformation.SMA(length = 70)),
-      Indicator.ThresholdCrossing(
-        source = ValueSource.Close,
-        transformation = ValueTransformation.RSX(length = 10),
-        upperBoundary = 68.0,
-        lowerBoundary = 29.0
-      ),
-      Indicator.ValueTracking(role = ValueRole.Momentum, source = ValueSource.Close, transformation = ValueTransformation.RSX(length = 8))
-    ),
-    rules = s5_optimized_v2.rules
-  )
-
 }
