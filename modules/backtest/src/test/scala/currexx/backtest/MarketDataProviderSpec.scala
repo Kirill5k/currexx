@@ -237,6 +237,17 @@ class MarketDataProviderSpec extends IOWordSpec {
 
   "MarketDataProvider.inspectHistory" should {
 
+    "read all four Oanda exports per pair through November 2026" in {
+      val histories = MarketDataProvider.oandaMajors1hHistory
+      val months    = Iterator.iterate(YearMonth.of(2023, 7))(_.plusMonths(1)).take(41).toSet
+      histories.traverse(MarketDataProvider.inspectHistory[IO]).asserting { coverages =>
+        histories.map(_.filePaths.size).distinct mustBe List(4)
+        coverages.map(_.currencyPair) mustBe MarketDataProvider.majors1hHistory.map(_.currencyPair)
+        coverages.map(_.interval).distinct mustBe List(Interval.H1)
+        coverages.map(_.perMonth.keySet).distinct mustBe List(months)
+      }
+    }
+
     "count every raw trading bar identically across one or several exports" in
       (for
         single <- MarketDataProvider.inspectHistory[IO](Dataset(fullFixture))

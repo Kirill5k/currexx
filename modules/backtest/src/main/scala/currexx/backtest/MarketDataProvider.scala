@@ -141,6 +141,15 @@ object MarketDataProvider:
       .zip(majorFiles1h_202507_202606)
       .map { case ((oldest, middle), newest) => Dataset(NonEmptyList.of(oldest, middle, newest)) }
 
+  /** Oanda midpoint candles for July 2023 through November 2026, grouped into one history per pair. */
+  val oandaMajors1hHistory: List[Dataset] = {
+    val periods = NonEmptyList.of("2023-07-2024-06", "2024-07-2025-06", "2025-07-2026-06", "2026-07-2026-11")
+    majorFiles1h.map { file =>
+      val pair = file.stripSuffix("-1h-1year.csv")
+      Dataset(periods.map(period => s"oanda-historic-data/$pair-1h-$period.csv"))
+    }
+  }
+
   /** How many calendar months one scored segment holds.
     *
     * Four, which divides each twelve-month export into exactly three folds. Every consistency threshold is counted in months, so a shorter
@@ -206,15 +215,8 @@ object MarketDataProvider:
   val majors1hHoldout: List[Dataset] =
     majorFiles1h_202507_202606.map(f => Dataset(f, Some(DateRange(YearMonth.of(2025, 12), YearMonth.of(2026, 7)))))
 
-  /** The two CSV exports under resources, which differ in three ways at once.
-    *
-    * `Legacy` names its first column "Local time" and stamps every row with a UK offset that follows daylight saving, carries a row for
-    * every hour of the calendar year whether the market was open or not — the closed ones padded with a volume of 0 — and reports volume in
-    * millions of the base currency. `Utc` is ISO-8601 in UTC, omits the hours the market was shut, and reports volume in whole
-    * base-currency units.
-    *
-    * Only two of those differences need handling. The zero-volume padding is already dropped by the volume filter in `read`, which the
-    * newer files pass through untouched because no row of theirs reports zero volume.
+  /** `Legacy` uses UK local timestamps, zero-volume padding for closed hours, and volumes in millions of base-currency units. `Utc` uses
+    * ISO-8601 timestamps and raw volume, recorded as whole base-currency units in the previous exports and price counts in Oanda exports.
     */
   private enum CsvFormat:
     case Legacy, Utc
@@ -224,9 +226,7 @@ object MarketDataProvider:
 
   private val legacyFormatter = DateTimeFormatter.ofPattern("dd.MM.yyyy HH:mm:ss.SSSXXX")
 
-  // Legacy volumes count millions of the base currency and the newer ones count whole units, which leaves the same
-  // hour of the same market six orders of magnitude apart between the two exports. Normalising onto the legacy scale
-  // rather than the other way round keeps a backtest over the old files reporting exactly the numbers it always has.
+  // Keep the scale used by legacy volumes. Scaling Oanda price counts by the same constant preserves volume ratios.
   private val utcVolumeToLegacyScale = 1_000_000.0
 
   final private case class ReadProgress(months: Set[YearMonth] = Set.empty, reachedCutoff: Boolean = false) {
@@ -308,12 +308,14 @@ object MarketDataProvider:
 
   private def monthOf(time: Instant): YearMonth = YearMonth.from(time.atOffset(ZoneOffset.UTC))
 
+  private def fileNameOf(filePath: String): String = filePath.substring(filePath.lastIndexOf('/') + 1)
+
   private def currencyPairOf(filePath: String): CurrencyPair = {
-    val cpStr = filePath.slice(0, 7).replaceAll("-", "").toUpperCase()
+    val cpStr = fileNameOf(filePath).take(7).replaceAll("-", "").toUpperCase()
     CurrencyPair.from(cpStr).toOption.getOrElse(throw new IllegalArgumentException(s"Invalid currency pair in file path: $filePath"))
   }
 
-  private def intervalOf(filePath: String): Interval = if (filePath.contains("1h")) Interval.H1 else Interval.D1
+  private def intervalOf(filePath: String): Interval = if (fileNameOf(filePath).contains("1h")) Interval.H1 else Interval.D1
 
   private def validateDataset(dataset: Dataset): Either[IllegalArgumentException, Unit] =
     if (dataset.filePaths.exists(path => currencyPairOf(path) != dataset.currencyPair))
