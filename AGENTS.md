@@ -42,7 +42,7 @@ The project follows a modular architecture with clear separation of concerns:
 3. **calculations** - Financial indicators and statistics
     - Pure Scala functions using Breeze library
     - Moving averages (SMA, EMA, WMA, HMA, JMA, NMA)
-    - Momentum oscillators (RSX, JRSX, STOCH, ADX, Williams %R, CCI)
+    - Momentum oscillators (RSI, JRSX, STOCH, ADX, Williams %R, CCI)
     - Filters (Kalman, KalmanVelocity)
     - Volatility measures (ATR, Standard Deviation)
     - Price-level indicators (Ichimoku Kijun-Sen, Parabolic SAR)
@@ -108,7 +108,8 @@ Indicators define what to detect in market data: (Defined in `modules/domain/src
 
 Mathematical functions applied to price data to calculate indicators: (Defined in `modules/domain/src/main/scala/currexx/domain/signal/Indicator.scala`)
 - Moving Averages: SMA, EMA, WMA, HMA, NMA (Nyquist), JMA (Jurik)
-- Oscillators: RSX, JRSX (Jurik RSI), STOCH (Stochastic), ADX (trend strength), WilliamsR (fast oscillator), CCI (deviation from mean)
+- Oscillators: RSI (Wilder), JRSX (Jurik RSX), STOCH (Stochastic), ADX (trend strength), WilliamsR (fast oscillator), CCI (deviation from mean)
+- JSON uses `rsi` for Wilder's RSI and `jrsx` for Jurik RSX. Existing JSON with `rsx` decodes as Wilder's RSI.
 - Filters: Kalman (smoothing), KalmanVelocity (momentum)
 - Statistical: StandardDeviation, ATR
 - Price-level lines: IchimokuKijunSen (midpoint of N-period range), ParabolicSAR (trailing stop/reversal)

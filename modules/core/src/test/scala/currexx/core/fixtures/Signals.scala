@@ -21,7 +21,7 @@ import java.time.Instant
 
 object Indicators {
   val trendChangeDetection                   = Indicator.TrendChangeDetection(ValueSource.Close, ValueTransformation.HMA(16))
-  val threshold: Indicator.ThresholdCrossing = Indicator.ThresholdCrossing(ValueSource.Close, ValueTransformation.RSX(14), 80, 20)
+  val threshold: Indicator.ThresholdCrossing = Indicator.ThresholdCrossing(ValueSource.Close, ValueTransformation.RSI(14), 80, 20)
   val bands                                  = Indicator.BollingerBands(ValueSource.Close, ValueTransformation.SMA(20), 20, 2)
   val linesCrossing = Indicator.LinesCrossing(ValueSource.Close, ValueTransformation.EMA(22), ValueTransformation.EMA(14))
 }

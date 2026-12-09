@@ -66,9 +66,9 @@ class IndicatorSearchSpaceSpec extends IOWordSpec {
     "exclude s5's unread tracker from genes without removing it from the strategy" in {
       val space   = searchSpace(TestStrategy.s5_optimized_v2)
       val changed =
-        replace(TestStrategy.s5_optimized_v2.indicator, 4, Indicator.ValueTracking(ValueRole.Momentum, ValueSource.Close, VT.RSX(30)))
+        replace(TestStrategy.s5_optimized_v2.indicator, 4, Indicator.ValueTracking(ValueRole.Momentum, ValueSource.Close, VT.RSI(30)))
 
-      space.fixedIndicators mustBe Set(Indicator.ValueTracking(ValueRole.Momentum, ValueSource.Close, VT.RSX(8)))
+      space.fixedIndicators mustBe Set(Indicator.ValueTracking(ValueRole.Momentum, ValueSource.Close, VT.RSI(8)))
       space.project(changed) mustBe space.project(TestStrategy.s5_optimized_v2.indicator)
       leaves(space.project(changed)) must have size 4
       space.project(changed).flatMap(space.restore) mustBe Right(TestStrategy.s5_optimized_v2.indicator)
@@ -77,10 +77,10 @@ class IndicatorSearchSpaceSpec extends IOWordSpec {
 
     "preserve nested All and Any topology, ordering and explicitly fixed subtrees" in {
       val frozen       = Indicator.compositeAllOf(trend, raw)
-      val active       = Indicator.ThresholdCrossing(ValueSource.HLC3, VT.RSX(12), 70, 30)
+      val active       = Indicator.ThresholdCrossing(ValueSource.HLC3, VT.RSI(12), 70, 30)
       val base         = Indicator.compositeAllOf(frozen, Indicator.compositeAnyOf(active, trend))
       val space        = searchSpace(strategy(base), Set(frozen))
-      val newThreshold = Indicator.ThresholdCrossing(ValueSource.HLC3, VT.RSX(18), 75, 25)
+      val newThreshold = Indicator.ThresholdCrossing(ValueSource.HLC3, VT.RSI(18), 75, 25)
       val newTrend     = Indicator.TrendChangeDetection(ValueSource.Close, VT.SMA(30))
       val newGenes     = Some(Indicator.compositeAnyOf(newThreshold, newTrend))
       val expected     = Indicator.compositeAllOf(frozen, Indicator.compositeAnyOf(newThreshold, newTrend))
@@ -179,10 +179,10 @@ class IndicatorSearchSpaceSpec extends IOWordSpec {
     }
 
     "preserve matching explicit and automatic pins alongside searchable leaves" in {
-      val active    = Indicator.ThresholdCrossing(ValueSource.Close, VT.RSX(12), 70, 30)
+      val active    = Indicator.ThresholdCrossing(ValueSource.Close, VT.RSI(12), 70, 30)
       val base      = Indicator.compositeAnyOf(trend, raw, active)
       val space     = searchSpace(strategy(base), Set(trend))
-      val changed   = Indicator.ThresholdCrossing(ValueSource.Close, VT.RSX(18), 75, 25)
+      val changed   = Indicator.ThresholdCrossing(ValueSource.Close, VT.RSI(18), 75, 25)
       val candidate = Indicator.compositeAnyOf(
         Indicator.TrendChangeDetection(ValueSource.Close, VT.SMA(60)),
         Indicator.ValueTracking(ValueRole.Price, ValueSource.Close, VT.SMA(12)),

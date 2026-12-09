@@ -43,8 +43,8 @@ object BatchBacktester extends IOApp.Simple {
         val profitFactor = portfolio.profitFactor.fold("    N/A")(pf => f"$pf%7.3f")
         val sharpe       = portfolio.sharpeRatio.toOption.fold("    N/A")(s => f"$s%7.3f")
         f"$name%-25s candles=${candleCount.value}%d net=${portfolio.totalProfit}%10.5f  closed=${portfolio.total}%5d  forced=${portfolio.forcedClosureCount}%2d  " +
-          f"win=${winPct}%6.2f%%  exp=${portfolio.expectancy}%9.6f  PF=$profitFactor  " +
-          f"DD=${drawdown}%6.2f%%  Sharpe=$sharpe  gross=${portfolio.preCostProfit}%10.5f  " +
+          f"win=$winPct%6.2f%%  exp=${portfolio.expectancy}%9.6f  PF=$profitFactor  " +
+          f"DD=$drawdown%6.2f%%  Sharpe=$sharpe  gross=${portfolio.preCostProfit}%10.5f  " +
           f"costs=${portfolio.totalCosts}%9.5f"
       }
 

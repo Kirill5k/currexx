@@ -18,7 +18,7 @@ class ProfileTransitionSpec extends AnyWordSpec with Matchers with OptionValues:
   private val time                         = Instant.parse("2026-01-01T12:00:00Z")
   private val cmf: Indicator.ValueTracking = Indicator.ValueTracking(ValueRole.Momentum, ValueSource.Close, VT.CMF(20))
   private val trend                        = Indicator.TrendChangeDetection(ValueSource.Close, VT.EMA(20))
-  private val zone                         = Indicator.ThresholdCrossing(ValueSource.Close, VT.RSX(14), 70, 30)
+  private val zone                         = Indicator.ThresholdCrossing(ValueSource.Close, VT.RSI(14), 70, 30)
   private val sources                      = List(cmf, trend, zone).map(i => i.resolvedId.value -> i).toMap
   private val momentum                     = IndicatorId.forValue(ValueRole.Momentum)
   private val state                        = MarketState
@@ -51,7 +51,7 @@ class ProfileTransitionSpec extends AnyWordSpec with Matchers with OptionValues:
       .nonEmpty
 
   "A source-keyed profile" should {
-    "keep RSX zones and CMF numbers independent in every signal order" in {
+    "keep RSI zones and CMF numbers independent in every signal order" in {
       val updates = List(
         signal(zone, Condition.ThresholdCrossing(70, 80, Direction.Upward, Boundary.Upper)),
         signal(cmf, Condition.ValueUpdated(ValueRole.Momentum, BigDecimal("0.25")))

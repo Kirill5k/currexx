@@ -90,12 +90,12 @@ final case class TestStrategy(
   */
 object TestStrategy {
 
-  // S10 v2: Require a band re-entry to coincide with RSX entering neutral; use the production s5 volatility regime.
+  // S10 v2: Require a band re-entry to coincide with RSI entering neutral; use the production s5 volatility regime.
   //
   // Two changes to the original s10: replace re-entry momentum direction with MomentumEntered(Neutral), and replace the breakout squeeze
   // ATR(20)/SMA(50) with ATR(28)/SMA(63). Keep the slow trend, Bollinger bands, momentum profit-taking and four-current-ATR exit.
   // Neutral is a directionless zone transition; the band crossing supplies the trade direction. Breakout band/trend conditions are unchanged.
-  // Price/ATR trackers refresh the profile; the unused RSX(8) value tracker is removed after exact completed-trade comparison.
+  // Price/ATR trackers refresh the profile; the unused RSI(8) value tracker is removed after exact completed-trade comparison.
   //
   // Manual follow-up to the rejected original s10. The user requested at least USD 1000 on its December-June comparison; that previously
   // viewed holdout was explicitly reused for development. These are fitted historical results, NOT new out-of-sample evidence.
@@ -148,7 +148,7 @@ object TestStrategy {
       // Drives the momentum zone, and so the exit.
       Indicator.ThresholdCrossing(
         source = ValueSource.Close,
-        transformation = ValueTransformation.RSX(length = 11),
+        transformation = ValueTransformation.RSI(length = 11),
         upperBoundary = 66.0,
         lowerBoundary = 30.0
       )
@@ -169,7 +169,7 @@ object TestStrategy {
               Rule.Condition.volatilityIsLow,
               Rule.Condition.UpperBandCrossed(Direction.Upward)
             ),
-            // Price re-enters from below on the same bar that RSX enters neutral.
+            // Price re-enters from below on the same bar that RSI enters neutral.
             Rule.Condition.allOf(
               Rule.Condition.LowerBandCrossed(Direction.Upward),
               Rule.Condition.MomentumEntered(zone = MomentumZone.Neutral)
@@ -248,7 +248,7 @@ object TestStrategy {
       Indicator.ValueTracking(role = ValueRole.Price, source = ValueSource.Close, transformation = ValueTransformation.SMA(length = 1)),
       Indicator.ThresholdCrossing(
         source = ValueSource.Close,
-        transformation = ValueTransformation.RSX(length = 8),
+        transformation = ValueTransformation.RSI(length = 8),
         upperBoundary = 67.0,
         lowerBoundary = 29.0
       )
@@ -286,11 +286,11 @@ object TestStrategy {
       Indicator.ValueTracking(role = ValueRole.Price, source = ValueSource.Close, transformation = ValueTransformation.SMA(length = 1)),
       Indicator.ThresholdCrossing(
         source = ValueSource.Close,
-        transformation = ValueTransformation.RSX(length = 9),
+        transformation = ValueTransformation.RSI(length = 9),
         upperBoundary = 66.0,
         lowerBoundary = 36.0
       ),
-      Indicator.ValueTracking(role = ValueRole.Momentum, source = ValueSource.Close, transformation = ValueTransformation.RSX(length = 5))
+      Indicator.ValueTracking(role = ValueRole.Momentum, source = ValueSource.Close, transformation = ValueTransformation.RSI(length = 5))
     ),
     rules = TradeStrategy(
       openRules = List(
@@ -376,11 +376,11 @@ object TestStrategy {
       Indicator.ValueTracking(role = ValueRole.Price, source = ValueSource.Close, transformation = ValueTransformation.SMA(length = 1)),
       Indicator.ThresholdCrossing(
         source = ValueSource.Close,
-        transformation = ValueTransformation.RSX(length = 9),
+        transformation = ValueTransformation.RSI(length = 9),
         upperBoundary = 66.0,
         lowerBoundary = 36.0
       ),
-      Indicator.ValueTracking(role = ValueRole.Momentum, source = ValueSource.Close, transformation = ValueTransformation.RSX(length = 8))
+      Indicator.ValueTracking(role = ValueRole.Momentum, source = ValueSource.Close, transformation = ValueTransformation.RSI(length = 8))
     ),
     rules = s10OptimizedRules(atrStop = 4.0)
   )
@@ -477,11 +477,11 @@ object TestStrategy {
       Indicator.ValueTracking(role = ValueRole.Price, source = ValueSource.Close, transformation = ValueTransformation.SMA(length = 1)),
       Indicator.ThresholdCrossing(
         source = ValueSource.Close,
-        transformation = ValueTransformation.RSX(length = 7),
+        transformation = ValueTransformation.RSI(length = 7),
         upperBoundary = 64.0,
         lowerBoundary = 34.0
       ),
-      Indicator.ValueTracking(role = ValueRole.Momentum, source = ValueSource.Close, transformation = ValueTransformation.RSX(length = 12))
+      Indicator.ValueTracking(role = ValueRole.Momentum, source = ValueSource.Close, transformation = ValueTransformation.RSI(length = 12))
     ),
     rules = s10OptimizedRules(atrStop = 8.5)
   )
@@ -513,11 +513,11 @@ object TestStrategy {
       ),
       Indicator.ThresholdCrossing(
         source = ValueSource.Close,
-        transformation = ValueTransformation.RSX(length = 7),
+        transformation = ValueTransformation.RSI(length = 7),
         upperBoundary = 90.0,
         lowerBoundary = 14.0
       ),
-      Indicator.ValueTracking(role = ValueRole.Momentum, source = ValueSource.Close, transformation = ValueTransformation.RSX(length = 47)),
+      Indicator.ValueTracking(role = ValueRole.Momentum, source = ValueSource.Close, transformation = ValueTransformation.RSI(length = 47)),
       Indicator.VolatilityRegimeDetection(atrLength = 32, smoothingType = ValueTransformation.SMA(length = 23))
     ),
     rules = TradeStrategy(
@@ -580,11 +580,11 @@ object TestStrategy {
       ),
       Indicator.ThresholdCrossing(
         source = ValueSource.Close,
-        transformation = ValueTransformation.RSX(length = 14),
+        transformation = ValueTransformation.RSI(length = 14),
         upperBoundary = 94.0,
         lowerBoundary = 24.0
       ),
-      Indicator.ValueTracking(role = ValueRole.Momentum, source = ValueSource.Close, transformation = ValueTransformation.RSX(length = 50)),
+      Indicator.ValueTracking(role = ValueRole.Momentum, source = ValueSource.Close, transformation = ValueTransformation.RSI(length = 50)),
       Indicator.VolatilityRegimeDetection(atrLength = 15, smoothingType = ValueTransformation.SMA(length = 35))
     ),
     rules = TradeStrategy(
@@ -644,7 +644,7 @@ object TestStrategy {
       ),
       Indicator.ThresholdCrossing(
         source = ValueSource.Close,
-        transformation = ValueTransformation.RSX(length = 16),
+        transformation = ValueTransformation.RSI(length = 16),
         upperBoundary = 59.0,
         lowerBoundary = 13.0
       ),
@@ -724,7 +724,7 @@ object TestStrategy {
         .KeltnerChannel(source = ValueSource.Close, middleBand = ValueTransformation.EMA(length = 28), atrLength = 21, atrMultiplier = 2.5),
       Indicator.ThresholdCrossing(
         source = ValueSource.Close,
-        transformation = ValueTransformation.RSX(length = 13),
+        transformation = ValueTransformation.RSI(length = 13),
         upperBoundary = 70.0,
         lowerBoundary = 33.0
       ),
@@ -809,14 +809,14 @@ object TestStrategy {
       ),
       Indicator.ThresholdCrossing(
         source = ValueSource.Close,
-        transformation = ValueTransformation.RSX(length = 11),
+        transformation = ValueTransformation.RSI(length = 11),
         upperBoundary = 66.0,
         lowerBoundary = 30.0
       ),
       Indicator.ValueTracking(
         role = ValueRole.Momentum,
         source = ValueSource.Close,
-        transformation = ValueTransformation.RSX(length = 8)
+        transformation = ValueTransformation.RSI(length = 8)
       )
     ),
     rules = TradeStrategy(
@@ -890,11 +890,11 @@ object TestStrategy {
   //
   // Two ways in, sharing one exit. The breakout leg is s5's: with the slow JMA trend up and ATR below its own average, a close
   // through the upper band is a squeeze resolving in the trend's direction. The reversion leg is the earner: price that has been
-  // outside the lower band closing back inside it, while RSX is turning up, is an overextension being given up. Both are exited the
-  // same way, when RSX crosses into the zone opposite the position - the only exit here, and the one the profit comes from.
+  // outside the lower band closing back inside it, while RSI is turning up, is an overextension being given up. Both are exited the
+  // same way, when RSI crosses into the zone opposite the position - the only exit here, and the one the profit comes from.
   //
   // Three departures from s5_optimized_v2, each measured on its own. Figures are searched-corpus net with the two years scored
-  // separately and summed, at trend 80 / ATR 20 / SMA 50 / mult 2.6 / RSX 11 66-30 and the trend exit still in place, which scores
+  // separately and summed, at trend 80 / ATR 20 / SMA 50 / mult 2.6 / RSI 11 66-30 and the trend exit still in place, which scores
   // 6287, unless another basis is named:
   //   - the reversion leg asks momentum to be turning (a state) rather than to have just left an extreme zone (an event). s5 needs
   //     the band crossing and the zone change on the same bar, and that coincidence, not the idea, is what holds it to 342 trades
@@ -912,7 +912,7 @@ object TestStrategy {
   // read the caveat below before putting it on an account.
   //
   // Not GA-optimized, hence no _optimized suffix and no report to link to. A 27-point one-at-a-time perturbation sweep around the
-  // chosen parameters (trend length, band length, deviation length, band multiplier, RSX length, and the squeeze pair) left every
+  // chosen parameters (trend length, band length, deviation length, band multiplier, RSI length, and the squeeze pair) left every
   // variant profitable in both searched years, in a band of 3863 to 7269 in-sample net. The band multiplier is the one sensitive
   // parameter: 2.6 earns 7362, 2.5 earns 4635 and 2.4 earns 3863, mostly by collapsing the second year. Treat 2.6 as fitted and the
   // rest as structural.
@@ -947,16 +947,16 @@ object TestStrategy {
       // Drives the momentum zone, and so the exit.
       Indicator.ThresholdCrossing(
         source = ValueSource.Close,
-        transformation = ValueTransformation.RSX(length = 11),
+        transformation = ValueTransformation.RSI(length = 11),
         upperBoundary = 66.0,
         lowerBoundary = 30.0
       ),
-      // MomentumIs compares successive readings from this tracker. RSX lengths 5, 8 and 12 agree on direction
+      // MomentumIs compares successive readings from this tracker. RSI lengths 5, 8 and 12 agree on direction
       // bar to bar and score identically.
       Indicator.ValueTracking(
         role = ValueRole.Momentum,
         source = ValueSource.Close,
-        transformation = ValueTransformation.RSX(length = 8)
+        transformation = ValueTransformation.RSI(length = 8)
       )
     ),
     rules = TradeStrategy(
@@ -1016,7 +1016,7 @@ object TestStrategy {
     )
   )
 
-  // S13: CMF-confirmed Bollinger re-entry and trend-aligned squeeze breakout, exited at an RSX extreme.
+  // S13: CMF-confirmed Bollinger re-entry and trend-aligned squeeze breakout, exited at an RSI extreme.
   // Requires meaningful volume data. Rules inherited from the original s13; no price stop or time cap.
   // GA-optimized indicator params for the original s13 (rules unchanged). Top #1 and training fitness leader from
   // ga-optimisation-2026-09-25-0756-s13_ga_explore.md
@@ -1055,7 +1055,7 @@ object TestStrategy {
       Indicator.VolatilityRegimeDetection(atrLength = 20, smoothingType = ValueTransformation.SMA(length = 61)),
       Indicator.ThresholdCrossing(
         source = ValueSource.Close,
-        transformation = ValueTransformation.RSX(length = 8),
+        transformation = ValueTransformation.RSI(length = 8),
         upperBoundary = 68.0,
         lowerBoundary = 33.0
       ),
@@ -1145,7 +1145,7 @@ object TestStrategy {
       Indicator.VolatilityRegimeDetection(atrLength = 27, smoothingType = ValueTransformation.SMA(length = 37)),
       Indicator.ThresholdCrossing(
         source = ValueSource.Close,
-        transformation = ValueTransformation.RSX(length = 6),
+        transformation = ValueTransformation.RSI(length = 6),
         upperBoundary = 63.0,
         lowerBoundary = 29.0
       ),
@@ -1223,7 +1223,7 @@ object TestStrategy {
   // (5 of 6 majors profitable). The Parabolic SAR indicator was consequently removed as dead weight.
   // The W/L and total-profit figures above predate the current cost and risk model and are not comparable to the metrics below.
   //
-  // Earlier CMF trend-confirmation design; s13 now uses volume with channel entries and RSX exits. This val is slightly negative on the
+  // Earlier CMF trend-confirmation design; s13 now uses volume with channel entries and RSI exits. This val is slightly negative on the
   // historical period (net -79, PF 0.976). The former s12 variants also lost there; the replacement s12_optimized selected on
   // 2026-10-29 nets 836.86 on that reused period. See docs/ga-promotions-2026-10-29.md for the searched-year disagreement and selection rejection.
   // Included in BatchBacktester and scheduled for renewed optimisation at the user's request on 2026-10-21.
@@ -1380,7 +1380,7 @@ object TestStrategy {
       ),
       Indicator.ThresholdCrossing(
         source = ValueSource.Close,
-        transformation = ValueTransformation.RSX(length = 13),
+        transformation = ValueTransformation.RSI(length = 13),
         upperBoundary = 70.0,
         lowerBoundary = 33.0
       ),
@@ -1459,11 +1459,11 @@ object TestStrategy {
       Indicator.VolatilityRegimeDetection(atrLength = 22, smoothingType = ValueTransformation.SMA(length = 75)),
       Indicator.ThresholdCrossing(
         source = ValueSource.Close,
-        transformation = ValueTransformation.RSX(length = 7),
+        transformation = ValueTransformation.RSI(length = 7),
         upperBoundary = 64.0,
         lowerBoundary = 32.0
       ),
-      Indicator.ValueTracking(role = ValueRole.Momentum, source = ValueSource.Close, transformation = ValueTransformation.RSX(length = 5))
+      Indicator.ValueTracking(role = ValueRole.Momentum, source = ValueSource.Close, transformation = ValueTransformation.RSI(length = 5))
     ),
     rules = TradeStrategy(
       openRules = List(
@@ -1542,7 +1542,7 @@ object TestStrategy {
       ),
       Indicator.ThresholdCrossing(
         source = ValueSource.Close,
-        transformation = ValueTransformation.RSX(length = 29),
+        transformation = ValueTransformation.RSI(length = 29),
         upperBoundary = 72.0,
         lowerBoundary = 24.0
       ),
@@ -1609,7 +1609,7 @@ object TestStrategy {
       ),
       Indicator.ThresholdCrossing(
         source = ValueSource.Close,
-        transformation = ValueTransformation.RSX(length = 29),
+        transformation = ValueTransformation.RSI(length = 29),
         upperBoundary = 72.0,
         lowerBoundary = 24.0
       ),
@@ -1679,14 +1679,14 @@ object TestStrategy {
       ),
       Indicator.ThresholdCrossing(
         source = ValueSource.Close,
-        transformation = ValueTransformation.RSX(length = 10),
+        transformation = ValueTransformation.RSI(length = 10),
         upperBoundary = 68.0,
         lowerBoundary = 29.0
       ),
       Indicator.ValueTracking(
         role = ValueRole.Momentum,
         source = ValueSource.Close,
-        transformation = ValueTransformation.RSX(length = 14)
+        transformation = ValueTransformation.RSI(length = 14)
       )
     ),
     rules = TradeStrategy(
@@ -1787,11 +1787,11 @@ object TestStrategy {
       Indicator.VolatilityRegimeDetection(atrLength = 28, smoothingType = ValueTransformation.SMA(length = 73)),
       Indicator.ThresholdCrossing(
         source = ValueSource.Close,
-        transformation = ValueTransformation.RSX(length = 10),
+        transformation = ValueTransformation.RSI(length = 10),
         upperBoundary = 68.0,
         lowerBoundary = 29.0
       ),
-      Indicator.ValueTracking(role = ValueRole.Momentum, source = ValueSource.Close, transformation = ValueTransformation.RSX(length = 8))
+      Indicator.ValueTracking(role = ValueRole.Momentum, source = ValueSource.Close, transformation = ValueTransformation.RSI(length = 8))
     ),
     rules = s5_optimized_v2.rules
   )

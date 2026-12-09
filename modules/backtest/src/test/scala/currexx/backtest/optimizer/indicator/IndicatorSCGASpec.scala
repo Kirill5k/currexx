@@ -18,7 +18,7 @@ class IndicatorSCGASpec extends IOWordSpec {
     Indicator.compositeAllOf(
       Indicator.TrendChangeDetection(ValueSource.Close, VT.SMA(length)),
       Indicator.ValueTracking(ValueRole.Price, ValueSource.Close, VT.SMA(rawLength)),
-      Indicator.ValueTracking(ValueRole.Momentum, ValueSource.Close, VT.RSX(momentumLength))
+      Indicator.ValueTracking(ValueRole.Momentum, ValueSource.Close, VT.RSI(momentumLength))
     )
 
   private val template = candidate(20)
@@ -111,7 +111,7 @@ class IndicatorSCGASpec extends IOWordSpec {
             case Indicator.Composite(children, _) =>
               children.toList.drop(1) mustBe List(
                 Indicator.ValueTracking(ValueRole.Price, ValueSource.Close, VT.SMA(1)),
-                Indicator.ValueTracking(ValueRole.Momentum, ValueSource.Close, VT.RSX(12))
+                Indicator.ValueTracking(ValueRole.Momentum, ValueSource.Close, VT.RSI(12))
               )
             case other => fail(s"Lost indicator structure: $other")
         }

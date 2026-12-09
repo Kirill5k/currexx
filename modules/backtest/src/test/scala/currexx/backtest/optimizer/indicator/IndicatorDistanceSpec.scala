@@ -58,7 +58,7 @@ class IndicatorDistanceSpec extends IOWordSpec {
         VT.Kalman(0.01, 0.01)                   -> VT.Kalman(0.5, 1.0),
         VT.KalmanVelocity(0.01, 0.01)           -> VT.KalmanVelocity(0.5, 1.0),
         VT.ATR(5)                               -> VT.ATR(50),
-        VT.RSX(5)                               -> VT.RSX(50),
+        VT.RSI(5)                               -> VT.RSI(50),
         VT.JRSX(5)                              -> VT.JRSX(50),
         VT.WMA(5)                               -> VT.WMA(100),
         VT.SMA(5)                               -> VT.SMA(100),
@@ -141,7 +141,7 @@ class IndicatorDistanceSpec extends IOWordSpec {
 
     "use each oscillator's upper and lower threshold regions, including bounded sequenced output" in {
       val bands = List(
-        (VT.RSX(10), 50.0, 95.0, 5.0, 50.0, 3),
+        (VT.RSI(10), 50.0, 95.0, 5.0, 50.0, 3),
         (VT.WilliamsR(10), -50.0, -5.0, -95.0, -50.0, 3),
         (VT.CCI(10), 0.0, 225.0, -225.0, 0.0, 3),
         (VT.CMF(10), 0.0, 0.9, -0.9, 0.0, 3),
@@ -177,12 +177,12 @@ class IndicatorDistanceSpec extends IOWordSpec {
     "exclude explicit subtrees, raw close and unread trackers from the metric" in {
       val frozen = Indicator.compositeAllOf(trend(VT.JMA(10, 0, 2)))
       val raw    = Indicator.ValueTracking(ValueRole.Price, close, VT.SMA(1))
-      val unread = Indicator.ValueTracking(ValueRole.Momentum, close, VT.RSX(10))
+      val unread = Indicator.ValueTracking(ValueRole.Momentum, close, VT.RSI(10))
       val a      = Indicator.compositeAnyOf(frozen, raw, unread, trend(VT.SMA(5)))
       val b      = Indicator.compositeAnyOf(
         Indicator.compositeAllOf(trend(VT.JMA(100, 100, 10))),
         Indicator.ValueTracking(ValueRole.Price, close, VT.SMA(50)),
-        Indicator.ValueTracking(ValueRole.Momentum, close, VT.RSX(50)),
+        Indicator.ValueTracking(ValueRole.Momentum, close, VT.RSI(50)),
         trend(VT.SMA(5))
       )
       val d = distance(a, Set(frozen))

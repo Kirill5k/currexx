@@ -30,7 +30,7 @@ class MarketStateSpec extends AnyWordSpec with Matchers with OptionValues {
   "A guarded candle" should {
     "enter oversold and trigger a short exit when the oscillator jumps across both thresholds" in {
       val indicator: Indicator.ThresholdCrossing =
-        Indicator.ThresholdCrossing(ValueSource.Close, ValueTransformation.RSX(14), 70.0, 30.0)
+        Indicator.ThresholdCrossing(ValueSource.Close, ValueTransformation.RSI(14), 70.0, 30.0)
       val candleTime = ts.plusSeconds(3600)
       // Alternate small gains and losses to establish overbought momentum, then drop 20 pips in one candle.
       val history = (1 to 40)

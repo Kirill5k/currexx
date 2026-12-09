@@ -53,7 +53,7 @@ object IndicatorDistance {
       case VT.KalmanVelocity(gain, noise) =>
         Vector(normalise(gain, GeneBounds.kalmanGain), normalise(noise, GeneBounds.kalmanNoise))
       case VT.ATR(length)                          => Vector(normalise(length, GeneBounds.oscillatorLength))
-      case VT.RSX(length)                          => Vector(normalise(length, GeneBounds.oscillatorLength))
+      case VT.RSI(length)                          => Vector(normalise(length, GeneBounds.oscillatorLength))
       case VT.JRSX(length)                         => Vector(normalise(length, GeneBounds.oscillatorLength))
       case VT.WMA(length)                          => Vector(normalise(length, GeneBounds.maLength))
       case VT.SMA(length)                          => Vector(normalise(length, GeneBounds.maLength))

@@ -2,6 +2,7 @@ package currexx.domain.signal
 
 import cats.data.NonEmptyList
 import currexx.domain.types.EnumType
+import io.circe.{Codec, Decoder, Encoder, Json}
 import io.circe.derivation.{Configuration, ConfiguredCodec, renaming}
 
 object MovingAverage extends EnumType[MovingAverage](() => MovingAverage.values)
@@ -16,13 +17,13 @@ object ValueRole extends EnumType[ValueRole](() => ValueRole.values)
 enum ValueRole:
   case Momentum, Volatility, Velocity, ChannelMiddleBand, TrendStrength, Price
 
-enum ValueTransformation derives ConfiguredCodec:
+enum ValueTransformation:
   case Sequenced(sequence: List[ValueTransformation])
   case StandardDeviation(length: Int)
   case Kalman(gain: Double, measurementNoise: Double)
   case KalmanVelocity(gain: Double, measurementNoise: Double)
   case ATR(length: Int)
-  case RSX(length: Int)
+  case RSI(length: Int)
   case JRSX(length: Int)
   case WMA(length: Int)
   case SMA(length: Int)
@@ -50,6 +51,18 @@ object ValueTransformation {
   given Configuration = Configuration.default
     .withDiscriminator("kind")
     .withTransformConstructorNames(name => customMappings.getOrElse(name, renaming.kebabCase(name)))
+
+  private lazy val derivedCodec: Codec.AsObject[ValueTransformation] = ConfiguredCodec.derived[ValueTransformation]
+
+  given Codec.AsObject[ValueTransformation] = Codec.AsObject.from(
+    Decoder.instance { cursor =>
+      // Existing settings used "rsx" for Wilder's RSI.
+      if (cursor.get[String]("kind").contains("rsx")) {
+        derivedCodec.tryDecode(cursor.withFocus(_.mapObject(_.add("kind", Json.fromString("rsi")))))
+      } else derivedCodec(cursor)
+    },
+    Encoder.AsObject.instance(transformation => derivedCodec.encodeObject(transformation))
+  )
 }
 
 object CombinationLogic extends EnumType[CombinationLogic](() => CombinationLogic.values)

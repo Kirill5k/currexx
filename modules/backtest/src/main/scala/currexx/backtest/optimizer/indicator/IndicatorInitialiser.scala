@@ -56,7 +56,7 @@ object IndicatorInitialiser:
     case _: VT.KalmanVelocity    => VT.KalmanVelocity(uniform(GeneBounds.kalmanGain), uniform(GeneBounds.kalmanNoise))
     case _: VT.STOCH             => VT.STOCH(logUniform(GeneBounds.oscillatorLength))
     case _: VT.ATR               => VT.ATR(logUniform(GeneBounds.oscillatorLength))
-    case _: VT.RSX               => VT.RSX(logUniform(GeneBounds.oscillatorLength))
+    case _: VT.RSI               => VT.RSI(logUniform(GeneBounds.oscillatorLength))
     case _: VT.JRSX              => VT.JRSX(logUniform(GeneBounds.oscillatorLength))
     case _: VT.WMA               => VT.WMA(logUniform(GeneBounds.maLength))
     case _: VT.SMA               => VT.SMA(logUniform(GeneBounds.maLength))

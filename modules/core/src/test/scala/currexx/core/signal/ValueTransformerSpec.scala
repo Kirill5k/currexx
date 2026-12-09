@@ -61,10 +61,19 @@ class ValueTransformerSpec extends AnyWordSpec with Matchers {
       }
     }
 
+    "use Wilder smoothing for RSI and the Jurik oscillator for JRSX" in {
+      val window = new NumericalWindow(data)
+      val values = Array(12.0, 9.0, 11.0, 10.0)
+
+      transformer.transformTo(values, window, VT.RSI(2)).toList mustBe
+        List(100.0 - 100.0 / 4.5, 100.0 - 100.0 / 1.5, 50.0, 50.0)
+      transformer.transformTo(values, window, VT.JRSX(2)).toList mustBe List.fill(4)(50.0)
+    }
+
     "preserve the exact newest output at each requested depth" in {
       val window = new NumericalWindow(data)
       val source = window.closings
-      val stages = List(VT.SMA(2), VT.JMA(2, 0, 2), VT.RSX(2), VT.ATR(2), VT.StandardDeviation(2), VT.CMF(2))
+      val stages = List(VT.SMA(2), VT.JMA(2, 0, 2), VT.RSI(2), VT.ATR(2), VT.StandardDeviation(2), VT.CMF(2))
       for {
         stage <- stages ++ stages.map(last => VT.Sequenced(List(VT.EMA(2), last)))
         count <- 0 to 4

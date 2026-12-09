@@ -36,7 +36,7 @@ class SettingsControllerSpec extends HttpRoutesWordSpec {
       |        "source" : "close",
       |        "transformation" : {
       |          "length" : 16,
-      |          "kind" : "rsx"
+      |          "kind" : "rsi"
       |        },
       |        "upperBoundary" : 51.0,
       |        "lowerBoundary" : 44.0,
@@ -172,9 +172,10 @@ class SettingsControllerSpec extends HttpRoutesWordSpec {
         verify(svc).get(Users.uid)
       }
 
-      "return full global settings with signal and trade configuration" in {
-        val svc      = mock[SettingsService[IO]]
-        val settings = decode[GlobalSettingsView](fullSettingsJson).fold(throw _, _.toDomain(Users.uid))
+      "return full global settings using the canonical RSI name for legacy settings" in {
+        val svc            = mock[SettingsService[IO]]
+        val legacySettings = fullSettingsJson.replace("\"rsi\"", "\"rsx\"")
+        val settings       = decode[GlobalSettingsView](legacySettings).fold(throw _, _.toDomain(Users.uid))
         when(svc.get(any[UserId])).thenReturnIO(settings)
 
         given auth: Authenticator[IO] = _ => IO.pure(Sessions.sess)

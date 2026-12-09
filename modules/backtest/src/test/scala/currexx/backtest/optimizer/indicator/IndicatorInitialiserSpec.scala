@@ -14,13 +14,13 @@ class IndicatorInitialiserSpec extends IOWordSpec {
     Indicator.TrendChangeDetection(ValueSource.HLC3, VT.JMA(length = 90, phase = -6, power = 1)),
     Indicator.BollingerBands(ValueSource.Close, VT.SMA(35), stdDevLength = 41, stdDevMultiplier = 2.6),
     Indicator.VolatilityRegimeDetection(atrLength = 20, smoothingType = VT.SMA(50)),
-    Indicator.ThresholdCrossing(ValueSource.Close, VT.RSX(11), upperBoundary = 66.0, lowerBoundary = 30.0),
-    Indicator.ValueTracking(ValueRole.Momentum, ValueSource.Close, VT.RSX(8))
+    Indicator.ThresholdCrossing(ValueSource.Close, VT.RSI(11), upperBoundary = 66.0, lowerBoundary = 30.0),
+    Indicator.ValueTracking(ValueRole.Momentum, ValueSource.Close, VT.RSI(8))
   )
 
   val differentShape: Indicator = Indicator.compositeAnyOf(
     Indicator.LinesCrossing(ValueSource.HLC3, VT.JMA(19, 14, 2), VT.JMA(32, -43, 1)),
-    Indicator.ThresholdCrossing(ValueSource.Close, VT.RSX(29), 74.0, 29.0),
+    Indicator.ThresholdCrossing(ValueSource.Close, VT.RSI(29), 74.0, 29.0),
     Indicator.VolatilityRegimeDetection(37, VT.SMA(35))
   )
 
@@ -77,8 +77,8 @@ class IndicatorInitialiserSpec extends IOWordSpec {
           Indicator.TrendChangeDetection(ValueSource.HLC3, VT.JMA(length = 50, phase = -6, power = 1)),
           Indicator.BollingerBands(ValueSource.Close, VT.SMA(35), stdDevLength = 41, stdDevMultiplier = 2.6),
           Indicator.VolatilityRegimeDetection(atrLength = 28, smoothingType = VT.SMA(63)),
-          Indicator.ThresholdCrossing(ValueSource.Close, VT.RSX(11), upperBoundary = 66.0, lowerBoundary = 30.0),
-          Indicator.ValueTracking(ValueRole.Momentum, ValueSource.Close, VT.RSX(8))
+          Indicator.ThresholdCrossing(ValueSource.Close, VT.RSI(11), upperBoundary = 66.0, lowerBoundary = 30.0),
+          Indicator.ValueTracking(ValueRole.Momentum, ValueSource.Close, VT.RSI(8))
         )
         val result = for
           init <- IndicatorInitialiser.seeded[IO](List(sibling))
@@ -138,8 +138,8 @@ class IndicatorInitialiserSpec extends IOWordSpec {
           Indicator.TrendChangeDetection(ValueSource.HLC3, VT.JMA(length = 50, phase = -6, power = 1)),
           Indicator.BollingerBands(ValueSource.Close, VT.SMA(35), stdDevLength = 41, stdDevMultiplier = 2.6),
           Indicator.VolatilityRegimeDetection(atrLength = 28, smoothingType = VT.SMA(63)),
-          Indicator.ThresholdCrossing(ValueSource.Close, VT.RSX(11), upperBoundary = 66.0, lowerBoundary = 30.0),
-          Indicator.ValueTracking(ValueRole.Momentum, ValueSource.Close, VT.RSX(8))
+          Indicator.ThresholdCrossing(ValueSource.Close, VT.RSI(11), upperBoundary = 66.0, lowerBoundary = 30.0),
+          Indicator.ValueTracking(ValueRole.Momentum, ValueSource.Close, VT.RSI(8))
         )
         val result = for
           init <- IndicatorInitialiser.seeded[IO](List(sibling))
@@ -161,8 +161,8 @@ class IndicatorInitialiserSpec extends IOWordSpec {
               Indicator.TrendChangeDetection(ValueSource.HLC3, VT.JMA(length = l, phase = -6, power = 1)),
               Indicator.BollingerBands(ValueSource.Close, VT.SMA(35), stdDevLength = 41, stdDevMultiplier = 2.6),
               Indicator.VolatilityRegimeDetection(atrLength = 20, smoothingType = VT.SMA(50)),
-              Indicator.ThresholdCrossing(ValueSource.Close, VT.RSX(11), upperBoundary = 66.0, lowerBoundary = 30.0),
-              Indicator.ValueTracking(ValueRole.Momentum, ValueSource.Close, VT.RSX(8))
+              Indicator.ThresholdCrossing(ValueSource.Close, VT.RSI(11), upperBoundary = 66.0, lowerBoundary = 30.0),
+              Indicator.ValueTracking(ValueRole.Momentum, ValueSource.Close, VT.RSI(8))
             )
           )
         val result = for

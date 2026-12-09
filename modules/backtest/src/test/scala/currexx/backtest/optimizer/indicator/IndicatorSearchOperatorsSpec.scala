@@ -119,7 +119,7 @@ class IndicatorSearchOperatorsSpec extends IOWordSpec {
     "give no extra clone share to seeds that differ only in an inactive tracker" in {
       val aliases = List(12, 25, 40).map { length =>
         replace(s5.indicator) { case Indicator.ValueTracking(ValueRole.Momentum, source, _) =>
-          Indicator.ValueTracking(ValueRole.Momentum, source, VT.RSX(length))
+          Indicator.ValueTracking(ValueRole.Momentum, source, VT.RSI(length))
         }
       }
 
@@ -156,7 +156,7 @@ class IndicatorSearchOperatorsSpec extends IOWordSpec {
         List(population, mutated, crossed).foreach { candidates =>
           candidates.distinct.size must be > 20
           candidates.foreach { candidate =>
-            tracker(candidate, ValueRole.Momentum) mustBe VT.RSX(8)
+            tracker(candidate, ValueRole.Momentum) mustBe VT.RSI(8)
             space.project(candidate).exists(_.exists(IndicatorBounds.isValid)) mustBe true
           }
           candidates.flatMap(leaves).collect { case threshold: Indicator.ThresholdCrossing => threshold }.distinct.size must be > 10

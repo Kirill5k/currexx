@@ -5,7 +5,7 @@ import currexx.domain.signal.ValueTransformation as VT
 /** The band a `ThresholdCrossing`'s boundaries are searched in, which is a property of the transformation and not a constant.
   *
   * A boundary only means anything in the units of the line it is compared against, and those units differ by orders of magnitude across the
-  * transformations that feed one: RSX and STOCH are percentages, WilliamsR is a negative percentage, CMF is a ratio in [-1, 1]. Searching
+  * transformations that feed one: RSI and STOCH are percentages, WilliamsR is a negative percentage, CMF is a ratio in [-1, 1]. Searching
   * every one of them in the percentage range puts most of the space where the line can never reach, and because the operators clamp to that
   * range rather than reject outside it, a candidate that leaves is a candidate that cannot come back.
   *
@@ -54,7 +54,7 @@ object ThresholdBounds:
     transformation match
       case VT.Sequenced(sequence)                           => sequence.foldLeft(input)(outputBand)
       case _: VT.SMA | _: VT.EMA | _: VT.WMA                => input.orElse(Some(percentage))
-      case _: VT.RSX | _: VT.JRSX | _: VT.STOCH | _: VT.ADX => Some(percentage)
+      case _: VT.RSI | _: VT.JRSX | _: VT.STOCH | _: VT.ADX => Some(percentage)
       case _: VT.WilliamsR                                  => Some(Band(-100.0, 0.0))
       case _: VT.CCI                                        => Some(Band(-250.0, 250.0))
       case _: VT.CMF                                        => Some(Band(-1.0, 1.0))

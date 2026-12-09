@@ -17,7 +17,7 @@ class DefaultRuleBoundsSpec extends AnyWordSpec with Matchers {
     Indicator.TrendChangeDetection(ValueSource.Close, VT.SMA(20)),
     Indicator.ValueTracking(ValueRole.Price, ValueSource.Close, VT.SMA(1)),
     Indicator.ValueTracking(ValueRole.Volatility, ValueSource.Close, VT.ATR(14)),
-    Indicator.ValueTracking(ValueRole.Momentum, ValueSource.Close, VT.RSX(8)),
+    Indicator.ValueTracking(ValueRole.Momentum, ValueSource.Close, VT.RSI(8)),
     Indicator.ValueTracking(ValueRole.Velocity, ValueSource.Close, VT.KalmanVelocity(0.5, 0.1))
   )
 

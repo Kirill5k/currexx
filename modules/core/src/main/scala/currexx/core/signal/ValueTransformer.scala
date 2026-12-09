@@ -18,7 +18,7 @@ private[signal] object ValueTransformer {
         transformTo(intermediate, window, transformations.last, outputCount)
       case VT.StandardDeviation(length)              => Statistics.standardDeviation(values, length, outputCount)
       case VT.ATR(length)                            => Volatility.averageTrueRange(values, window.highs, window.lows, length, outputCount)
-      case VT.RSX(length)                            => MomentumOscillators.relativeStrengthIndex(values, length, outputCount)
+      case VT.RSI(length)                            => MomentumOscillators.relativeStrengthIndex(values, length, outputCount)
       case VT.WMA(length)                            => MovingAverages.weighted(values, length)
       case VT.SMA(length)                            => MovingAverages.simple(values, length, outputCount)
       case VT.EMA(length)                            => MovingAverages.exponential(values, length)

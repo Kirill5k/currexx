@@ -34,7 +34,7 @@ class OptimisationReportSpec extends IOWordSpec {
   private def indicator(length: Int, tracker: Int = 8): TestStrategy = TestStrategy(
     Indicator.compositeAnyOf(
       Indicator.TrendChangeDetection(ValueSource.Close, VT.SMA(length)),
-      Indicator.ValueTracking(ValueRole.Momentum, ValueSource.Close, VT.RSX(tracker))
+      Indicator.ValueTracking(ValueRole.Momentum, ValueSource.Close, VT.RSI(tracker))
     ),
     rules
   )
@@ -81,7 +81,7 @@ class OptimisationReportSpec extends IOWordSpec {
 
   "OptimisationReportBuilder" should {
     "replay canonical baselines, both leaders, and a lost best candidate once, but discover catalogue aliases for every finalist" in {
-      val incompatible = TestStrategy(Indicator.ThresholdCrossing(ValueSource.Close, VT.RSX(12), 70, 30), rules)
+      val incompatible = TestStrategy(Indicator.ThresholdCrossing(ValueSource.Close, VT.RSI(12), 70, 30), rules)
       val configured   = round.copy(extraSeeds =
         List(
           NamedStrategy("seed", indicator(20, 12)),

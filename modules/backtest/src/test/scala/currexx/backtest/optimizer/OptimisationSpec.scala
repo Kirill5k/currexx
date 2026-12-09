@@ -21,7 +21,7 @@ import scala.util.Random
 class OptimisationSpec extends IOWordSpec {
   private val frozen = Indicator.VolatilityRegimeDetection(10, VT.SMA(20))
   private val raw    = Indicator.ValueTracking(ValueRole.Price, ValueSource.Close, VT.SMA(1))
-  private val unread = Indicator.ValueTracking(ValueRole.Momentum, ValueSource.Close, VT.RSX(12))
+  private val unread = Indicator.ValueTracking(ValueRole.Momentum, ValueSource.Close, VT.RSI(12))
 
   private def indicator(length: Int): Indicator =
     Indicator.compositeAnyOf(Indicator.TrendChangeDetection(ValueSource.Close, VT.SMA(length)), frozen, raw, unread)
@@ -38,7 +38,7 @@ class OptimisationSpec extends IOWordSpec {
     Indicator.TrendChangeDetection(ValueSource.Close, VT.SMA(70)),
     Indicator.VolatilityRegimeDetection(25, VT.SMA(50)),
     Indicator.ValueTracking(ValueRole.Price, ValueSource.Close, VT.SMA(30)),
-    Indicator.ValueTracking(ValueRole.Momentum, ValueSource.Close, VT.RSX(40))
+    Indicator.ValueTracking(ValueRole.Momentum, ValueSource.Close, VT.RSI(40))
   )
 
   private def dataset(month: Int): Dataset = Dataset(

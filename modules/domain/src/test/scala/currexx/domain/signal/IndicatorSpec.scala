@@ -31,8 +31,8 @@ class IndicatorSpec extends AnyWordSpec with Matchers {
           """{"gain":0.3,"measurementNoise":0.04,"kind":"kalman-velocity"}""",
         ValueTransformation.ATR(14) ->
           """{"length":14,"kind":"atr"}""",
-        ValueTransformation.RSX(14) ->
-          """{"length":14,"kind":"rsx"}""",
+        ValueTransformation.RSI(14) ->
+          """{"length":14,"kind":"rsi"}""",
         ValueTransformation.JRSX(14) ->
           """{"length":14,"kind":"jrsx"}""",
         ValueTransformation.WMA(10) ->
@@ -71,6 +71,13 @@ class IndicatorSpec extends AnyWordSpec with Matchers {
 
     "fail to decode unknown value transformation kind" in {
       decode[ValueTransformation]("""{"kind":"unknown"}""").isLeft mustBe true
+    }
+
+    "decode legacy rsx inside a sequence and encode it as rsi" in {
+      val legacy    = """{"sequence":[{"length":14,"kind":"rsx"},{"length":14,"kind":"jrsx"}],"kind":"sequenced"}"""
+      val canonical = """{"sequence":[{"length":14,"kind":"rsi"},{"length":14,"kind":"jrsx"}],"kind":"sequenced"}"""
+
+      decode[ValueTransformation](legacy).map(_.asJson.noSpaces) mustBe Right(canonical)
     }
   }
 
@@ -131,9 +138,9 @@ class IndicatorSpec extends AnyWordSpec with Matchers {
     }
 
     "encode and decode threshold crossing from json" in {
-      val indicator = Indicator.ThresholdCrossing(ValueSource.Close, ValueTransformation.RSX(14), 70.0, 30.0)
+      val indicator = Indicator.ThresholdCrossing(ValueSource.Close, ValueTransformation.RSI(14), 70.0, 30.0)
       val json      =
-        """{"source":"close","transformation":{"length":14,"kind":"rsx"},"upperBoundary":70.0,"lowerBoundary":30.0,"kind":"threshold-crossing"}"""
+        """{"source":"close","transformation":{"length":14,"kind":"rsi"},"upperBoundary":70.0,"lowerBoundary":30.0,"kind":"threshold-crossing"}"""
 
       indicator.asJson.noSpaces mustBe json
       decode[Indicator](json) mustBe Right(indicator)
@@ -167,8 +174,8 @@ class IndicatorSpec extends AnyWordSpec with Matchers {
     }
 
     "encode and decode value tracking from json" in {
-      val indicator = Indicator.ValueTracking(ValueRole.Momentum, ValueSource.Close, ValueTransformation.RSX(14))
-      val json      = """{"role":"momentum","source":"close","transformation":{"length":14,"kind":"rsx"},"kind":"value-tracking"}"""
+      val indicator = Indicator.ValueTracking(ValueRole.Momentum, ValueSource.Close, ValueTransformation.RSI(14))
+      val json      = """{"role":"momentum","source":"close","transformation":{"length":14,"kind":"rsi"},"kind":"value-tracking"}"""
 
       indicator.asJson.noSpaces mustBe json
       decode[Indicator](json) mustBe Right(indicator)

@@ -14,10 +14,10 @@ private[strategy] object TradeStrategyFixtures:
   val indicator: Indicator = Indicator.compositeAnyOf(
     Indicator.TrendChangeDetection(ValueSource.Close, VT.SMA(20)),
     Indicator.LinesCrossing(ValueSource.Close, VT.SMA(10), VT.SMA(20)),
-    Indicator.ThresholdCrossing(ValueSource.Close, VT.RSX(10), 70, 30),
+    Indicator.ThresholdCrossing(ValueSource.Close, VT.RSI(10), 70, 30),
     Indicator.VolatilityRegimeDetection(14, VT.SMA(20)),
     Indicator.BollingerBands(ValueSource.Close, VT.SMA(20), 20, 2.0),
-    Indicator.ValueTracking(ValueRole.Momentum, ValueSource.Close, VT.RSX(10)),
+    Indicator.ValueTracking(ValueRole.Momentum, ValueSource.Close, VT.RSI(10)),
     Indicator.ValueTracking(ValueRole.Velocity, ValueSource.Close, VT.KalmanVelocity(0.1, 0.1)),
     Indicator.ValueTracking(ValueRole.Price, ValueSource.Close, VT.SMA(1)),
     Indicator.ValueTracking(ValueRole.Volatility, ValueSource.Close, VT.ATR(14)),

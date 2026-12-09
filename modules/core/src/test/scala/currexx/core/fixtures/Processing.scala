@@ -12,7 +12,7 @@ object Processing:
   val indicators: List[Indicator] = List(
     Indicators.trendChangeDetection,
     Indicators.linesCrossing,
-    Indicator.ThresholdCrossing(ValueSource.Close, ValueTransformation.RSX(14), 80, 20),
+    Indicator.ThresholdCrossing(ValueSource.Close, ValueTransformation.RSI(14), 80, 20),
     Indicator.BollingerBands(ValueSource.Close, ValueTransformation.SMA(20), 20, 2),
     Indicator.VolatilityRegimeDetection(14, ValueTransformation.SMA(30))
   ) ++ ValueRole.values.toList.map(role =>
@@ -21,7 +21,7 @@ object Processing:
       ValueSource.Close,
       role match
         case ValueRole.Volatility => ValueTransformation.ATR(14)
-        case ValueRole.Momentum   => ValueTransformation.RSX(14)
+        case ValueRole.Momentum   => ValueTransformation.RSI(14)
         case _                    => ValueTransformation.SMA(1)
     )
   ) ++

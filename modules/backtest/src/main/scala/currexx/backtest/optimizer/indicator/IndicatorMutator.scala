@@ -81,8 +81,8 @@ object IndicatorMutator {
             VT.STOCH(mutInt(length, GeneBounds.oscillatorLength))
           case VT.ATR(length) =>
             VT.ATR(mutInt(length, GeneBounds.oscillatorLength))
-          case VT.RSX(length) =>
-            VT.RSX(mutInt(length, GeneBounds.oscillatorLength))
+          case VT.RSI(length) =>
+            VT.RSI(mutInt(length, GeneBounds.oscillatorLength))
           case VT.JRSX(length) =>
             VT.JRSX(mutInt(length, GeneBounds.oscillatorLength))
           case VT.WMA(length) =>

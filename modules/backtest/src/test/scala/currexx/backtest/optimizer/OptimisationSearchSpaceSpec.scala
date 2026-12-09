@@ -73,7 +73,7 @@ class OptimisationSearchSpaceSpec extends AnyWordSpec with Matchers {
     }
 
     "retain fixed-role indicator dependencies in joint numeric searches" in {
-      val momentum = Indicator.ValueTracking(ValueRole.Momentum, ValueSource.Close, VT.RSX(8))
+      val momentum = Indicator.ValueTracking(ValueRole.Momentum, ValueSource.Close, VT.RSI(8))
       val strength = Indicator.ValueTracking(ValueRole.TrendStrength, ValueSource.Close, VT.ADX(14))
       val price    = Indicator.ValueTracking(ValueRole.Price, ValueSource.Close, VT.SMA(1))
       val template = TestStrategy(

@@ -214,7 +214,7 @@ class OptimisationObjectiveSpec extends IOWordSpec {
           Indicator.Composite(
             children.map {
               case Indicator.ValueTracking(ValueRole.Momentum, source, _) =>
-                Indicator.ValueTracking(ValueRole.Momentum, source, ValueTransformation.RSX(40))
+                Indicator.ValueTracking(ValueRole.Momentum, source, ValueTransformation.RSI(40))
               case child => child
             },
             combinator
@@ -269,7 +269,7 @@ class OptimisationObjectiveSpec extends IOWordSpec {
           Indicator.Composite(
             children.map {
               case Indicator.ValueTracking(ValueRole.Momentum, source, _) =>
-                Indicator.ValueTracking(ValueRole.Momentum, source, ValueTransformation.RSX(40))
+                Indicator.ValueTracking(ValueRole.Momentum, source, ValueTransformation.RSI(40))
               case child => child
             },
             combinator
@@ -459,7 +459,7 @@ class OptimisationObjectiveSpec extends IOWordSpec {
           Indicator.Composite(
             children.map {
               case Indicator.ValueTracking(ValueRole.Momentum, source, _) =>
-                Indicator.ValueTracking(ValueRole.Momentum, source, ValueTransformation.RSX(40))
+                Indicator.ValueTracking(ValueRole.Momentum, source, ValueTransformation.RSI(40))
               case child => child
             },
             combinator

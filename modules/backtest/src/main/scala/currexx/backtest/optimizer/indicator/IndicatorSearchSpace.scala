@@ -138,7 +138,7 @@ object IndicatorSearchSpace {
     case (_: VT.Kalman, _: VT.Kalman)                       => true
     case (_: VT.KalmanVelocity, _: VT.KalmanVelocity)       => true
     case (_: VT.ATR, _: VT.ATR)                             => true
-    case (_: VT.RSX, _: VT.RSX)                             => true
+    case (_: VT.RSI, _: VT.RSI)                             => true
     case (_: VT.JRSX, _: VT.JRSX)                           => true
     case (_: VT.WMA, _: VT.WMA)                             => true
     case (_: VT.SMA, _: VT.SMA)                             => true

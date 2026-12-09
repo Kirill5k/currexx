@@ -8,7 +8,7 @@ import org.scalatest.wordspec.AnyWordSpec
 class StrategyCheckSpec extends AnyWordSpec with Matchers with OptionValues:
   private val cmf      = Indicator.ValueTracking(ValueRole.Momentum, ValueSource.Close, VT.CMF(20))
   private val trend    = Indicator.TrendChangeDetection(ValueSource.Close, VT.EMA(20))
-  private val zone     = Indicator.ThresholdCrossing(ValueSource.Close, VT.RSX(14), 70, 30)
+  private val zone     = Indicator.ThresholdCrossing(ValueSource.Close, VT.RSI(14), 70, 30)
   private val sources  = List(cmf, trend, zone).map(i => i.resolvedId.value -> i).toMap
   private val momentum = IndicatorId.forValue(ValueRole.Momentum)
 

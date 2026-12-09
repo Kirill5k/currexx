@@ -11,7 +11,7 @@ import scala.util.Random
 class ThresholdBoundsSpec extends IOWordSpec {
 
   private def cmf(ub: Double, lb: Double) = Indicator.ThresholdCrossing(ValueSource.Close, ValueTransformation.CMF(20), ub, lb)
-  private def rsx(ub: Double, lb: Double) = Indicator.ThresholdCrossing(ValueSource.Close, ValueTransformation.RSX(16), ub, lb)
+  private def rsi(ub: Double, lb: Double) = Indicator.ThresholdCrossing(ValueSource.Close, ValueTransformation.RSI(16), ub, lb)
 
   private def boundsOf(ind: Indicator): (Double, Double) = ind match
     case Indicator.ThresholdCrossing(_, _, ub, lb) => (ub, lb)
@@ -90,7 +90,7 @@ class ThresholdBoundsSpec extends IOWordSpec {
 
         val result = for
           mutator <- IndicatorMutator.make[IO]
-          mutated <- (1 to 200).toList.traverse(_ => mutator.mutate(rsx(70.0, 30.0), 1.0d))
+          mutated <- (1 to 200).toList.traverse(_ => mutator.mutate(rsi(70.0, 30.0), 1.0d))
         yield mutated.map(boundsOf)
 
         result.asserting { bounds =>
@@ -152,7 +152,7 @@ class ThresholdBoundsSpec extends IOWordSpec {
 
         val result = for
           initialiser <- IndicatorInitialiser.make[IO]
-          population  <- initialiser.initialisePopulation(rsx(70.0, 30.0), 200, shuffle = true)
+          population  <- initialiser.initialisePopulation(rsi(70.0, 30.0), 200, shuffle = true)
         yield population.map(boundsOf).toList
 
         result.asserting { bounds =>
@@ -176,7 +176,7 @@ class ThresholdBoundsSpec extends IOWordSpec {
       }
 
       "reproduce the hardcoded percentage constants for oscillators measured in percent" in {
-        val band = ThresholdBounds.of(ValueTransformation.RSX(16))
+        val band = ThresholdBounds.of(ValueTransformation.RSI(16))
         band.upperMin mustBe 50.0
         band.upperMax mustBe 95.0
         band.lowerMin mustBe 5.0

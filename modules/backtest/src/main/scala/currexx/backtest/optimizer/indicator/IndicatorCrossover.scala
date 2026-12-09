@@ -56,7 +56,7 @@ object IndicatorCrossover:
             case (vt1, vt2) if !sameVtShape(vt1, vt2) =>
               Left(new IllegalArgumentException(s"both value transformations must be of the same shape: $vt1 vs $vt2"))
             case (VT.StandardDeviation(l1), VT.StandardDeviation(l2)) => Right(VT.StandardDeviation(blend.int(l1, l2)))
-            case (VT.RSX(l1), VT.RSX(l2))                             => Right(VT.RSX(blend.int(l1, l2)))
+            case (VT.RSI(l1), VT.RSI(l2))                             => Right(VT.RSI(blend.int(l1, l2)))
             case (VT.JRSX(l1), VT.JRSX(l2))                           => Right(VT.JRSX(blend.int(l1, l2)))
             case (VT.STOCH(l1), VT.STOCH(l2))                         => Right(VT.STOCH(blend.int(l1, l2)))
             case (VT.HMA(l1), VT.HMA(l2))                             => Right(VT.HMA(blend.int(l1, l2)))

@@ -100,7 +100,7 @@ object GeneBounds:
     case _: VT.StandardDeviation                                  => standardDeviation
     case _: VT.SMA | _: VT.EMA | _: VT.WMA | _: VT.HMA            => maLength
     case _: VT.JMA                                                => jmaLength
-    case _: VT.RSX | _: VT.JRSX | _: VT.STOCH | _: VT.ATR         => oscillatorLength
+    case _: VT.RSI | _: VT.JRSX | _: VT.STOCH | _: VT.ATR         => oscillatorLength
     case _: VT.WilliamsR                                          => oscillatorLength
     case _: VT.NMA                                                => nmaLength
     case _: VT.ADX                                                => adxLength
@@ -118,7 +118,7 @@ object GeneBounds:
     case VT.WMA(l)               => Some(l)
     case VT.HMA(l)               => Some(l)
     case VT.JMA(l, _, _)         => Some(l)
-    case VT.RSX(l)               => Some(l)
+    case VT.RSI(l)               => Some(l)
     case VT.JRSX(l)              => Some(l)
     case VT.STOCH(l)             => Some(l)
     case VT.ATR(l)               => Some(l)
@@ -140,7 +140,7 @@ object GeneBounds:
       case _: VT.WMA                     => VT.WMA(l)
       case _: VT.HMA                     => VT.HMA(l)
       case VT.JMA(_, phase, power)       => VT.JMA(l, phase, power)
-      case _: VT.RSX                     => VT.RSX(l)
+      case _: VT.RSI                     => VT.RSI(l)
       case _: VT.JRSX                    => VT.JRSX(l)
       case _: VT.STOCH                   => VT.STOCH(l)
       case _: VT.ATR                     => VT.ATR(l)
