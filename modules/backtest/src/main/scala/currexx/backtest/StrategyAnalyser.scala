@@ -35,7 +35,7 @@ object StrategyAnalyser extends IOApp {
 
   def statsPerPair(ts: TestStrategy, candleCount: CandleCount = StrategyAnalyser.candleCount): IO[List[(CurrencyPair, OrderStats)]] =
     Stream
-      .emits(MarketDataProvider.dukascopy.majors1h_202407_202506)
+      .emits(MarketDataProvider.oanda.majors1h_202407_202506)
       .parEvalMap(6) { dataset =>
         val cp       = dataset.currencyPair
         val settings = TestSettings.make(cp, ts.rules, List(ts.indicator))

@@ -15,7 +15,7 @@ object BatchBacktester extends IOApp.Simple {
   val riskSettings: RiskSettings = RiskSettings()
 
   // Choose DataProvider.Oanda or DataProvider.Dukascopy before running from the IDE.
-  private val dataSource = MarketDataProvider.dukascopy
+  private val dataSource = MarketDataProvider.oanda
 
   def runOne(
       name: String,
