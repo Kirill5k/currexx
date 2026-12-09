@@ -562,6 +562,91 @@ object TestStrategy {
     )
   )
 
+  // s1_v2_optimized with a price-distance exit: PriceMovedAgainstEntry(14) on ATR(14) and the raw close. Indicators, entries and the
+  // momentum exit are unchanged; the two added value trackers alone leave every trade identical to the base.
+  //
+  // Manual follow-up on 2026-12-09: a live short stayed open for 398 hours after its exit order was cancelled, and lost a further 180
+  // pips. The base has only event exits, so nothing closes a position after a missed exit event. This condition is a level: it stays
+  // true on every later candle until the position is closed. The backtest fills every order and cannot measure that case.
+  // Distance selected on the two searched years only, at 1.6 pips per round trip. Pooled net by distance with ATR(14): base 10069.65;
+  // 4 -> 5175.22; 6 -> 6865.23; 8 -> 8364.22; 10 -> 9231.92; 12 -> 9741.07; 14 -> 10073.34; 16 -> 10165.14; 20 -> 10083.43.
+  // The cost falls smoothly as the distance grows and is flat from 13 to 18 (9843.33..10252.81 across ATR lengths 10, 14 and 20), so 14
+  // is the near edge of a plateau, not a peak. Each searched year stays within 1% of the base (5416.53 vs 5379.17, 4656.81 vs 4690.48).
+  // It is a backstop, NOT a loss cap. It closed 18 of the 1384 base trades; those lost 2793.16 against 2679.83 in the base, and the 7
+  // entries that followed earned 117.03. The worst trade is -265.27 against -248.82, and 16 trades against 15 lose more than 150.
+  // Historical period, viewed once after the selection: 7 exits, net 2210.08 against 2139.99. The distance is 14 times the CURRENT ATR,
+  // checked on the candle close with next-bar market execution; it is not a broker stop or a fixed loss cap, and a volatility spike
+  // widens it. A USDCHF long from 2026-01-23 closed at -388.85 where the base later closed at -115.80; the worst base trade was -238.80.
+  // Shorter distances did NOT cost in the historical period (4 -> 1714.49; 6 -> 2519.86; 8 -> 2346.47; 10 -> 2450.15; 12 -> 2256.05),
+  // so their searched-year cost is partly the fit of the base parameters to those years. Seven months cannot settle that.
+  // searched 2023-07..2025-07: net=10073.34353, closed=1391, forced=11, win=48.74%, exp=7.241800, PF=1.479, DD=0.84%, Sharpe=2.923
+  // historical 2025-12..2026-06: net=2210.07868, closed=406, forced=6, win=49.02%, exp=5.443544, PF=1.339, DD=1.05%, Sharpe=3.994
+  // s1_v2_optimized in the same run: searched net=10069.64618, closed=1384, PF=1.484, DD=0.82%, Sharpe=2.949;
+  // historical net=2139.98705, closed=404, PF=1.334, DD=1.29%, Sharpe=3.672.
+  val s1_v2_optimized_stop = TestStrategy(
+    indicator = Indicator.compositeAnyOf(
+      Indicator.LinesCrossing(
+        source = ValueSource.HLC3,
+        line1Transformation = ValueTransformation.JMA(length = 16, phase = -6, power = 8),
+        line2Transformation = ValueTransformation.JMA(length = 10, phase = 24, power = 10)
+      ),
+      Indicator.ThresholdCrossing(
+        source = ValueSource.Close,
+        transformation = ValueTransformation.RSI(length = 7),
+        upperBoundary = 90.0,
+        lowerBoundary = 14.0
+      ),
+      Indicator.ValueTracking(role = ValueRole.Momentum, source = ValueSource.Close, transformation = ValueTransformation.RSI(length = 47)),
+      Indicator.VolatilityRegimeDetection(atrLength = 32, smoothingType = ValueTransformation.SMA(length = 23)),
+      // ATR and the close independently supply the price-distance exit.
+      Indicator.ValueTracking(
+        role = ValueRole.Volatility,
+        source = ValueSource.Close,
+        transformation = ValueTransformation.ATR(length = 14)
+      ),
+      // Identity transform: track the raw close, not a smoothed price for the loss exit.
+      Indicator.ValueTracking(role = ValueRole.Price, source = ValueSource.Close, transformation = ValueTransformation.SMA(length = 1))
+    ),
+    rules = TradeStrategy(
+      openRules = List(
+        Rule(
+          action = TradeAction.OpenLong,
+          conditions = Rule.Condition.allOf(
+            Rule.Condition.upwardCrossover,
+            Rule.Condition.volatilityIsLow,
+            Rule.Condition.MomentumIs(Direction.Upward),
+            Rule.Condition.Not(Rule.Condition.momentumIsInOverbought)
+          )
+        ),
+        Rule(
+          action = TradeAction.OpenShort,
+          conditions = Rule.Condition.allOf(
+            Rule.Condition.downwardCrossover,
+            Rule.Condition.volatilityIsLow,
+            Rule.Condition.MomentumIs(Direction.Downward),
+            Rule.Condition.Not(Rule.Condition.momentumIsInOversold)
+          )
+        )
+      ),
+      closeRules = List(
+        Rule(
+          action = TradeAction.ClosePosition,
+          conditions = Rule.Condition.anyOf(
+            Rule.Condition.allOf(
+              Rule.Condition.positionIsBuy,
+              Rule.Condition.momentumEnteredOverbought
+            ),
+            Rule.Condition.allOf(
+              Rule.Condition.positionIsSell,
+              Rule.Condition.momentumEnteredOversold
+            ),
+            Rule.Condition.PriceMovedAgainstEntry(nAtr = 14.0)
+          )
+        )
+      )
+    )
+  )
+
   // SCGA-optimized indicator parameters (rules unchanged) for s1_v2_optimized (shuffle=true).
   // Highest all-fold search fitness from scga-optimisation-2026-10-24-2139-s1_v2_optimized_scga_explore.md.
   // Retained as s1_v2_optimized_v2 at the user's request on 2026-10-29; originally s1_v2_optimized_v19.
@@ -1753,6 +1838,134 @@ object TestStrategy {
               Rule.Condition.positionIsSell,
               Rule.Condition.momentumEnteredOversold
             )
+          )
+        )
+      )
+    )
+  )
+
+  // s5_optimized_v3 with a price-distance exit: PriceMovedAgainstEntry(14) on ATR(14) and the raw close. Indicators, entries and the
+  // trend and momentum exits are unchanged; the two added value trackers alone leave every trade identical to the base.
+  //
+  // Manual follow-up on 2026-12-09, after a live short was held for 435 hours and lost about 215 pips. This condition is a level: it
+  // stays true on every later candle until the position is closed.
+  // Distance selected on the two searched years only, at 1.6 pips per round trip. Pooled net by distance with ATR(14): base 7855.91;
+  // 4 -> 5635.56; 6 -> 6592.69; 8 -> 7074.27; 10 -> 7492.78; 12 -> 7804.64; 14 -> 7919.18; 16 -> 7977.82; 20 -> 8018.67.
+  // Flat from 12 to 18 (7742.10..8038.52 across ATR lengths 10, 14 and 20); 14 matches s1_v2_optimized_stop, so one distance serves both.
+  // It is a backstop, NOT a loss cap. It closed 8 of the 768 base trades, and ONE of them carries the pooled gain: a GBPUSD short from
+  // 2024-08-13, held 363 hours in the base, lost 157.90 instead of 413.10. The other seven closed 221.34 worse in total, so
+  // 2023-07..2024-06 alone falls 5% (3256.34 vs 3433.26). Read the result as "no measurable cost", not as an improvement.
+  // Historical period, viewed once after the selection: 4 exits, net 1275.22 against 1292.91, worst trade -152.60 against -150.60.
+  // The distance is 14 times the CURRENT ATR, checked on the candle close with next-bar market execution; it is not a broker stop or a
+  // fixed loss cap, and a volatility spike widens it.
+  // Shorter distances did NOT cost in the historical period (4 -> 1545.06; 6 -> 1321.93; 8 -> 1408.37; 10 -> 1296.84; 12 -> 1247.99),
+  // so their searched-year cost is partly the fit of the base parameters to those years. Seven months cannot settle that.
+  // searched 2023-07..2025-07: net=7919.18369, closed=769, forced=5, win=67.75%, exp=10.298028, PF=2.027, DD=0.31%, Sharpe=4.933
+  // historical 2025-12..2026-06: net=1275.22458, closed=237, forced=0, win=65.82%, exp=5.380694, PF=1.458, DD=0.82%, Sharpe=2.752
+  // s5_optimized_v3 in the same run: searched net=7855.91416, closed=768, PF=2.014, DD=0.31%, Sharpe=5.145;
+  // historical net=1292.91082, closed=236, PF=1.467, DD=0.82%, Sharpe=2.811.
+  val s5_optimized_v3_stop = TestStrategy(
+    indicator = Indicator.compositeAnyOf(
+      Indicator.TrendChangeDetection(
+        source = ValueSource.HLC3,
+        transformation = ValueTransformation.JMA(length = 58, phase = 8, power = 1)
+      ),
+      Indicator.BollingerBands(
+        source = ValueSource.Close,
+        middleBand = ValueTransformation.SMA(length = 33),
+        stdDevLength = 34,
+        stdDevMultiplier = 2.4
+      ),
+      Indicator.VolatilityRegimeDetection(
+        atrLength = 26,
+        smoothingType = ValueTransformation.SMA(length = 55)
+      ),
+      Indicator.ThresholdCrossing(
+        source = ValueSource.Close,
+        transformation = ValueTransformation.RSI(length = 10),
+        upperBoundary = 68.0,
+        lowerBoundary = 29.0
+      ),
+      Indicator.ValueTracking(
+        role = ValueRole.Momentum,
+        source = ValueSource.Close,
+        transformation = ValueTransformation.RSI(length = 14)
+      ),
+      // ATR and the close independently supply the price-distance exit.
+      Indicator.ValueTracking(
+        role = ValueRole.Volatility,
+        source = ValueSource.Close,
+        transformation = ValueTransformation.ATR(length = 14)
+      ),
+      Indicator.ValueTracking(
+        role = ValueRole.Price,
+        source = ValueSource.Close,
+        // Identity transform: track the raw close, not a smoothed price for the loss exit.
+        transformation = ValueTransformation.SMA(length = 1)
+      )
+    ),
+    rules = TradeStrategy(
+      openRules = List(
+        Rule(
+          action = TradeAction.OpenLong,
+          conditions = Rule.Condition.allOf(
+            Rule.Condition.NoPosition,
+            Rule.Condition.anyOf(
+              // 1. Breakout Entry (Trend Following)
+              Rule.Condition.allOf(
+                Rule.Condition.trendIsUpward,
+                Rule.Condition.volatilityIsLow,                   // Squeeze
+                Rule.Condition.UpperBandCrossed(Direction.Upward) // Bollinger Breakout
+              ),
+              // 2. Reversion Entry (Counter Trend / Deep Pullback)
+              Rule.Condition.allOf(
+                Rule.Condition.LowerBandCrossed(Direction.Upward),   // Price Re-enters Channel
+                Rule.Condition.MomentumEntered(MomentumZone.Neutral) // Momentum turns up
+              )
+            )
+          )
+        ),
+        Rule(
+          action = TradeAction.OpenShort,
+          conditions = Rule.Condition.allOf(
+            Rule.Condition.NoPosition,
+            Rule.Condition.anyOf(
+              // 1. Breakout Entry
+              Rule.Condition.allOf(
+                Rule.Condition.trendIsDownward,
+                Rule.Condition.volatilityIsLow,
+                Rule.Condition.LowerBandCrossed(Direction.Downward)
+              ),
+              // 2. Reversion Entry
+              Rule.Condition.allOf(
+                Rule.Condition.UpperBandCrossed(Direction.Downward), // Price Re-enters Channel
+                Rule.Condition.MomentumEntered(MomentumZone.Neutral) // Momentum turns down
+              )
+            )
+          )
+        )
+      ),
+      closeRules = List(
+        Rule(
+          action = TradeAction.ClosePosition,
+          conditions = Rule.Condition.anyOf(
+            Rule.Condition.allOf(
+              Rule.Condition.positionIsBuy,
+              Rule.Condition.TrendChangedTo(Direction.Downward)
+            ),
+            Rule.Condition.allOf(
+              Rule.Condition.positionIsSell,
+              Rule.Condition.TrendChangedTo(Direction.Upward)
+            ),
+            Rule.Condition.allOf(
+              Rule.Condition.positionIsBuy,
+              Rule.Condition.momentumEnteredOverbought
+            ),
+            Rule.Condition.allOf(
+              Rule.Condition.positionIsSell,
+              Rule.Condition.momentumEnteredOversold
+            ),
+            Rule.Condition.PriceMovedAgainstEntry(nAtr = 14.0)
           )
         )
       )
