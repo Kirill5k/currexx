@@ -12,7 +12,7 @@ class OptimiserSpec extends AnyWordSpec with Matchers {
   private val consistentScoring = ScoringFunction.Consistent()
   private val reportRound       = OptimisationRound(
     "verdict-test",
-    TestStrategy.s10,
+    TestStrategy.s10_optimized,
     Optimiser.gaParameters,
     consistentScoring
   )
@@ -33,11 +33,11 @@ class OptimiserSpec extends AnyWordSpec with Matchers {
           search.target mustBe OptimisationTarget.Both
           search.indicatorParameterCount must be > 0
           val ruleSearchFamilies = Set(
-            TestStrategy.s10_optimized,
+            TestStrategy.s10_optimized_v21,
             TestStrategy.s10_v2,
-            TestStrategy.s5_optimized_v2,
+            TestStrategy.s5_optimized_v3,
             TestStrategy.s1_v2_optimized,
-            TestStrategy.s4_optimized_v2,
+            TestStrategy.s4_optimized_v20,
             TestStrategy.s12_optimized
           )
           search.strategyParameterCount mustBe (if (ruleSearchFamilies.contains(round.strategy)) 1 else 0)
@@ -54,13 +54,16 @@ class OptimiserSpec extends AnyWordSpec with Matchers {
       OptimisationRounds.findByName("s12_optimized_ga_refine").map(_.strategy) mustBe Right(TestStrategy.s12_optimized)
       OptimisationRounds.findByName("s12_optimized_ga_explore").map(_.strategy) mustBe Right(TestStrategy.s12_optimized)
       OptimisationRounds.findByName("s12_optimized_scga_explore").map(_.strategy) mustBe Right(TestStrategy.s12_optimized)
+      WalkForwardEvaluator.roundNames.foreach { name =>
+        OptimisationRounds.findByName(name).isRight mustBe true
+      }
       val missing = OptimisationRounds.findByName("unknown-round").swap.toOption.get
       missing.getMessage must include("Unknown round 'unknown-round'")
       missing.getMessage must include("s13_ga_refine")
     }
 
     "retain all s5 seed indicators under the configured base rules" in {
-      val round    = OptimisationRounds.findByName("s5_optimized_v2_ga_refine").toOption.get
+      val round    = OptimisationRounds.findByName("s5_optimized_v3_ga_refine").toOption.get
       val search   = OptimisationSearchSpace.forRound(round).toOption.get
       val resolved = search.resolveSeeds(round.extraSeeds.map(_.strategy)).toOption.get
       resolved.map(_.disposition) mustBe List.fill(3)(SeedDisposition.Accepted)
@@ -79,11 +82,11 @@ class OptimiserSpec extends AnyWordSpec with Matchers {
       rounds.map(_.name).distinct must have size 27
       byStrategy.keySet mustBe Set(
         TestStrategy.s2_optimized,
-        TestStrategy.s10_optimized,
+        TestStrategy.s10_optimized_v21,
         TestStrategy.s10_v2,
-        TestStrategy.s5_optimized_v2,
-        TestStrategy.s4_optimized_v2,
-        TestStrategy.s6_optimized,
+        TestStrategy.s5_optimized_v3,
+        TestStrategy.s4_optimized_v20,
+        TestStrategy.s6_optimized_v28,
         TestStrategy.s13,
         TestStrategy.s1_v2_optimized,
         TestStrategy.s12_optimized
@@ -111,19 +114,19 @@ class OptimiserSpec extends AnyWordSpec with Matchers {
     "search retained alternatives and reciprocal s6 parameters while retaining separate indicator families" in {
       val rounds = Optimiser.rounds.map(round => round.strategy -> round).toMap
       rounds(TestStrategy.s2_optimized).extraSeeds mustBe List(NamedStrategy("s2_optimized_v2", TestStrategy.s2_optimized_v2))
-      rounds(TestStrategy.s10_optimized).extraSeeds mustBe List(NamedStrategy("s10", TestStrategy.s10))
-      rounds(TestStrategy.s6_optimized).extraSeeds mustBe List(
-        NamedStrategy("s6", TestStrategy.s6),
+      rounds(TestStrategy.s10_optimized_v21).extraSeeds mustBe List(NamedStrategy("s10_optimized", TestStrategy.s10_optimized))
+      rounds(TestStrategy.s6_optimized_v28).extraSeeds mustBe List(
+        NamedStrategy("s6_optimized", TestStrategy.s6_optimized),
         NamedStrategy("s5_optimized_v2", TestStrategy.s5_optimized_v2),
         NamedStrategy("s5_optimized_v3", TestStrategy.s5_optimized_v3)
       )
-      rounds(TestStrategy.s5_optimized_v2).extraSeeds mustBe List(
-        NamedStrategy("s5_optimized_v3", TestStrategy.s5_optimized_v3),
-        NamedStrategy("s6", TestStrategy.s6),
-        NamedStrategy("s6_optimized", TestStrategy.s6_optimized)
+      rounds(TestStrategy.s5_optimized_v3).extraSeeds mustBe List(
+        NamedStrategy("s5_optimized_v2", TestStrategy.s5_optimized_v2),
+        NamedStrategy("s6_optimized", TestStrategy.s6_optimized),
+        NamedStrategy("s6_optimized_v28", TestStrategy.s6_optimized_v28)
       )
-      rounds(TestStrategy.s4_optimized_v2).extraSeeds mustBe List(NamedStrategy("s4_optimized_v1", TestStrategy.s4_optimized_v1))
-      rounds(TestStrategy.s10_v2).extraSeeds mustBe Nil
+      rounds(TestStrategy.s4_optimized_v20).extraSeeds mustBe List(NamedStrategy("s4_optimized_v2", TestStrategy.s4_optimized_v2))
+      rounds(TestStrategy.s10_v2).extraSeeds mustBe List(NamedStrategy("s10_v2_optimized_v24", TestStrategy.s10_v2_optimized_v24))
       rounds(TestStrategy.s13).extraSeeds mustBe List(NamedStrategy("s13_optimized", TestStrategy.s13_optimized))
       rounds(TestStrategy.s1_v2_optimized).extraSeeds mustBe List(
         NamedStrategy("s1_v2_optimized_v2", TestStrategy.s1_v2_optimized_v2)
@@ -135,7 +138,7 @@ class OptimiserSpec extends AnyWordSpec with Matchers {
       s12Seed.effective mustBe Some(TestStrategy.s12)
       s12Seed.usedBaseRules mustBe false
 
-      List(TestStrategy.s5_optimized_v2, TestStrategy.s6_optimized).foreach { strategy =>
+      List(TestStrategy.s5_optimized_v3, TestStrategy.s6_optimized_v28).foreach { strategy =>
         val round     = rounds(strategy)
         val both      = OptimisationSearchSpace.forRound(round).toOption.get
         val indicator = OptimisationSearchSpace.forRound(round.copy(target = OptimisationTarget.Indicator)).toOption.get

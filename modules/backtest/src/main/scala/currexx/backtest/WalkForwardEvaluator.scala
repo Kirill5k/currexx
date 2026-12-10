@@ -13,7 +13,7 @@ object WalkForwardEvaluator extends IOApp.Simple {
   val roundNames = List(
     "s13_ga_refine",
     "s1_v2_optimized_ga_refine",
-    "s6_optimized_ga_refine"
+    "s6_optimized_v28_ga_refine"
   )
   val objectives = List(
     SearchObjectiveConfig.Current,

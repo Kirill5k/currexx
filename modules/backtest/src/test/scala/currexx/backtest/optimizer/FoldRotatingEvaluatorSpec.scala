@@ -166,7 +166,7 @@ class FoldRotatingEvaluatorSpec extends IOWordSpec {
     "return a failed effect for an incompatible schema without backtesting or scoring it" in {
       val scoreCalls = new AtomicInteger(0)
       val result     = for
-        space <- IO.fromEither(CandidateFixtures.space(TestStrategy.s10))
+        space <- IO.fromEither(CandidateFixtures.space(TestStrategy.s10_optimized))
         calls <- Ref.of[IO, List[TestStrategy]](Nil)
         backtests = scores.map(score => (candidate: TestStrategy) => calls.update(_ :+ candidate).as(stats(score)))
         diagnostics <- RunDiagnostics.make[IO]

@@ -120,7 +120,7 @@ class WalkForwardReportSpec extends IOWordSpec {
 
     "record the complete default preset together with the target and base" in {
       OptimisationTarget.values.foreach { target =>
-        val configured = round.copy(strategy = TestStrategy.s10, target = target)
+        val configured = round.copy(strategy = TestStrategy.s10_optimized, target = target)
         val search     = WalkForwardReportRenderer.manifest(experiment.copy(round = configured), Nil).hcursor.downField("search")
         val numeric    = search.downField("ruleBounds").downField("numeric")
         search.get[String]("target") mustBe Right(target.toString)
@@ -178,8 +178,8 @@ class WalkForwardReportSpec extends IOWordSpec {
       val report = WalkForwardComparison.markdown(List(current, relative))
       report must include("retrospective development evidence")
       report must include("BaselineRelative")
-      report must include("| 43 | 150 | -10 | -5 | -10 | 0/2 | 1 |")
-      report must include("| 42 | 150 | 20 | 20 | 20 | 1/1 | 1 |")
+      report must include("| 43 | 100 | -10 | -5 | -10 | 0/2 | 1 |")
+      report must include("| 42 | 100 | 20 | 20 | 20 | 1/1 | 1 |")
       val json = WalkForwardComparison.json(List(current, relative)).hcursor
       json.get[Int]("formatVersion") mustBe Right(3)
       json.downField("runs").downArray.right.downField("objective").get[Double]("weight") mustBe Right(0.5)

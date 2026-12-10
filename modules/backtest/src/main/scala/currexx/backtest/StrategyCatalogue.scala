@@ -17,8 +17,6 @@ object StrategyCatalogue {
   val entries: List[Entry] = List(
     Entry("s2_optimized", TestStrategy.s2_optimized),
     Entry("s2_optimized_v2", TestStrategy.s2_optimized_v2),
-    Entry("s2_optimized_v3", TestStrategy.s2_optimized_v3),
-    Entry("s10", TestStrategy.s10),
     Entry("s10_optimized", TestStrategy.s10_optimized),
     Entry("s10_optimized_v21", TestStrategy.s10_optimized_v21, batchCandleCounts = optimisationCandleCounts),
     Entry("s10_v2", TestStrategy.s10_v2),
@@ -28,7 +26,6 @@ object StrategyCatalogue {
     Entry("s5_optimized_v19", TestStrategy.s5_optimized_v19, batchCandleCounts = optimisationCandleCounts),
     Entry("s1_v2_optimized", TestStrategy.s1_v2_optimized),
     Entry("s1_v2_optimized_v2", TestStrategy.s1_v2_optimized_v2),
-    Entry("s4_optimized_v1", TestStrategy.s4_optimized_v1),
     Entry("s4_optimized_v2", TestStrategy.s4_optimized_v2),
     Entry("s4_optimized_v20", TestStrategy.s4_optimized_v20, batchCandleCounts = oandaOptimisationCandleCounts),
     Entry("s6_optimized", TestStrategy.s6_optimized),

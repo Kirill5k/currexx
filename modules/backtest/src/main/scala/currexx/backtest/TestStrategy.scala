@@ -66,7 +66,7 @@ final case class TestStrategy(
   * The 2026-12-09..10 GA and SCGA rounds used 100-candle windows on Oanda test data. All 27 reports retained their bases under trial-v1.
   * The batch measured 39 diagnostic references. After review, s4_optimized_v20, s6_optimized_v25 and s6_optimized_v28 remain in batch
   * evaluation. The other 36 candidates were removed after review. See docs/ga-promotions-2026-12-10.md for the candidate mapping and Oanda
-  * batch comparisons.
+  * batch comparisons. Later catalogue cleanup removed s2_optimized_v3, s4_optimized_v1 and s10.
   *
   * Register every public strategy val in `StrategyCatalogue`, which controls batch membership and order. Its completeness test catches
   * omitted definitions. All remaining definitions are included in batch evaluation; removed candidates retain their report provenance in
@@ -260,101 +260,6 @@ object TestStrategy {
       )
     ),
     rules = s10V2Rules(atrStop = 8.5)
-  )
-
-  // S10: Bollinger re-entry and squeeze breakout, with momentum profit-taking and a four-current-ATR adverse-price exit.
-  // GA-optimized indicator params for the original s10 (rules unchanged). Training fitness leader from
-  // ga-optimisation-2026-09-11-2354-s10_shuffle.md
-  // training 0.743822 -> validation 0.000000, retaining 0.0%, shuffled GA.
-  // Final shortlist rank 3; training rank 1.
-  // The report records a constraint verdict only for its top #1; this candidate has no recorded constraint verdict.
-  // Promoted from s10_optimized_v7 into s10 on 2026-09-14. The original s10 definition and development history are archived
-  // in docs/ga-promotions-2026-09-14.md. Both s10 Optimiser rounds now start from these parameters.
-  // In the Dukascopy promotion run against the original s10, December–June net rose from 527.09968 to 768.63383.
-  // PF rose from 1.115 to 1.200, DD from 1.78% to 2.04%, and Sharpe from 1.050 to 1.286. Pooled net fell to 5398.63732 from 5554.43990.
-  // Oanda batch (100 candles)
-  // 2023-07..2024-06: net=2966.51652, closed=445, forced=2, win=69.21%, exp=6.666329, PF=1.506, DD=0.96%, Sharpe=2.825
-  // 2024-07..2025-06: net=2331.33549, closed=415, forced=4, win=66.02%, exp=5.617676, PF=1.393, DD=0.95%, Sharpe=2.418
-  // 2023-07..2025-06 pooled: net=5297.85202, closed=860, forced=6, win=67.67%, exp=6.160293, PF=1.449, DD=0.49%, Sharpe=2.675
-  // 2025-12..2026-06: net=1318.17923, closed=233, forced=2, win=64.38%, exp=5.657422, PF=1.390, DD=1.52%, Sharpe=3.016
-  val s10 = TestStrategy(
-    indicator = Indicator.compositeAnyOf(
-      Indicator
-        .TrendChangeDetection(source = ValueSource.HLC3, transformation = ValueTransformation.JMA(length = 90, phase = 47, power = 1)),
-      Indicator.BollingerBands(
-        source = ValueSource.Close,
-        middleBand = ValueTransformation.SMA(length = 35),
-        stdDevLength = 41,
-        stdDevMultiplier = 2.6
-      ),
-      Indicator.VolatilityRegimeDetection(atrLength = 20, smoothingType = ValueTransformation.SMA(length = 45)),
-      Indicator
-        .ValueTracking(role = ValueRole.Volatility, source = ValueSource.Close, transformation = ValueTransformation.ATR(length = 11)),
-      Indicator.ValueTracking(role = ValueRole.Price, source = ValueSource.Close, transformation = ValueTransformation.SMA(length = 1)),
-      Indicator.ThresholdCrossing(
-        source = ValueSource.Close,
-        transformation = ValueTransformation.RSI(length = 9),
-        upperBoundary = 66.0,
-        lowerBoundary = 36.0
-      ),
-      Indicator.ValueTracking(role = ValueRole.Momentum, source = ValueSource.Close, transformation = ValueTransformation.RSI(length = 5))
-    ),
-    rules = TradeStrategy(
-      openRules = List(
-        Rule(
-          action = TradeAction.OpenLong,
-          conditions = Rule.Condition.allOf(
-            Rule.Condition.NoPosition,
-            Rule.Condition.anyOf(
-              // Squeeze resolving upward with the trend.
-              Rule.Condition.allOf(
-                Rule.Condition.trendIsUpward,
-                Rule.Condition.volatilityIsLow,
-                Rule.Condition.UpperBandCrossed(Direction.Upward)
-              ),
-              // Price back inside the channel from below, momentum turning up.
-              Rule.Condition.allOf(
-                Rule.Condition.LowerBandCrossed(Direction.Upward),
-                Rule.Condition.MomentumIs(Direction.Upward)
-              )
-            )
-          )
-        ),
-        Rule(
-          action = TradeAction.OpenShort,
-          conditions = Rule.Condition.allOf(
-            Rule.Condition.NoPosition,
-            Rule.Condition.anyOf(
-              Rule.Condition.allOf(
-                Rule.Condition.trendIsDownward,
-                Rule.Condition.volatilityIsLow,
-                Rule.Condition.LowerBandCrossed(Direction.Downward)
-              ),
-              Rule.Condition.allOf(
-                Rule.Condition.UpperBandCrossed(Direction.Downward),
-                Rule.Condition.MomentumIs(Direction.Downward)
-              )
-            )
-          )
-        )
-      ),
-      closeRules = List(
-        Rule(
-          action = TradeAction.ClosePosition,
-          conditions = Rule.Condition.anyOf(
-            Rule.Condition.allOf(
-              Rule.Condition.positionIsBuy,
-              Rule.Condition.momentumEnteredOverbought
-            ),
-            Rule.Condition.allOf(
-              Rule.Condition.positionIsSell,
-              Rule.Condition.momentumEnteredOversold
-            ),
-            Rule.Condition.PriceMovedAgainstEntry(nAtr = 4.0)
-          )
-        )
-      )
-    )
   )
 
   // GA-optimized indicator params for s10 (rules unchanged). Top #1 and training fitness leader from
@@ -1421,80 +1326,6 @@ object TestStrategy {
     )
   )
 
-  // GA-optimized indicator params for s4_optimized_v1 (rules unchanged). Best by validation from ga-optimisation-2026-09-02-2305-s4_optimized_v1_shuffle.md (NOTHING SELECTED) (training 0.500224 -> validation 0.000000, retaining n/a, shuffled GA).
-  // NOTHING SELECTED: no finalist scored above zero on validation data.
-  // Oanda December–June net was 418.35159 versus 455.45652 for the replacement s4_optimized_v2.
-  // Oanda batch (100 candles)
-  // 2023-07..2024-06: net=-133.65673, closed=297, forced=0, win=65.99%, exp=-0.450023, PF=0.966, DD=1.10%, Sharpe=-0.207
-  // 2024-07..2025-06: net=1677.26203, closed=286, forced=1, win=70.98%, exp=5.864553, PF=1.493, DD=1.20%, Sharpe=1.554
-  // 2023-07..2025-06 pooled: net=1543.60530, closed=583, forced=1, win=68.44%, exp=2.647693, PF=1.210, DD=0.61%, Sharpe=0.851
-  // 2025-12..2026-06: net=418.35159, closed=155, forced=2, win=69.68%, exp=2.699043, PF=1.217, DD=1.11%, Sharpe=0.682
-  val s4_optimized_v1 = TestStrategy(
-    indicator = Indicator.compositeAnyOf(
-      Indicator.TrendChangeDetection(
-        source = ValueSource.HLC3,
-        transformation = ValueTransformation.JMA(length = 50, phase = -73, power = 1)
-      ),
-      Indicator.KeltnerChannel(
-        source = ValueSource.Close,
-        middleBand = ValueTransformation.EMA(length = 28),
-        atrLength = 21,
-        atrMultiplier = 2.5
-      ),
-      Indicator.ThresholdCrossing(
-        source = ValueSource.Close,
-        transformation = ValueTransformation.RSI(length = 13),
-        upperBoundary = 70.0,
-        lowerBoundary = 33.0
-      ),
-      Indicator.VolatilityRegimeDetection(
-        atrLength = 23,
-        smoothingType = ValueTransformation.SMA(length = 49)
-      )
-    ),
-    rules = TradeStrategy(
-      openRules = List(
-        Rule(
-          action = TradeAction.OpenLong,
-          conditions = Rule.Condition.allOf(
-            Rule.Condition.NoPosition,
-            Rule.Condition.trendIsUpward,
-            Rule.Condition.TrendActiveFor(1.hour),
-            Rule.Condition.volatilityIsLow,                   // Squeeze
-            Rule.Condition.UpperBandCrossed(Direction.Upward) // Breakout
-          )
-        ),
-        Rule(
-          action = TradeAction.OpenShort,
-          conditions = Rule.Condition.allOf(
-            Rule.Condition.NoPosition,
-            Rule.Condition.trendIsDownward,
-            Rule.Condition.TrendActiveFor(1.hour),
-            Rule.Condition.volatilityIsLow,
-            Rule.Condition.LowerBandCrossed(Direction.Downward)
-          )
-        )
-      ),
-      closeRules = List(
-        Rule(
-          action = TradeAction.ClosePosition,
-          conditions = Rule.Condition.anyOf(
-            Rule.Condition.TrendChangedTo(Direction.Downward),
-            Rule.Condition.TrendChangedTo(Direction.Upward),
-            Rule.Condition.allOf(
-              Rule.Condition.positionIsBuy,
-              Rule.Condition.momentumEnteredOverbought
-            ),
-            Rule.Condition.allOf(
-              Rule.Condition.positionIsSell,
-              Rule.Condition.momentumEnteredOversold
-            )
-          )
-        )
-      )
-    )
-  )
-
   // GA-optimized indicator params for the previous s6_optimized (rules unchanged). Champion from
   // ga-optimisation-2026-09-18-0319-s6_optimized.md
   // training 0.667709 -> validation 0.192699, retaining 28.9%, unshuffled GA.
@@ -1697,73 +1528,6 @@ object TestStrategy {
         atrLength = 37,
         smoothingType = ValueTransformation.SMA(length = 40)
       )
-    ),
-    rules = TradeStrategy(
-      openRules = List(
-        Rule(
-          action = TradeAction.OpenLong,
-          conditions = Rule.Condition.allOf(
-            Rule.Condition.upwardCrossover,
-            Rule.Condition.volatilityIsLow,
-            Rule.Condition.Not(Rule.Condition.momentumIsInOverbought)
-          )
-        ),
-        Rule(
-          action = TradeAction.OpenShort,
-          conditions = Rule.Condition.allOf(
-            Rule.Condition.downwardCrossover,
-            Rule.Condition.volatilityIsLow,
-            Rule.Condition.Not(Rule.Condition.momentumIsInOversold)
-          )
-        )
-      ),
-      closeRules = List(
-        Rule(
-          action = TradeAction.ClosePosition,
-          conditions = Rule.Condition.anyOf(
-            Rule.Condition.allOf(
-              Rule.Condition.positionIsBuy,
-              Rule.Condition.momentumEnteredOverbought
-            ),
-            Rule.Condition.allOf(
-              Rule.Condition.positionIsSell,
-              Rule.Condition.momentumEnteredOversold
-            )
-          )
-        )
-      )
-    )
-  )
-
-  // GA-optimized indicator parameters (rules unchanged) for s2_optimized (shuffle=false).
-  // Top #1 and highest all-fold search fitness from ga-optimisation-2026-10-24-1006-s2_optimized_ga_refine.md.
-  // Retained as s2_optimized_v3 at the user's request on 2026-10-29; originally s2_optimized_v19.
-  // BASE RETAINED under trial-v1 (recorded research settings); the user selection does not change that decision.
-  // Current/search-objective-v1: search 1.152967; absolute selection 0.000000; first seen generation 80.
-  // Selection net improvement 19.9696897746375114375305466215748; required 120.0000.
-  // Rejected: absolute-fitness, positive-net-profit, net-improvement, winning-months, stressed-net-profit, stressed-net-improvement, absolute-constraint.
-  // Full selection evidence and baseline comparisons: docs/ga-promotions-2026-10-29.md.
-  // Oanda batch (100 candles)
-  // 2023-07..2024-06: net=404.94643, closed=916, forced=6, win=35.92%, exp=0.442081, PF=1.028, DD=4.68%, Sharpe=0.187
-  // 2024-07..2025-06: net=4345.25785, closed=897, forced=6, win=39.80%, exp=4.844212, PF=1.328, DD=2.25%, Sharpe=2.411
-  // 2023-07..2025-06 pooled: net=4750.20428, closed=1813, forced=12, win=37.84%, exp=2.620080, PF=1.171, DD=2.35%, Sharpe=1.102
-  //   gross=7600.80507, costs=2850.60079, s2_optimized net=4656.44423
-  // 2025-12..2026-06: net=1874.17344, closed=554, forced=6, win=39.35%, exp=3.382985, PF=1.224, DD=1.45%, Sharpe=3.269
-  //   gross=2768.90228, costs=894.72884, s2_optimized net=1925.05227
-  val s2_optimized_v3 = TestStrategy(
-    indicator = Indicator.compositeAnyOf(
-      Indicator.LinesCrossing(
-        source = ValueSource.HLC3,
-        line1Transformation = ValueTransformation.JMA(length = 15, phase = 59, power = 2),
-        line2Transformation = ValueTransformation.JMA(length = 22, phase = -17, power = 1)
-      ),
-      Indicator.ThresholdCrossing(
-        source = ValueSource.Close,
-        transformation = ValueTransformation.RSI(length = 29),
-        upperBoundary = 72.0,
-        lowerBoundary = 24.0
-      ),
-      Indicator.VolatilityRegimeDetection(atrLength = 37, smoothingType = ValueTransformation.SMA(length = 40))
     ),
     rules = TradeStrategy(
       openRules = List(

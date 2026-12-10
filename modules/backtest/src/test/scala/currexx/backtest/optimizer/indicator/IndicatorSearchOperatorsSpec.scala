@@ -11,7 +11,7 @@ import scala.util.Random
 
 class IndicatorSearchOperatorsSpec extends IOWordSpec {
 
-  private val s10 = TestStrategy.s10
+  private val s10 = TestStrategy.s10_optimized
   private val s5  = TestStrategy.s5_optimized_v2
 
   "Strategy-aware indicator search operators" should {
