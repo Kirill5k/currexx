@@ -25,7 +25,7 @@ final case class OptimisationRound(
     target: OptimisationTarget = OptimisationTarget.Both,
     /** Named bounds apply only where that condition exists. Indicator-only rounds ignore rule bounds. */
     ruleBounds: RuleParameterBounds = RuleParameterBounds.default,
-    candleCount: CandleCount = CandleCount.fromUnsafe(150)
+    candleCount: CandleCount = CandleCount.fromUnsafe(100)
 )
 
 /** Shared search presets, independent of either entry point's execution and random generator. */
