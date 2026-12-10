@@ -11,7 +11,8 @@ object StrategyCatalogue {
       batchCandleCounts: List[CandleCount] = List(CandleCount.Default)
   )
 
-  private val optimisationCandleCounts = List(CandleCount.fromUnsafe(150))
+  private val optimisationCandleCounts      = List(CandleCount.fromUnsafe(150))
+  private val oandaOptimisationCandleCounts = List(CandleCount.fromUnsafe(100))
 
   val entries: List[Entry] = List(
     Entry("s2_optimized", TestStrategy.s2_optimized),
@@ -19,24 +20,25 @@ object StrategyCatalogue {
     Entry("s2_optimized_v3", TestStrategy.s2_optimized_v3),
     Entry("s10", TestStrategy.s10),
     Entry("s10_optimized", TestStrategy.s10_optimized),
+    Entry("s10_optimized_v21", TestStrategy.s10_optimized_v21, batchCandleCounts = optimisationCandleCounts),
     Entry("s10_v2", TestStrategy.s10_v2),
+    Entry("s10_v2_optimized_v24", TestStrategy.s10_v2_optimized_v24, batchCandleCounts = optimisationCandleCounts),
     Entry("s5_optimized_v2", TestStrategy.s5_optimized_v2),
     Entry("s5_optimized_v3", TestStrategy.s5_optimized_v3),
-    Entry("s5_optimized_v3_stop", TestStrategy.s5_optimized_v3_stop),
+    Entry("s5_optimized_v19", TestStrategy.s5_optimized_v19, batchCandleCounts = optimisationCandleCounts),
     Entry("s1_v2_optimized", TestStrategy.s1_v2_optimized),
-    Entry("s1_v2_optimized_stop", TestStrategy.s1_v2_optimized_stop),
     Entry("s1_v2_optimized_v2", TestStrategy.s1_v2_optimized_v2),
     Entry("s4_optimized_v1", TestStrategy.s4_optimized_v1),
     Entry("s4_optimized_v2", TestStrategy.s4_optimized_v2),
+    Entry("s4_optimized_v20", TestStrategy.s4_optimized_v20, batchCandleCounts = oandaOptimisationCandleCounts),
     Entry("s6_optimized", TestStrategy.s6_optimized),
+    Entry("s6_optimized_v25", TestStrategy.s6_optimized_v25, batchCandleCounts = oandaOptimisationCandleCounts),
+    Entry("s6_optimized_v28", TestStrategy.s6_optimized_v28, batchCandleCounts = oandaOptimisationCandleCounts),
     Entry("s6", TestStrategy.s6),
     Entry("s13", TestStrategy.s13),
     Entry("s13_optimized", TestStrategy.s13_optimized),
     Entry("s12", TestStrategy.s12),
-    Entry("s12_optimized", TestStrategy.s12_optimized),
-    Entry("s10_optimized_v21", TestStrategy.s10_optimized_v21, batchCandleCounts = optimisationCandleCounts),
-    Entry("s5_optimized_v19", TestStrategy.s5_optimized_v19, batchCandleCounts = optimisationCandleCounts),
-    Entry("s10_v2_optimized_v24", TestStrategy.s10_v2_optimized_v24, batchCandleCounts = optimisationCandleCounts)
+    Entry("s12_optimized", TestStrategy.s12_optimized)
   )
 
   val batch: List[Entry] = entries.filter(_.includeInBatch)

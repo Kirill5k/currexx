@@ -14,10 +14,9 @@ final case class TestStrategy(
 
 /** The strategies worth measuring, and what each one actually scored.
   *
-  * The Oanda batch figures use the candle count shown for each strategy and a round-trip cost of 1.6 pips. The two annual runs cover
-  * the original Dukascopy search dates. The pooled 2023-07..2025-06 figures combine those annual runs.
-  * The 2025-12..2026-06 figures cover the seven months reused for s10_v2 development. Compare strategies within the same period and
-  * account for how each strategy was selected.
+  * The Oanda batch figures use the candle count shown for each strategy and a round-trip cost of 1.6 pips. The two annual runs cover the
+  * original Dukascopy search dates. The pooled 2023-07..2025-06 figures combine those annual runs. The 2025-12..2026-06 figures cover the
+  * seven months reused for s10_v2 development. Compare strategies within the same period and account for how each strategy was selected.
   *
   * The 2026-09-14 batch measured 36 distinct report top #1 and training-fitness leaders. After comparison and cleanup, only
   * s10_optimized_v7 survives, promoted into s10 and replacing the original definition. The other 35 candidates were deleted. See
@@ -64,23 +63,34 @@ final case class TestStrategy(
   * The 2026-12-06..07 batch evaluated 41 candidates at 150 candles. After review, s10_optimized_v21, s10_v2_optimized_v24 and
   * s5_optimized_v19 remain in batch evaluation.
   *
+  * The 2026-12-09..10 GA and SCGA rounds used 100-candle windows on Oanda test data. All 27 reports retained their bases under trial-v1.
+  * The batch measured 39 diagnostic references. After review, s4_optimized_v20, s6_optimized_v25 and s6_optimized_v28 remain in batch
+  * evaluation. The other 36 candidates were removed after review. See docs/ga-promotions-2026-12-10.md for the candidate mapping and Oanda
+  * batch comparisons.
+  *
   * Register every public strategy val in `StrategyCatalogue`, which controls batch membership and order. Its completeness test catches
   * omitted definitions. All remaining definitions are included in batch evaluation; removed candidates retain their report provenance in
   * the promotion documents.
   *
-  * In the earlier Dukascopy catalogue, the original `s4_optimized_v2` had a higher holdout profit factor than in sample.
-  * `s5_optimized_v2` led on holdout profit factor and Sharpe, and the strategy now named `s2_optimized` led on holdout net.
-  * The former `s12_optimized` recorded PF 1.400 over the searched years and 0.809 on the holdout. The earlier September promotions
-  * (`s2_optimized`, `s5_optimized_v3`) were training-fitness leaders whose validation figure was 0.000000, which is the standing reminder
-  * that validation ranking is a filter that rejects and not a scoreboard that ranks.
+  * In the earlier Dukascopy catalogue, the original `s4_optimized_v2` had a higher holdout profit factor than in sample. `s5_optimized_v2`
+  * led on holdout profit factor and Sharpe, and the strategy now named `s2_optimized` led on holdout net. The former `s12_optimized`
+  * recorded PF 1.400 over the searched years and 0.809 on the holdout. The earlier September promotions (`s2_optimized`, `s5_optimized_v3`)
+  * were training-fitness leaders whose validation figure was 0.000000, which is the standing reminder that validation ranking is a filter
+  * that rejects and not a scoreboard that ranks.
   *
-  * The early Dukascopy comparisons in 2023-07..2024-06 motivated s6 after the JMA crossover variants lost money.
-  * On Oanda in the same year, s2_optimized earned USD 649.44 net and s5_optimized_v3 earned USD 1,807.55.
+  * The early Dukascopy comparisons in 2023-07..2024-06 motivated s6 after the JMA crossover variants lost money. In the earlier Oanda run
+  * for the same year, s2_optimized earned USD 649.44 net and the original s5_optimized_v3 earned USD 1,807.55 before the price stop.
   *
   * Version suffixes distinguish variants, and the report filenames link to their original selection evidence. Historical development and
   * promotion notes record their Dukascopy measurements and the cost assumptions in effect at the time.
   */
 object TestStrategy {
+
+  private val priceStopAtr =
+    Indicator.ValueTracking(role = ValueRole.Volatility, source = ValueSource.Close, transformation = ValueTransformation.ATR(length = 14))
+  private val priceStopClose =
+    Indicator.ValueTracking(role = ValueRole.Price, source = ValueSource.Close, transformation = ValueTransformation.SMA(length = 1))
+  private val priceStop = Rule.Condition.PriceMovedAgainstEntry(nAtr = 14.0)
 
   // S10 v2: Require a band re-entry to coincide with RSI entering neutral; use the production s5 volatility regime.
   //
@@ -502,13 +512,17 @@ object TestStrategy {
   // Rejected: absolute-fitness, positive-net-profit, net-improvement, drawdown-increase, winning-months, worst-month,
   // stressed-net-profit, stressed-net-improvement, absolute-constraint.
   // Exact breaches, fold comparisons and all source evidence: docs/ga-promotions-2026-10-11.md.
-  // Oanda batch (100 candles)
-  // 2023-07..2024-06: net=3299.30290, closed=655, forced=5, win=49.31%, exp=5.037104, PF=1.323, DD=1.34%, Sharpe=2.258
-  // 2024-07..2025-06: net=679.25217, closed=664, forced=6, win=45.78%, exp=1.022970, PF=1.052, DD=1.92%, Sharpe=0.495
-  // 2023-07..2025-06 pooled: net=3978.55507, closed=1319, forced=11, win=47.54%, exp=3.016342, PF=1.171, DD=0.94%, Sharpe=1.376
-  //   gross=6063.13308, costs=2084.57802
-  // 2025-12..2026-06: net=1610.20734, closed=368, forced=6, win=48.91%, exp=4.375563, PF=1.260, DD=1.73%, Sharpe=1.492
-  //   gross=2197.86350, costs=587.65616
+  // Price stop added during family consolidation. The exit checks the raw close against entry at 14 times current ATR(14).
+  // The 2026-12-09 stop study and its original comparison are recorded in commit 3227ecff.
+  // Oanda batch with price stop (100 candles)
+  // 2023-07..2024-06: net=3328.56284, closed=659, forced=5, win=49.01%, exp=5.050930, PF=1.327, DD=1.45%, Sharpe=2.225
+  // 2024-07..2025-06: net=592.16014, closed=671, forced=6, win=45.60%, exp=0.882504, PF=1.044, DD=1.89%, Sharpe=0.438
+  // 2023-07..2025-06 pooled: net=3920.72298, closed=1330, forced=11, win=47.29%, exp=2.947912, PF=1.166, DD=0.93%, Sharpe=1.343
+  //   gross=6022.89147, costs=2102.16848
+  // 2025-12..2026-06: net=1611.55221, closed=371, forced=6, win=49.06%, exp=4.343807, PF=1.251, DD=1.85%, Sharpe=1.427
+  //   gross=2204.90347, costs=593.35126
+  // Net change vs the same strategy without the stop. First year +29.26, second year -87.09,
+  // pooled -57.83, and December–June +1.34.
   // Historical period reused for development and promotion; continuous results do not change the recorded rejection.
   val s1_v2_optimized = TestStrategy(
     indicator = Indicator.compositeAnyOf(
@@ -524,94 +538,9 @@ object TestStrategy {
         lowerBoundary = 14.0
       ),
       Indicator.ValueTracking(role = ValueRole.Momentum, source = ValueSource.Close, transformation = ValueTransformation.RSI(length = 47)),
-      Indicator.VolatilityRegimeDetection(atrLength = 32, smoothingType = ValueTransformation.SMA(length = 23))
-    ),
-    rules = TradeStrategy(
-      openRules = List(
-        Rule(
-          action = TradeAction.OpenLong,
-          conditions = Rule.Condition.allOf(
-            Rule.Condition.upwardCrossover,
-            Rule.Condition.volatilityIsLow,
-            Rule.Condition.MomentumIs(Direction.Upward),
-            Rule.Condition.Not(Rule.Condition.momentumIsInOverbought)
-          )
-        ),
-        Rule(
-          action = TradeAction.OpenShort,
-          conditions = Rule.Condition.allOf(
-            Rule.Condition.downwardCrossover,
-            Rule.Condition.volatilityIsLow,
-            Rule.Condition.MomentumIs(Direction.Downward),
-            Rule.Condition.Not(Rule.Condition.momentumIsInOversold)
-          )
-        )
-      ),
-      closeRules = List(
-        Rule(
-          action = TradeAction.ClosePosition,
-          conditions = Rule.Condition.anyOf(
-            Rule.Condition.allOf(
-              Rule.Condition.positionIsBuy,
-              Rule.Condition.momentumEnteredOverbought
-            ),
-            Rule.Condition.allOf(
-              Rule.Condition.positionIsSell,
-              Rule.Condition.momentumEnteredOversold
-            )
-          )
-        )
-      )
-    )
-  )
-
-  // s1_v2_optimized with a price-distance exit: PriceMovedAgainstEntry(14) on ATR(14) and the raw close. Indicators, entries and the
-  // momentum exit are unchanged; the two added value trackers alone leave every trade identical to the base.
-  //
-  // Manual follow-up on 2026-12-09: a live short stayed open for 398 hours after its exit order was cancelled, and lost a further 180
-  // pips. The base has only event exits, so nothing closes a position after a missed exit event. This condition is a level: it stays
-  // true on every later candle until the position is closed. The backtest fills every order and cannot measure that case.
-  // The Dukascopy distance study used both search years at 1.6 pips per round trip. The ATR(14) base earned 10069.65 pooled.
-  // 4 -> 5175.22; 6 -> 6865.23; 8 -> 8364.22; 10 -> 9231.92; 12 -> 9741.07; 14 -> 10073.34; 16 -> 10165.14; 20 -> 10083.43.
-  // The cost falls smoothly as the distance grows and is flat from 13 to 18 (9843.33..10252.81 across ATR lengths 10, 14 and 20), so 14
-  // is the near edge of a plateau, not a peak. Each searched year stays within 1% of the base (5416.53 vs 5379.17, 4656.81 vs 4690.48).
-  // It is a backstop, NOT a loss cap. It closed 18 of the 1384 base trades; those lost 2793.16 against 2679.83 in the base, and the 7
-  // entries that followed earned 117.03. The worst trade is -265.27 against -248.82, and 16 trades against 15 lose more than 150.
-  // Historical period, viewed once after the selection: 7 exits, net 2210.08 against 2139.99. The distance is 14 times the CURRENT ATR,
-  // checked on the candle close with next-bar market execution; it is not a broker stop or a fixed loss cap, and a volatility spike
-  // widens it. A USDCHF long from 2026-01-23 closed at -388.85 where the base later closed at -115.80; the worst base trade was -238.80.
-  // Shorter distances did NOT cost in the historical period (4 -> 1714.49; 6 -> 2519.86; 8 -> 2346.47; 10 -> 2450.15; 12 -> 2256.05),
-  // so their searched-year cost is partly the fit of the base parameters to those years. Seven months cannot settle that.
-  // Oanda batch (100 candles)
-  // 2023-07..2024-06: net=3328.56284, closed=659, forced=5, win=49.01%, exp=5.050930, PF=1.327, DD=1.45%, Sharpe=2.225
-  // 2024-07..2025-06: net=592.16014, closed=671, forced=6, win=45.60%, exp=0.882504, PF=1.044, DD=1.89%, Sharpe=0.438
-  // 2023-07..2025-06 pooled: net=3920.72298, closed=1330, forced=11, win=47.29%, exp=2.947912, PF=1.166, DD=0.93%, Sharpe=1.343
-  // 2025-12..2026-06: net=1611.55221, closed=371, forced=6, win=49.06%, exp=4.343807, PF=1.251, DD=1.85%, Sharpe=1.427
-  // s1_v2_optimized on Oanda, pooled: net=3978.55507, closed=1319, PF=1.171, DD=0.94%, Sharpe=1.376
-  // December–June: net=1610.20734, closed=368, PF=1.260, DD=1.73%, Sharpe=1.492
-  val s1_v2_optimized_stop = TestStrategy(
-    indicator = Indicator.compositeAnyOf(
-      Indicator.LinesCrossing(
-        source = ValueSource.HLC3,
-        line1Transformation = ValueTransformation.JMA(length = 16, phase = -6, power = 8),
-        line2Transformation = ValueTransformation.JMA(length = 10, phase = 24, power = 10)
-      ),
-      Indicator.ThresholdCrossing(
-        source = ValueSource.Close,
-        transformation = ValueTransformation.RSI(length = 7),
-        upperBoundary = 90.0,
-        lowerBoundary = 14.0
-      ),
-      Indicator.ValueTracking(role = ValueRole.Momentum, source = ValueSource.Close, transformation = ValueTransformation.RSI(length = 47)),
       Indicator.VolatilityRegimeDetection(atrLength = 32, smoothingType = ValueTransformation.SMA(length = 23)),
-      // ATR and the close independently supply the price-distance exit.
-      Indicator.ValueTracking(
-        role = ValueRole.Volatility,
-        source = ValueSource.Close,
-        transformation = ValueTransformation.ATR(length = 14)
-      ),
-      // Identity transform: track the raw close, not a smoothed price for the loss exit.
-      Indicator.ValueTracking(role = ValueRole.Price, source = ValueSource.Close, transformation = ValueTransformation.SMA(length = 1))
+      priceStopAtr,
+      priceStopClose
     ),
     rules = TradeStrategy(
       openRules = List(
@@ -646,7 +575,7 @@ object TestStrategy {
               Rule.Condition.positionIsSell,
               Rule.Condition.momentumEnteredOversold
             ),
-            Rule.Condition.PriceMovedAgainstEntry(nAtr = 14.0)
+            priceStop
           )
         )
       )
@@ -661,13 +590,16 @@ object TestStrategy {
   // Selection net improvement 198.7976450605812079175596621224587; required 120.0000.
   // Rejected: absolute-fitness, positive-net-profit, winning-months, worst-month, stressed-net-profit, absolute-constraint.
   // Full selection evidence and baseline comparisons: docs/ga-promotions-2026-10-29.md.
-  // Oanda batch (100 candles)
-  // 2023-07..2024-06: net=1173.84829, closed=726, forced=5, win=46.69%, exp=1.616871, PF=1.094, DD=1.80%, Sharpe=1.497
-  // 2024-07..2025-06: net=2917.44423, closed=727, forced=6, win=46.63%, exp=4.012991, PF=1.235, DD=1.23%, Sharpe=1.999
-  // 2023-07..2025-06 pooled: net=4091.29252, closed=1453, forced=11, win=46.66%, exp=2.815755, PF=1.165, DD=0.99%, Sharpe=1.739
-  //   gross=6379.61812, costs=2288.32559, s1_v2_optimized net=3978.55507
-  // 2025-12..2026-06: net=259.39668, closed=408, forced=6, win=44.85%, exp=0.635776, PF=1.036, DD=2.38%, Sharpe=0.345
-  //   gross=908.65777, costs=649.26109, s1_v2_optimized net=1610.20734
+  // Price stop added during family consolidation. The exit checks the raw close against entry at 14 times current ATR(14).
+  // Oanda batch with price stop (100 candles)
+  // 2023-07..2024-06: net=1077.89539, closed=736, forced=5, win=46.20%, exp=1.464532, PF=1.085, DD=2.02%, Sharpe=1.411
+  // 2024-07..2025-06: net=2931.05884, closed=733, forced=6, win=46.66%, exp=3.998716, PF=1.232, DD=1.19%, Sharpe=2.047
+  // 2023-07..2025-06 pooled: net=4008.95423, closed=1469, forced=11, win=46.43%, exp=2.729036, PF=1.159, DD=1.03%, Sharpe=1.732
+  //   gross=6322.84178, costs=2313.88754
+  // 2025-12..2026-06: net=353.97887, closed=412, forced=6, win=45.15%, exp=0.859172, PF=1.049, DD=2.31%, Sharpe=0.461
+  //   gross=1009.70995, costs=655.73108
+  // Net change vs the same strategy without the stop. First year -95.95, second year +13.61,
+  // pooled -82.34, and December–June +94.58.
   val s1_v2_optimized_v2 = TestStrategy(
     indicator = Indicator.compositeAnyOf(
       Indicator.LinesCrossing(
@@ -682,45 +614,11 @@ object TestStrategy {
         lowerBoundary = 24.0
       ),
       Indicator.ValueTracking(role = ValueRole.Momentum, source = ValueSource.Close, transformation = ValueTransformation.RSI(length = 50)),
-      Indicator.VolatilityRegimeDetection(atrLength = 15, smoothingType = ValueTransformation.SMA(length = 35))
+      Indicator.VolatilityRegimeDetection(atrLength = 15, smoothingType = ValueTransformation.SMA(length = 35)),
+      priceStopAtr,
+      priceStopClose
     ),
-    rules = TradeStrategy(
-      openRules = List(
-        Rule(
-          action = TradeAction.OpenLong,
-          conditions = Rule.Condition.allOf(
-            Rule.Condition.upwardCrossover,
-            Rule.Condition.volatilityIsLow,
-            Rule.Condition.MomentumIs(Direction.Upward),
-            Rule.Condition.Not(Rule.Condition.momentumIsInOverbought)
-          )
-        ),
-        Rule(
-          action = TradeAction.OpenShort,
-          conditions = Rule.Condition.allOf(
-            Rule.Condition.downwardCrossover,
-            Rule.Condition.volatilityIsLow,
-            Rule.Condition.MomentumIs(Direction.Downward),
-            Rule.Condition.Not(Rule.Condition.momentumIsInOversold)
-          )
-        )
-      ),
-      closeRules = List(
-        Rule(
-          action = TradeAction.ClosePosition,
-          conditions = Rule.Condition.anyOf(
-            Rule.Condition.allOf(
-              Rule.Condition.positionIsBuy,
-              Rule.Condition.momentumEnteredOverbought
-            ),
-            Rule.Condition.allOf(
-              Rule.Condition.positionIsSell,
-              Rule.Condition.momentumEnteredOversold
-            )
-          )
-        )
-      )
-    )
+    rules = s1_v2_optimized.rules
   )
 
   // GA-optimized indicator params for s2, which is no longer in this catalogue (rules unchanged). Champion from
@@ -835,43 +733,82 @@ object TestStrategy {
       ),
       Indicator.VolatilityRegimeDetection(atrLength = 28, smoothingType = ValueTransformation.SMA(length = 48))
     ),
-    rules = TradeStrategy(
-      openRules = List(
-        Rule(
-          action = TradeAction.OpenLong,
-          conditions = Rule.Condition.allOf(
-            Rule.Condition.NoPosition,
-            Rule.Condition.trendIsUpward,
-            Rule.Condition.TrendActiveFor(1.hour),
-            Rule.Condition.volatilityIsLow,                   // Squeeze
-            Rule.Condition.UpperBandCrossed(Direction.Upward) // Breakout
-          )
-        ),
-        Rule(
-          action = TradeAction.OpenShort,
-          conditions = Rule.Condition.allOf(
-            Rule.Condition.NoPosition,
-            Rule.Condition.trendIsDownward,
-            Rule.Condition.TrendActiveFor(1.hour),
-            Rule.Condition.volatilityIsLow,
-            Rule.Condition.LowerBandCrossed(Direction.Downward)
-          )
+    rules = s4OptimizedV2Rules(trendAge = 1.hour)
+  )
+
+  // Best all-fold search fitness (final rank 8) from ga-optimisation-2026-12-09-2124-s4_optimized_v2_ga_explore.md (GA, shuffle=true).
+  // Search fitness 0.523694, absolute validation fitness 0.264027. First seen in generation 110.
+  // Validation recorded 2 constraint breaches.
+  // Selection vs s4_optimized_v2. Net difference +629.98 (required 120.00), drawdown -0.71 pp,
+  // winning months 3/4, and cost-stressed net difference +622.48.
+  // Trial-v1 retained the base. The optimisation used Oanda test data with 100 candles.
+  // 2023-07..2024-06: net=1271.45639, closed=336, forced=1, win=67.56%, exp=3.784096, PF=1.389, DD=0.51%, Sharpe=3.094
+  // 2024-07..2025-06: net=2320.72549, closed=336, forced=0, win=72.32%, exp=6.906921, PF=1.727, DD=0.93%, Sharpe=2.336
+  // 2023-07..2025-06 pooled: net=3592.18188, closed=672, forced=1, win=69.94%, exp=5.345509, PF=1.556, DD=0.46%, Sharpe=2.372
+  //   gross=4651.64260, costs=1059.46072
+  // 2025-12..2026-06: net=1247.24318, closed=216, forced=1, win=68.98%, exp=5.774274, PF=1.571, DD=0.76%, Sharpe=2.326
+  //   gross=1589.12648, costs=341.88330
+  // Oanda batch net change vs s4_optimized_v2 at 100 candles. First year +1541.63, second year +1192.33,
+  // pooled +2733.95, and December–June +791.79.
+  val s4_optimized_v20 = TestStrategy(
+    indicator = Indicator.compositeAnyOf(
+      Indicator.TrendChangeDetection(
+        source = ValueSource.HLC3,
+        transformation = ValueTransformation.JMA(length = 67, phase = -46, power = 2)
+      ),
+      Indicator.KeltnerChannel(
+        source = ValueSource.Close,
+        middleBand = ValueTransformation.EMA(length = 39),
+        atrLength = 32,
+        atrMultiplier = 2.9
+      ),
+      Indicator.ThresholdCrossing(
+        source = ValueSource.Close,
+        transformation = ValueTransformation.RSI(length = 13),
+        upperBoundary = 69.0,
+        lowerBoundary = 31.0
+      ),
+      Indicator.VolatilityRegimeDetection(atrLength = 22, smoothingType = ValueTransformation.SMA(length = 81))
+    ),
+    rules = s4OptimizedV2Rules(trendAge = 6.hours)
+  )
+
+  private def s4OptimizedV2Rules(trendAge: FiniteDuration): TradeStrategy = TradeStrategy(
+    openRules = List(
+      Rule(
+        action = TradeAction.OpenLong,
+        conditions = Rule.Condition.allOf(
+          Rule.Condition.NoPosition,
+          Rule.Condition.trendIsUpward,
+          Rule.Condition.TrendActiveFor(trendAge),
+          Rule.Condition.volatilityIsLow,                   // Squeeze
+          Rule.Condition.UpperBandCrossed(Direction.Upward) // Breakout
         )
       ),
-      closeRules = List(
-        Rule(
-          action = TradeAction.ClosePosition,
-          conditions = Rule.Condition.anyOf(
-            Rule.Condition.TrendChangedTo(Direction.Downward),
-            Rule.Condition.TrendChangedTo(Direction.Upward),
-            Rule.Condition.allOf(
-              Rule.Condition.positionIsBuy,
-              Rule.Condition.momentumEnteredOverbought
-            ),
-            Rule.Condition.allOf(
-              Rule.Condition.positionIsSell,
-              Rule.Condition.momentumEnteredOversold
-            )
+      Rule(
+        action = TradeAction.OpenShort,
+        conditions = Rule.Condition.allOf(
+          Rule.Condition.NoPosition,
+          Rule.Condition.trendIsDownward,
+          Rule.Condition.TrendActiveFor(trendAge),
+          Rule.Condition.volatilityIsLow,
+          Rule.Condition.LowerBandCrossed(Direction.Downward)
+        )
+      )
+    ),
+    closeRules = List(
+      Rule(
+        action = TradeAction.ClosePosition,
+        conditions = Rule.Condition.anyOf(
+          Rule.Condition.TrendChangedTo(Direction.Downward),
+          Rule.Condition.TrendChangedTo(Direction.Upward),
+          Rule.Condition.allOf(
+            Rule.Condition.positionIsBuy,
+            Rule.Condition.momentumEnteredOverbought
+          ),
+          Rule.Condition.allOf(
+            Rule.Condition.positionIsSell,
+            Rule.Condition.momentumEnteredOversold
           )
         )
       )
@@ -893,11 +830,16 @@ object TestStrategy {
   // Its holdout PF exceeded its in-sample PF. It kept its `_v2` suffix when that base was deleted.
   // Its GA fitness said none of this: 0.106525 on validation with five breached constraints, ninth of the fourteen champions measured. The
   // previous batch's s5 champion taught the same lesson from the same base, which makes this the s5 family's pattern rather than one fluke.
-  // Oanda batch (100 candles)
-  // 2023-07..2024-06: net=926.32920, closed=273, forced=3, win=61.17%, exp=3.393147, PF=1.265, DD=1.23%, Sharpe=1.280
-  // 2024-07..2025-06: net=1800.79687, closed=258, forced=3, win=69.77%, exp=6.979833, PF=1.615, DD=0.65%, Sharpe=3.964
-  // 2023-07..2025-06 pooled: net=2727.12607, closed=531, forced=6, win=65.35%, exp=5.135831, PF=1.425, DD=0.62%, Sharpe=2.235
-  // 2025-12..2026-06: net=974.81197, closed=150, forced=0, win=68.00%, exp=6.498746, PF=1.527, DD=0.71%, Sharpe=2.744
+  // Price stop added during family consolidation. The exit checks the raw close against entry at 14 times current ATR(14).
+  // Oanda batch with price stop (100 candles)
+  // 2023-07..2024-06: net=813.91006, closed=273, forced=3, win=61.17%, exp=2.981356, PF=1.226, DD=1.28%, Sharpe=1.088
+  // 2024-07..2025-06: net=1756.41975, closed=258, forced=2, win=69.77%, exp=6.807828, PF=1.591, DD=0.65%, Sharpe=3.903
+  // 2023-07..2025-06 pooled: net=2570.32981, closed=531, forced=5, win=65.35%, exp=4.840546, PF=1.391, DD=0.65%, Sharpe=2.055
+  //   gross=3399.68272, costs=829.35291
+  // 2025-12..2026-06: net=929.65977, closed=151, forced=0, win=68.21%, exp=6.156687, PF=1.481, DD=0.72%, Sharpe=2.463
+  //   gross=1170.46782, costs=240.80806
+  // Net change vs the same strategy without the stop. First year -112.42, second year -44.38,
+  // pooled -156.80, and December–June -45.15.
   val s5_optimized_v2 = TestStrategy(
     indicator = Indicator.compositeAnyOf(
       Indicator.TrendChangeDetection(
@@ -924,7 +866,9 @@ object TestStrategy {
         role = ValueRole.Momentum,
         source = ValueSource.Close,
         transformation = ValueTransformation.RSI(length = 8)
-      )
+      ),
+      priceStopAtr,
+      priceStopClose
     ),
     rules = TradeStrategy(
       openRules = List(
@@ -986,7 +930,8 @@ object TestStrategy {
             Rule.Condition.allOf(
               Rule.Condition.positionIsSell,
               Rule.Condition.momentumEnteredOversold
-            )
+            ),
+            priceStop
           )
         )
       )
@@ -1643,6 +1588,85 @@ object TestStrategy {
     )
   )
 
+  // Final rank 1 from ga-optimisation-2026-12-09-2202-s6_optimized_ga_refine.md (GA, shuffle=false).
+  // Search fitness 0.094434, absolute validation fitness 0.112287. First seen in generation 0.
+  // Validation recorded 3 constraint breaches.
+  // Selection vs s6_optimized. Net difference +470.15 (required 120.00), drawdown +0.12 pp,
+  // winning months 2/4, and cost-stressed net difference +486.19.
+  // Final rank 1 from scga-optimisation-2026-12-09-2246-s6_optimized_scga_explore.md (SCGA, shuffle=true).
+  // Search fitness 0.094434, absolute validation fitness 0.112287. First seen in generation 0.
+  // Validation recorded 3 constraint breaches.
+  // Selection vs s6_optimized. Net difference +470.15 (required 120.00), drawdown +0.12 pp,
+  // winning months 2/4, and cost-stressed net difference +486.19.
+  // Trial-v1 retained the base. The optimisation used Oanda test data with 100 candles.
+  // 2023-07..2024-06: net=2823.88678, closed=351, forced=5, win=68.38%, exp=8.045261, PF=1.474, DD=1.58%, Sharpe=2.142
+  // 2024-07..2025-06: net=2031.33132, closed=333, forced=4, win=67.57%, exp=6.100094, PF=1.339, DD=1.75%, Sharpe=1.548
+  // 2023-07..2025-06 pooled: net=4855.21810, closed=684, forced=9, win=67.98%, exp=7.098272, PF=1.406, DD=0.87%, Sharpe=1.883
+  //   gross=5924.85147, costs=1069.63337
+  // 2025-12..2026-06: net=1431.86684, closed=188, forced=1, win=71.81%, exp=7.616313, PF=1.465, DD=1.73%, Sharpe=2.078
+  //   gross=1737.65306, costs=305.78622
+  // Oanda batch net change vs s6_optimized at 100 candles. First year -605.42, second year -498.70,
+  // pooled -1104.13, and December–June +719.15.
+  val s6_optimized_v25 = s6_optimized.copy(
+    indicator = Indicator.compositeAnyOf(
+      Indicator.TrendChangeDetection(
+        source = ValueSource.HLC3,
+        transformation = ValueTransformation.JMA(length = 50, phase = -6, power = 1)
+      ),
+      Indicator.BollingerBands(
+        source = ValueSource.Close,
+        middleBand = ValueTransformation.SMA(length = 35),
+        stdDevLength = 41,
+        stdDevMultiplier = 2.6
+      ),
+      Indicator.VolatilityRegimeDetection(atrLength = 28, smoothingType = ValueTransformation.SMA(length = 63)),
+      Indicator.ThresholdCrossing(
+        source = ValueSource.Close,
+        transformation = ValueTransformation.RSI(length = 11),
+        upperBoundary = 66.0,
+        lowerBoundary = 30.0
+      ),
+      Indicator.ValueTracking(role = ValueRole.Momentum, source = ValueSource.Close, transformation = ValueTransformation.RSI(length = 8))
+    )
+  )
+
+  // Best all-fold search fitness (final rank 3) from ga-optimisation-2026-12-09-2202-s6_optimized_ga_refine.md (GA, shuffle=false).
+  // Search fitness 0.968805, absolute validation fitness 0.000000. First seen in generation 107.
+  // Validation recorded 9 constraint breaches.
+  // Selection vs s6_optimized. Net difference +80.25 (required 120.00), drawdown +0.21 pp,
+  // winning months 2/4, and cost-stressed net difference +76.04.
+  // Trial-v1 retained the base. The optimisation used Oanda test data with 100 candles.
+  // 2023-07..2024-06: net=3157.20980, closed=437, forced=1, win=69.34%, exp=7.224736, PF=1.757, DD=0.85%, Sharpe=4.416
+  // 2024-07..2025-06: net=2771.75795, closed=403, forced=4, win=66.75%, exp=6.877811, PF=1.657, DD=1.25%, Sharpe=3.192
+  // 2023-07..2025-06 pooled: net=5928.96775, closed=840, forced=5, win=68.10%, exp=7.058295, PF=1.706, DD=0.62%, Sharpe=3.812
+  //   gross=7242.63997, costs=1313.67222
+  // 2025-12..2026-06: net=1093.70654, closed=223, forced=1, win=69.06%, exp=4.904514, PF=1.388, DD=2.36%, Sharpe=1.490
+  //   gross=1451.55926, costs=357.85272
+  // Oanda batch net change vs s6_optimized at 100 candles. First year -272.10, second year +241.72,
+  // pooled -30.38, and December–June +380.99.
+  val s6_optimized_v28 = s6_optimized.copy(
+    indicator = Indicator.compositeAnyOf(
+      Indicator.TrendChangeDetection(
+        source = ValueSource.HLC3,
+        transformation = ValueTransformation.JMA(length = 78, phase = -9, power = 1)
+      ),
+      Indicator.BollingerBands(
+        source = ValueSource.Close,
+        middleBand = ValueTransformation.SMA(length = 35),
+        stdDevLength = 41,
+        stdDevMultiplier = 2.6
+      ),
+      Indicator.VolatilityRegimeDetection(atrLength = 22, smoothingType = ValueTransformation.SMA(length = 73)),
+      Indicator.ThresholdCrossing(
+        source = ValueSource.Close,
+        transformation = ValueTransformation.RSI(length = 7),
+        upperBoundary = 64.0,
+        lowerBoundary = 32.0
+      ),
+      Indicator.ValueTracking(role = ValueRole.Momentum, source = ValueSource.Close, transformation = ValueTransformation.RSI(length = 7))
+    )
+  )
+
   // GA-optimized indicator params for s2_optimized_v3 (rules unchanged). Training fitness leader from ga-optimisation-2026-09-05-2037-s2_optimized_v3_shuffle.md (training 1.169610 -> validation 0.000000, retaining 0.0%), shuffled GA.
   // BREACHES 6 constraint(s) on validation data:
   //   - profitable pair-months is 0.433, required >= 0.550
@@ -1784,11 +1808,17 @@ object TestStrategy {
   //   - most concentrated pair's best month is 1.000, required <= 0.738 (0.700 scaled to 5 periods)
   //   - profit factor is 1.17852, required >= 1.2
   //   - profitable datasets is 0.500, required >= 0.667
-  // Oanda batch (100 candles)
-  // 2023-07..2024-06: net=1807.55088, closed=375, forced=2, win=61.07%, exp=4.820136, PF=1.377, DD=0.62%, Sharpe=3.307
-  // 2024-07..2025-06: net=2795.22606, closed=384, forced=3, win=65.89%, exp=7.279235, PF=1.602, DD=0.95%, Sharpe=2.789
-  // 2023-07..2025-06 pooled: net=4602.77694, closed=759, forced=5, win=63.51%, exp=6.064265, PF=1.488, DD=0.48%, Sharpe=2.874
-  // 2025-12..2026-06: net=1075.60207, closed=236, forced=1, win=62.71%, exp=4.557636, PF=1.361, DD=0.82%, Sharpe=2.628
+  // Price stop added during family consolidation. The exit checks the raw close against entry at 14 times current ATR(14).
+  // The 2026-12-09 stop study and its original comparison are recorded in commit 3227ecff.
+  // Oanda batch with price stop (100 candles)
+  // 2023-07..2024-06: net=1575.88356, closed=375, forced=2, win=61.07%, exp=4.202356, PF=1.313, DD=0.71%, Sharpe=2.715
+  // 2024-07..2025-06: net=2988.24163, closed=385, forced=2, win=65.97%, exp=7.761667, PF=1.670, DD=0.94%, Sharpe=3.122
+  // 2023-07..2025-06 pooled: net=4564.12519, closed=760, forced=4, win=63.55%, exp=6.005428, PF=1.481, DD=0.48%, Sharpe=2.850
+  //   gross=5755.01166, costs=1190.88648
+  // 2025-12..2026-06: net=1072.19069, closed=236, forced=1, win=62.71%, exp=4.543181, PF=1.360, DD=0.82%, Sharpe=2.686
+  //   gross=1450.40288, costs=378.21219
+  // Net change vs the same strategy without the stop. First year -231.67, second year +193.02,
+  // pooled -38.65, and December–June -3.41.
   val s5_optimized_v3 = TestStrategy(
     indicator = Indicator.compositeAnyOf(
       Indicator.TrendChangeDetection(
@@ -1815,204 +1845,11 @@ object TestStrategy {
         role = ValueRole.Momentum,
         source = ValueSource.Close,
         transformation = ValueTransformation.RSI(length = 14)
-      )
+      ),
+      priceStopAtr,
+      priceStopClose
     ),
-    rules = TradeStrategy(
-      openRules = List(
-        Rule(
-          action = TradeAction.OpenLong,
-          conditions = Rule.Condition.allOf(
-            Rule.Condition.NoPosition,
-            Rule.Condition.anyOf(
-              // 1. Breakout Entry (Trend Following)
-              Rule.Condition.allOf(
-                Rule.Condition.trendIsUpward,
-                Rule.Condition.volatilityIsLow,                   // Squeeze
-                Rule.Condition.UpperBandCrossed(Direction.Upward) // Bollinger Breakout
-              ),
-              // 2. Reversion Entry (Counter Trend / Deep Pullback)
-              Rule.Condition.allOf(
-                Rule.Condition.LowerBandCrossed(Direction.Upward),   // Price Re-enters Channel
-                Rule.Condition.MomentumEntered(MomentumZone.Neutral) // Momentum turns up
-              )
-            )
-          )
-        ),
-        Rule(
-          action = TradeAction.OpenShort,
-          conditions = Rule.Condition.allOf(
-            Rule.Condition.NoPosition,
-            Rule.Condition.anyOf(
-              // 1. Breakout Entry
-              Rule.Condition.allOf(
-                Rule.Condition.trendIsDownward,
-                Rule.Condition.volatilityIsLow,
-                Rule.Condition.LowerBandCrossed(Direction.Downward)
-              ),
-              // 2. Reversion Entry
-              Rule.Condition.allOf(
-                Rule.Condition.UpperBandCrossed(Direction.Downward), // Price Re-enters Channel
-                Rule.Condition.MomentumEntered(MomentumZone.Neutral) // Momentum turns down
-              )
-            )
-          )
-        )
-      ),
-      closeRules = List(
-        Rule(
-          action = TradeAction.ClosePosition,
-          conditions = Rule.Condition.anyOf(
-            Rule.Condition.allOf(
-              Rule.Condition.positionIsBuy,
-              Rule.Condition.TrendChangedTo(Direction.Downward)
-            ),
-            Rule.Condition.allOf(
-              Rule.Condition.positionIsSell,
-              Rule.Condition.TrendChangedTo(Direction.Upward)
-            ),
-            Rule.Condition.allOf(
-              Rule.Condition.positionIsBuy,
-              Rule.Condition.momentumEnteredOverbought
-            ),
-            Rule.Condition.allOf(
-              Rule.Condition.positionIsSell,
-              Rule.Condition.momentumEnteredOversold
-            )
-          )
-        )
-      )
-    )
-  )
-
-  // s5_optimized_v3 with a price-distance exit: PriceMovedAgainstEntry(14) on ATR(14) and the raw close. Indicators, entries and the
-  // trend and momentum exits are unchanged; the two added value trackers alone leave every trade identical to the base.
-  //
-  // Manual follow-up on 2026-12-09, after a live short was held for 435 hours and lost about 215 pips. This condition is a level: it
-  // stays true on every later candle until the position is closed.
-  // The Dukascopy distance study used both search years at 1.6 pips per round trip. The ATR(14) base earned 7855.91 pooled.
-  // 4 -> 5635.56; 6 -> 6592.69; 8 -> 7074.27; 10 -> 7492.78; 12 -> 7804.64; 14 -> 7919.18; 16 -> 7977.82; 20 -> 8018.67.
-  // Flat from 12 to 18 (7742.10..8038.52 across ATR lengths 10, 14 and 20); 14 matches s1_v2_optimized_stop, so one distance serves both.
-  // It is a backstop, NOT a loss cap. It closed 8 of the 768 base trades, and ONE of them carries the pooled gain: a GBPUSD short from
-  // 2024-08-13, held 363 hours in the base, lost 157.90 instead of 413.10. The other seven closed 221.34 worse in total, so
-  // 2023-07..2024-06 alone falls 5% (3256.34 vs 3433.26). Read the result as "no measurable cost", not as an improvement.
-  // Historical period, viewed once after the selection: 4 exits, net 1275.22 against 1292.91, worst trade -152.60 against -150.60.
-  // The distance is 14 times the CURRENT ATR, checked on the candle close with next-bar market execution; it is not a broker stop or a
-  // fixed loss cap, and a volatility spike widens it.
-  // Shorter distances did NOT cost in the historical period (4 -> 1545.06; 6 -> 1321.93; 8 -> 1408.37; 10 -> 1296.84; 12 -> 1247.99),
-  // so their searched-year cost is partly the fit of the base parameters to those years. Seven months cannot settle that.
-  // Oanda batch (100 candles)
-  // 2023-07..2024-06: net=1575.88356, closed=375, forced=2, win=61.07%, exp=4.202356, PF=1.313, DD=0.71%, Sharpe=2.715
-  // 2024-07..2025-06: net=2988.24163, closed=385, forced=2, win=65.97%, exp=7.761667, PF=1.670, DD=0.94%, Sharpe=3.122
-  // 2023-07..2025-06 pooled: net=4564.12519, closed=760, forced=4, win=63.55%, exp=6.005428, PF=1.481, DD=0.48%, Sharpe=2.850
-  // 2025-12..2026-06: net=1072.19069, closed=236, forced=1, win=62.71%, exp=4.543181, PF=1.360, DD=0.82%, Sharpe=2.686
-  // s5_optimized_v3 on Oanda, pooled: net=4602.77694, closed=759, PF=1.488, DD=0.48%, Sharpe=2.874
-  // December–June: net=1075.60207, closed=236, PF=1.361, DD=0.82%, Sharpe=2.628
-  val s5_optimized_v3_stop = TestStrategy(
-    indicator = Indicator.compositeAnyOf(
-      Indicator.TrendChangeDetection(
-        source = ValueSource.HLC3,
-        transformation = ValueTransformation.JMA(length = 58, phase = 8, power = 1)
-      ),
-      Indicator.BollingerBands(
-        source = ValueSource.Close,
-        middleBand = ValueTransformation.SMA(length = 33),
-        stdDevLength = 34,
-        stdDevMultiplier = 2.4
-      ),
-      Indicator.VolatilityRegimeDetection(
-        atrLength = 26,
-        smoothingType = ValueTransformation.SMA(length = 55)
-      ),
-      Indicator.ThresholdCrossing(
-        source = ValueSource.Close,
-        transformation = ValueTransformation.RSI(length = 10),
-        upperBoundary = 68.0,
-        lowerBoundary = 29.0
-      ),
-      Indicator.ValueTracking(
-        role = ValueRole.Momentum,
-        source = ValueSource.Close,
-        transformation = ValueTransformation.RSI(length = 14)
-      ),
-      // ATR and the close independently supply the price-distance exit.
-      Indicator.ValueTracking(
-        role = ValueRole.Volatility,
-        source = ValueSource.Close,
-        transformation = ValueTransformation.ATR(length = 14)
-      ),
-      Indicator.ValueTracking(
-        role = ValueRole.Price,
-        source = ValueSource.Close,
-        // Identity transform: track the raw close, not a smoothed price for the loss exit.
-        transformation = ValueTransformation.SMA(length = 1)
-      )
-    ),
-    rules = TradeStrategy(
-      openRules = List(
-        Rule(
-          action = TradeAction.OpenLong,
-          conditions = Rule.Condition.allOf(
-            Rule.Condition.NoPosition,
-            Rule.Condition.anyOf(
-              // 1. Breakout Entry (Trend Following)
-              Rule.Condition.allOf(
-                Rule.Condition.trendIsUpward,
-                Rule.Condition.volatilityIsLow,                   // Squeeze
-                Rule.Condition.UpperBandCrossed(Direction.Upward) // Bollinger Breakout
-              ),
-              // 2. Reversion Entry (Counter Trend / Deep Pullback)
-              Rule.Condition.allOf(
-                Rule.Condition.LowerBandCrossed(Direction.Upward),   // Price Re-enters Channel
-                Rule.Condition.MomentumEntered(MomentumZone.Neutral) // Momentum turns up
-              )
-            )
-          )
-        ),
-        Rule(
-          action = TradeAction.OpenShort,
-          conditions = Rule.Condition.allOf(
-            Rule.Condition.NoPosition,
-            Rule.Condition.anyOf(
-              // 1. Breakout Entry
-              Rule.Condition.allOf(
-                Rule.Condition.trendIsDownward,
-                Rule.Condition.volatilityIsLow,
-                Rule.Condition.LowerBandCrossed(Direction.Downward)
-              ),
-              // 2. Reversion Entry
-              Rule.Condition.allOf(
-                Rule.Condition.UpperBandCrossed(Direction.Downward), // Price Re-enters Channel
-                Rule.Condition.MomentumEntered(MomentumZone.Neutral) // Momentum turns down
-              )
-            )
-          )
-        )
-      ),
-      closeRules = List(
-        Rule(
-          action = TradeAction.ClosePosition,
-          conditions = Rule.Condition.anyOf(
-            Rule.Condition.allOf(
-              Rule.Condition.positionIsBuy,
-              Rule.Condition.TrendChangedTo(Direction.Downward)
-            ),
-            Rule.Condition.allOf(
-              Rule.Condition.positionIsSell,
-              Rule.Condition.TrendChangedTo(Direction.Upward)
-            ),
-            Rule.Condition.allOf(
-              Rule.Condition.positionIsBuy,
-              Rule.Condition.momentumEnteredOverbought
-            ),
-            Rule.Condition.allOf(
-              Rule.Condition.positionIsSell,
-              Rule.Condition.momentumEnteredOversold
-            ),
-            Rule.Condition.PriceMovedAgainstEntry(nAtr = 14.0)
-          )
-        )
-      )
-    )
+    rules = s5_optimized_v2.rules
   )
 
   // Best all-fold search fitness from ga-optimisation-2026-12-06-1720-s5_optimized_v2_ga_explore.md (GA, shuffle=true).
@@ -2025,15 +1862,16 @@ object TestStrategy {
   // Rejection reasons: net-improvement, drawdown-increase, winning-months, worst-month, stressed-net-profit, stressed-net-improvement,
   // absolute-constraint.
   // Base retained under trial-v1. Diagnostic reference for batch evaluation.
-  // Oanda batch (150 candles)
-  // 2023-07..2024-06: net=711.48056, closed=391, forced=2, win=59.59%, exp=1.819643, PF=1.128, DD=0.87%, Sharpe=1.245
-  // 2024-07..2025-06: net=1992.17255, closed=393, forced=3, win=65.14%, exp=5.069141, PF=1.384, DD=1.07%, Sharpe=2.552
-  // 2023-07..2025-06 pooled: net=2703.65311, closed=784, forced=5, win=62.37%, exp=3.448537, PF=1.252, DD=0.54%, Sharpe=1.939
-  //   gross=3931.93547, costs=1228.28236
-  // 2025-12..2026-06: net=892.73006, closed=243, forced=1, win=62.55%, exp=3.673786, PF=1.270, DD=0.82%, Sharpe=3.549
-  //   gross=1281.85854, costs=389.12848
-  // Oanda net change vs s5_optimized_v2 at 150 candles: -486.05 first year, -15.03 second,
-  // -501.09 pooled, -360.14 December–June.
+  // Price stop added during family consolidation. The exit checks the raw close against entry at 14 times current ATR(14).
+  // Oanda batch with price stop (150 candles)
+  // 2023-07..2024-06: net=334.13226, closed=393, forced=2, win=59.54%, exp=0.850209, PF=1.056, DD=0.96%, Sharpe=0.540
+  // 2024-07..2025-06: net=1999.17236, closed=395, forced=2, win=65.32%, exp=5.061196, PF=1.384, DD=1.07%, Sharpe=2.562
+  // 2023-07..2025-06 pooled: net=2333.30462, closed=788, forced=4, win=62.44%, exp=2.961046, PF=1.209, DD=0.54%, Sharpe=1.587
+  //   gross=3567.86244, costs=1234.55782
+  // 2025-12..2026-06: net=927.80746, closed=245, forced=1, win=62.45%, exp=3.786969, PF=1.281, DD=0.82%, Sharpe=3.041
+  //   gross=1319.69191, costs=391.88446
+  // Net change vs the same strategy without the stop. First year -377.35, second year +7.00,
+  // pooled -370.35, and December–June +35.08.
   val s5_optimized_v19 = TestStrategy(
     indicator = Indicator.compositeAnyOf(
       Indicator.TrendChangeDetection(
@@ -2053,7 +1891,9 @@ object TestStrategy {
         upperBoundary = 68.0,
         lowerBoundary = 29.0
       ),
-      Indicator.ValueTracking(role = ValueRole.Momentum, source = ValueSource.Close, transformation = ValueTransformation.RSI(length = 8))
+      Indicator.ValueTracking(role = ValueRole.Momentum, source = ValueSource.Close, transformation = ValueTransformation.RSI(length = 8)),
+      priceStopAtr,
+      priceStopClose
     ),
     rules = s5_optimized_v2.rules
   )

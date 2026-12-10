@@ -32,19 +32,15 @@ final class OptimisationSearchSpace private (
   val fixedIndicators: Set[Indicator] = indicatorSpace.fold(Set(template.indicator))(_.fixedIndicators)
 
   def canonicalise(candidate: TestStrategy): Either[IllegalArgumentException, TestStrategy] =
-    restoreComponents(candidate)(rules =>
-      strategySpace.fold[Either[IllegalArgumentException, TradeStrategy]](Right(template.rules))(_.validate(rules))
-    )
-
-  private def restoreComponents(candidate: TestStrategy)(
-      ruleValues: TradeStrategy => Either[IllegalArgumentException, TradeStrategy]
-  ): Either[IllegalArgumentException, TestStrategy] =
     for
-      indicator <- indicatorSpace.fold[Either[IllegalArgumentException, Indicator]](Right(template.indicator))(
-        _.canonicalise(candidate.indicator)
-      )
-      rules <- ruleValues(candidate.rules)
+      indicator <- restoreIndicator(_.canonicalise(candidate.indicator))
+      rules     <- strategySpace.fold[Either[IllegalArgumentException, TradeStrategy]](Right(template.rules))(_.validate(candidate.rules))
     yield TestStrategy(indicator, rules)
+
+  private def restoreIndicator(
+      indicatorValues: IndicatorSearchSpace => Either[IllegalArgumentException, Indicator]
+  ): Either[IllegalArgumentException, Indicator] =
+    indicatorSpace.fold[Either[IllegalArgumentException, Indicator]](Right(template.indicator))(indicatorValues)
 
   /** Configured seeds may carry different fixed values; restore them before checking the active rule domains. */
   private def projectSeed(candidate: TestStrategy): Either[IllegalArgumentException, (TestStrategy, Option[String])] = {
@@ -52,10 +48,12 @@ final class OptimisationSearchSpace private (
       .filter(_ => target == OptimisationTarget.Both)
       .flatMap(_.validateStructure(candidate.rules).swap.toOption)
     val reason = replacedRules.map(error => s"Using seed indicators with base rules: ${error.getMessage}")
-    restoreComponents(candidate) { rules =>
-      if (replacedRules.nonEmpty) Right(template.rules)
-      else strategySpace.fold[Either[IllegalArgumentException, TradeStrategy]](Right(template.rules))(_.projectSeed(rules))
-    }.map(_ -> reason)
+    for
+      indicator <- restoreIndicator(_.canonicaliseSeed(candidate.indicator))
+      rules     <-
+        if (replacedRules.nonEmpty) Right(template.rules)
+        else strategySpace.fold[Either[IllegalArgumentException, TradeStrategy]](Right(template.rules))(_.projectSeed(candidate.rules))
+    yield TestStrategy(indicator, rules) -> reason
   }
 
   def resolveSeeds(extraSeeds: List[TestStrategy]): Either[IllegalArgumentException, List[ResolvedSeed]] =

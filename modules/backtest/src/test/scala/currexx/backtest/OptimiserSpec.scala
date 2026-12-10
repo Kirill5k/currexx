@@ -35,6 +35,8 @@ class OptimiserSpec extends AnyWordSpec with Matchers {
           val ruleSearchFamilies = Set(
             TestStrategy.s10_optimized,
             TestStrategy.s10_v2,
+            TestStrategy.s5_optimized_v2,
+            TestStrategy.s1_v2_optimized,
             TestStrategy.s4_optimized_v2,
             TestStrategy.s12_optimized
           )
@@ -142,8 +144,11 @@ class OptimiserSpec extends AnyWordSpec with Matchers {
         resolved.map(_.disposition) mustBe List.fill(3)(SeedDisposition.Accepted)
         resolved.map(_.effective) mustBe indicator.resolveSeeds(seeds).toOption.get.map(_.effective)
         resolved.map(_.usedBaseRules) mustBe List(false, true, true)
+        val indicatorSpace = both.indicatorSpace.get
+        seeds.tail.foreach(seed => indicatorSpace.accepts(seed.indicator) mustBe false)
         resolved.filter(_.usedBaseRules).foreach { seed =>
           seed.effective.get.rules mustBe strategy.rules
+          indicatorSpace.accepts(seed.effective.get.indicator) mustBe true
           seed.reason.get must include("Using seed indicators with base rules")
         }
       }

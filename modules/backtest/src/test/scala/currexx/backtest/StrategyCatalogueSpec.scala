@@ -1,7 +1,8 @@
 package currexx.backtest
 
-import currexx.core.trade.StrategyCheck
+import currexx.core.trade.{Rule, StrategyCheck, TradeAction}
 import currexx.domain.market.CandleCount
+import currexx.domain.signal.{Indicator, ValueRole, ValueSource, ValueTransformation}
 import org.scalatest.matchers.must.Matchers
 import org.scalatest.wordspec.AnyWordSpec
 
@@ -38,40 +39,55 @@ class StrategyCatalogueSpec extends AnyWordSpec with Matchers {
       }
     }
 
-    "preserve batch membership, strategy identities and evaluation order" in {
-      val existing = List(
-        "s2_optimized"         -> TestStrategy.s2_optimized,
-        "s2_optimized_v2"      -> TestStrategy.s2_optimized_v2,
-        "s2_optimized_v3"      -> TestStrategy.s2_optimized_v3,
-        "s10"                  -> TestStrategy.s10,
-        "s10_optimized"        -> TestStrategy.s10_optimized,
-        "s10_v2"               -> TestStrategy.s10_v2,
-        "s5_optimized_v2"      -> TestStrategy.s5_optimized_v2,
-        "s5_optimized_v3"      -> TestStrategy.s5_optimized_v3,
-        "s5_optimized_v3_stop" -> TestStrategy.s5_optimized_v3_stop,
-        "s1_v2_optimized"      -> TestStrategy.s1_v2_optimized,
-        "s1_v2_optimized_stop" -> TestStrategy.s1_v2_optimized_stop,
-        "s1_v2_optimized_v2"   -> TestStrategy.s1_v2_optimized_v2,
-        "s4_optimized_v1"      -> TestStrategy.s4_optimized_v1,
-        "s4_optimized_v2"      -> TestStrategy.s4_optimized_v2,
-        "s6_optimized"         -> TestStrategy.s6_optimized,
-        "s6"                   -> TestStrategy.s6,
-        "s13"                  -> TestStrategy.s13,
-        "s13_optimized"        -> TestStrategy.s13_optimized,
-        "s12"                  -> TestStrategy.s12,
-        "s12_optimized"        -> TestStrategy.s12_optimized
-      )
-
-      val additions = List(
-        "s10_optimized_v21"    -> TestStrategy.s10_optimized_v21,
-        "s5_optimized_v19"     -> TestStrategy.s5_optimized_v19,
-        "s10_v2_optimized_v24" -> TestStrategy.s10_v2_optimized_v24
-      )
-      val expected = existing.map { case (name, strategy) =>
-        StrategyCatalogue.Entry(name, strategy)
-      } ++ additions.map { case (name, strategy) =>
-        StrategyCatalogue.Entry(name, strategy, batchCandleCounts = List(CandleCount.fromUnsafe(150)))
+    "use the 14 ATR price stop as an independent exit in the s1 and s5 families" in {
+      val familyEntries = StrategyCatalogue.entries.filter { entry =>
+        entry.name.startsWith("s1_v2_optimized") || entry.name.startsWith("s5_optimized")
       }
+      familyEntries.foreach { entry =>
+        withClue(s"${entry.name}: ") {
+          entry.strategy.indicator.leaves.takeRight(2) mustBe List(
+            Indicator.ValueTracking(ValueRole.Volatility, ValueSource.Close, ValueTransformation.ATR(14)),
+            Indicator.ValueTracking(ValueRole.Price, ValueSource.Close, ValueTransformation.SMA(1))
+          )
+          val stops = entry.strategy.rules.closeRules.collect { case Rule(TradeAction.ClosePosition, Rule.Condition.AnyOf(conditions)) =>
+            conditions.collect { case stop: Rule.Condition.PriceMovedAgainstEntry => stop }
+          }.flatten
+          stops mustBe List(Rule.Condition.PriceMovedAgainstEntry(nAtr = 14.0))
+        }
+      }
+    }
+
+    "preserve batch membership, strategy identities and evaluation order" in {
+      import StrategyCatalogue.Entry
+
+      val candles100 = List(CandleCount.fromUnsafe(100))
+      val candles150 = List(CandleCount.fromUnsafe(150))
+      val expected   = List(
+        Entry("s2_optimized", TestStrategy.s2_optimized),
+        Entry("s2_optimized_v2", TestStrategy.s2_optimized_v2),
+        Entry("s2_optimized_v3", TestStrategy.s2_optimized_v3),
+        Entry("s10", TestStrategy.s10),
+        Entry("s10_optimized", TestStrategy.s10_optimized),
+        Entry("s10_optimized_v21", TestStrategy.s10_optimized_v21, batchCandleCounts = candles150),
+        Entry("s10_v2", TestStrategy.s10_v2),
+        Entry("s10_v2_optimized_v24", TestStrategy.s10_v2_optimized_v24, batchCandleCounts = candles150),
+        Entry("s5_optimized_v2", TestStrategy.s5_optimized_v2),
+        Entry("s5_optimized_v3", TestStrategy.s5_optimized_v3),
+        Entry("s5_optimized_v19", TestStrategy.s5_optimized_v19, batchCandleCounts = candles150),
+        Entry("s1_v2_optimized", TestStrategy.s1_v2_optimized),
+        Entry("s1_v2_optimized_v2", TestStrategy.s1_v2_optimized_v2),
+        Entry("s4_optimized_v1", TestStrategy.s4_optimized_v1),
+        Entry("s4_optimized_v2", TestStrategy.s4_optimized_v2),
+        Entry("s4_optimized_v20", TestStrategy.s4_optimized_v20, batchCandleCounts = candles100),
+        Entry("s6_optimized", TestStrategy.s6_optimized),
+        Entry("s6_optimized_v25", TestStrategy.s6_optimized_v25, batchCandleCounts = candles100),
+        Entry("s6_optimized_v28", TestStrategy.s6_optimized_v28, batchCandleCounts = candles100),
+        Entry("s6", TestStrategy.s6),
+        Entry("s13", TestStrategy.s13),
+        Entry("s13_optimized", TestStrategy.s13_optimized),
+        Entry("s12", TestStrategy.s12),
+        Entry("s12_optimized", TestStrategy.s12_optimized)
+      )
 
       StrategyCatalogue.batch mustBe expected
     }

@@ -63,14 +63,15 @@ class IndicatorSearchSpaceSpec extends IOWordSpec {
       space.project(changed).flatMap(space.restore) mustBe Right(TestStrategy.s10.indicator)
     }
 
-    "exclude s5's unread tracker from genes without removing it from the strategy" in {
+    "keep s5's stop ATR searchable while fixing the raw close and unread momentum tracker" in {
       val space   = searchSpace(TestStrategy.s5_optimized_v2)
       val changed =
         replace(TestStrategy.s5_optimized_v2.indicator, 4, Indicator.ValueTracking(ValueRole.Momentum, ValueSource.Close, VT.RSI(30)))
 
-      space.fixedIndicators mustBe Set(Indicator.ValueTracking(ValueRole.Momentum, ValueSource.Close, VT.RSI(8)))
+      space.fixedIndicators mustBe Set(raw, Indicator.ValueTracking(ValueRole.Momentum, ValueSource.Close, VT.RSI(8)))
       space.project(changed) mustBe space.project(TestStrategy.s5_optimized_v2.indicator)
-      leaves(space.project(changed)) must have size 4
+      leaves(space.project(changed)) must have size 5
+      leaves(space.project(changed)) must contain(Indicator.ValueTracking(ValueRole.Volatility, ValueSource.Close, VT.ATR(14)))
       space.project(changed).flatMap(space.restore) mustBe Right(TestStrategy.s5_optimized_v2.indicator)
       space.canonicalise(changed).flatMap(space.canonicalise) mustBe space.canonicalise(changed)
     }

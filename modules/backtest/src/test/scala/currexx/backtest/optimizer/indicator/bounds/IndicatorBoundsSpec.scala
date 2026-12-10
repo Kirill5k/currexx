@@ -3,7 +3,7 @@ package currexx.backtest.optimizer.indicator.bounds
 import cats.effect.IO
 import cats.syntax.traverse.*
 import currexx.backtest.TestStrategy
-import currexx.backtest.optimizer.indicator.{IndicatorCrossover, IndicatorInitialiser, IndicatorMutator}
+import currexx.backtest.optimizer.indicator.{IndicatorCrossover, IndicatorInitialiser, IndicatorMutator, IndicatorSearchSpace}
 import currexx.domain.signal.{Indicator, ValueSource, ValueTransformation as VT}
 import kirill5k.common.cats.test.IOWordSpec
 
@@ -11,8 +11,8 @@ import scala.util.Random
 
 class IndicatorBoundsSpec extends IOWordSpec {
 
-  /** Every strategy the catalogue currently holds. The bands are meant to describe these rather than constrain them, so any one of them
-    * that `repair` moves is a band set from theory instead of from measurement.
+  /** Project out fixed inputs, such as the raw close, before checking the catalogue against the search bounds. The operators work on these
+    * genes and restore the fixed inputs separately.
     */
   val catalogue: List[(String, Indicator)] = List(
     "s1_v2_optimized" -> TestStrategy.s1_v2_optimized,
@@ -25,7 +25,11 @@ class IndicatorBoundsSpec extends IOWordSpec {
     "s12"             -> TestStrategy.s12,
     "s12_optimized"   -> TestStrategy.s12_optimized,
     "s13"             -> TestStrategy.s13
-  ).map((name, strategy) => name -> strategy.indicator)
+  ).map { case (name, strategy) =>
+    val projected = IndicatorSearchSpace.forStrategy(strategy).flatMap(_.project(strategy.indicator))
+    val genes     = projected.fold(error => fail(error.getMessage), _.getOrElse(fail(s"Expected searchable indicators for $name")))
+    name -> genes
+  }
 
   "IndicatorBounds.repair" when {
 

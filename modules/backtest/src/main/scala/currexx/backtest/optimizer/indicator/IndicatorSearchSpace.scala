@@ -15,7 +15,7 @@ final class IndicatorSearchSpace private (
     val fixedIndicators: Set[Indicator],
     private val fixedPaths: Set[Vector[Int]]
 ) {
-  import IndicatorSearchSpace.sameSchema
+  import IndicatorSearchSpace.{sameSchema, trailingPriceStopInputs}
 
   private def activeLeaves(indicator: Indicator, path: Vector[Int]): List[(Vector[Int], Indicator)] =
     if (fixedPaths.contains(path)) Nil
@@ -48,6 +48,24 @@ final class IndicatorSearchSpace private (
       restoreFixed(template, candidate, Vector.empty),
       new IllegalArgumentException("Indicator does not match this round's search-space schema")
     )
+  }
+
+  /** Transfer the other indicator parameters when a seed and its target differ by the trailing price-stop inputs. */
+  private[optimizer] def canonicaliseSeed(candidate: Indicator): Either[IllegalArgumentException, Indicator] = {
+    val original = canonicalise(candidate)
+    original.orElse {
+      (template, candidate) match
+        case (Indicator.Composite(base, _), Indicator.Composite(seed, combinator)) =>
+          val seedInputs = seed.toList
+          val baseStop   = trailingPriceStopInputs(base.toList)
+          val seedStop   = trailingPriceStopInputs(seedInputs)
+          if (baseStop.size == seedStop.size) original
+          else
+            NonEmptyList
+              .fromList(seedInputs.dropRight(seedStop.size) ++ baseStop)
+              .fold(original)(children => canonicalise(Indicator.Composite(children, combinator)))
+        case _ => original
+    }
   }
 
   /** A flat chromosome keeps fixed leaves out of random draws, mutation, crossover and their bounds repair. */
@@ -86,6 +104,15 @@ final class IndicatorSearchSpace private (
 }
 
 object IndicatorSearchSpace {
+  private def trailingPriceStopInputs(inputs: List[Indicator]): List[Indicator] =
+    inputs.takeRight(2) match
+      case pair @ List(
+            Indicator.ValueTracking(ValueRole.Volatility, ValueSource.Close, _: VT.ATR),
+            Indicator.ValueTracking(ValueRole.Price, ValueSource.Close, VT.SMA(1))
+          ) =>
+        pair
+      case _ => Nil
+
   def forStrategy(
       strategy: TestStrategy,
       fixedIndicators: Set[Indicator] = Set.empty
