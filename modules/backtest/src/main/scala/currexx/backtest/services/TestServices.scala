@@ -2,6 +2,7 @@ package currexx.backtest.services
 
 import cats.effect.Temporal
 import cats.syntax.flatMap.*
+import cats.syntax.foldable.*
 import cats.syntax.functor.*
 import cats.syntax.traverse.*
 import currexx.backtest.{OrderStats, OrderStatsCollector, RiskSettings, TestSettings}
@@ -13,7 +14,7 @@ import currexx.core.settings.{StrategyConfiguration, StrategyRuntime}
 import currexx.domain.user.UserId
 import currexx.core.signal.{SignalDetector, SignalService}
 import currexx.core.trade.{TradeOrderPlacement, TradeService}
-import currexx.domain.market.MarketTimeSeriesData
+import currexx.domain.market.{CurrencyPair, MarketTimeSeriesData}
 import fs2.Pipe
 
 final class TestServices[F[_]] private (
@@ -40,16 +41,28 @@ final class TestServices[F[_]] private (
         // The first window only primes the simulator; there is no next-bar fill for it yet.
         F.unit
 
-      case (Some(signalData), currentData) => processBar(signalData, ExecutionInput.from(currentData), signalDetector)
+      case (Some(signalData), currentData) => processBar(signalData, ExecutionInput.from(signalData, currentData), signalDetector)
     }
 
+  // The signal bar's orders fill at the open of the execution bar. When the market closed in between, the signal bar is
+  // evaluated at its own end, where the broker refuses its orders, and the orders that were held are sent at the reopen.
   private[services] def processBar(
       signalData: MarketTimeSeriesData,
       current: ExecutionInput,
       signalDetector: SignalDetector
   ): F[Unit] =
+    current.closure match
+      case None          => appState.prepareExecution(current) >> processSignalBar(signalData, signalDetector)
+      case Some(closure) =>
+        for
+          _ <- appState.prepareClosure(closure)
+          _ <- processSignalBar(signalData, signalDetector)
+          _ <- appState.prepareExecution(current)
+          _ <- sendPendingOrder(signalData.currencyPair)
+        yield ()
+
+  private def processSignalBar(signalData: MarketTimeSeriesData, signalDetector: SignalDetector): F[Unit] =
     for
-      _      <- appState.prepareExecution(current)
       userId <- appState.userIdRef.get
       _      <- signalService.processMarketData(userId, signalData, signalDetector)
       _      <- collectPendingActions { case Action.ProcessSignals(uid, cp, batch) =>
@@ -58,8 +71,22 @@ final class TestServices[F[_]] private (
       _ <- collectPendingActions { case Action.ProcessMarketStateUpdate(uid, cp) =>
         marketService.getState(uid, cp).flatMap(tradeService.processMarketStateUpdate)
       }
-      _ <- collectPendingActions { case Action.ProcessTradeOrderPlacement(top) =>
-        marketService.processTradeOrderPlacement(top)
+      _ <- collectPendingActions {
+        case Action.ProcessTradeOrderPlacement(top, settles) => marketService.processTradeOrderPlacement(top, settles)
+        // Only a closed market leaves an order unplaced here: with the market open every order fills
+        case Action.StorePendingOrder(uid, cp, order) => marketService.storePendingOrder(uid, cp, order)
+      }
+    yield ()
+
+  // Stands in for the retries of the live application, whose next attempt after the reopen is the one that goes through
+  private def sendPendingOrder(cp: CurrencyPair): F[Unit] =
+    for
+      userId <- appState.userIdRef.get
+      state  <- marketService.getState(userId, cp)
+      _      <- state.pendingOrder.traverse_(order => tradeService.retryPendingOrder(state, order.requestedAt, attempt = 1))
+      _      <- collectPendingActions {
+        case Action.ProcessTradeOrderPlacement(top, settles)    => marketService.processTradeOrderPlacement(top, settles)
+        case Action.DiscardPendingOrder(uid, pair, requestedAt) => marketService.discardPendingOrder(uid, pair, requestedAt)
       }
     yield ()
 
@@ -102,7 +129,10 @@ object TestServices:
         runtime = runtime
       )
 
-      clients = TestClients[F](TestBrokerClient[F](clock, appState.brokerPositionsRef), TestMarketDataClient[F](appState.dataRef))
+      clients = TestClients[F](
+        TestBrokerClient[F](clock, appState.brokerPositionsRef, appState.marketOpenRef),
+        TestMarketDataClient[F](appState.dataRef)
+      )
 
       trade <- TradeService.make[F](
         settingsRepo = new TestTradeSettingsRepository[F](appState.tradeSettingsRef),

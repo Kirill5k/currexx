@@ -9,7 +9,7 @@ import currexx.core.monitor.MonitorService
 import currexx.core.market.{MarketService, MarketState}
 import currexx.core.settings.SettingsService
 import currexx.core.signal.SignalService
-import currexx.core.trade.TradeService
+import currexx.core.trade.{PendingOrder, TradeService}
 import currexx.domain.errors.AppError
 import fs2.Stream
 import org.typelevel.log4cats.Logger
@@ -30,27 +30,55 @@ final private class LiveActionProcessor[F[_]](
     F: Temporal[F],
     logger: Logger[F]
 ) extends ActionProcessor[F] {
+  val MaxRetries = 5
+  // With the delay at its maximum this is one report an hour
+  val RetriesPerReport = 12
+
   override def run: Stream[F, Unit] =
     dispatcher.actions.map(a => Stream.eval(handle(a))).parJoinUnbounded
 
-  private def handle(action: Action): F[Unit] =
-    (action match
-      case Action.Retried(action, attempt) =>
-        val delay = math.min(scala.math.pow(2, attempt).toInt, 3600).seconds
-        logger.info(s"retrying action $action in $delay (attempt $attempt)") *> F.sleep(delay) *> processAction(action)
-      case action => processAction(action)
-    ).handleErrorWith {
-      case error: AppError =>
-        logger.warn(error)(s"domain error while processing action $action")
-      case error =>
-        action match
-          case Action.Retried(act, attempt) if attempt >= 5 =>
-            logger.error(error)(s"failed to process action $act after 5 retries")
-          case Action.Retried(act, attempt) =>
-            dispatcher.dispatch(Action.Retried(act, attempt + 1))
-          case act =>
-            dispatcher.dispatch(Action.Retried(act, 1))
+  private def handle(action: Action): F[Unit] = {
+    // The action to process, how many times it has been retried, and the wait that a retry starts with
+    val (act, retries, delay) = action match
+      case Action.Retried(retried, attempt) => (retried, attempt, Some(retryDelay(retried, attempt)))
+      case first                            => (first, 0, None)
+
+    val waited = delay.fold(F.unit)(d => logger.info(s"retrying action $act in $d (attempt $retries)") *> F.sleep(d))
+
+    (waited *> processAction(act)).handleErrorWith { error =>
+      (act, error) match
+        // The order is still stored, so its retries must outlive any failed attempt, whatever the error is
+        case (Action.RetryPendingOrder(uid, cp, requestedAt, attempt), _) =>
+          val message = s"failed to retry the pending order for $uid/$cp (attempt $attempt)"
+          (if PendingOrder.isWarningDue(attempt) then logger.warn(error)(message) else logger.info(error)(message)) *>
+            dispatcher.dispatch(Action.RetryPendingOrder(uid, cp, requestedAt, attempt + 1))
+        case _ if keepsPendingOrder(act) =>
+          val message = s"failed to process action $act after $retries retries, it is repeated until it succeeds"
+          // Reported where any other action would be given up, and then about once an hour
+          val isReportDue = retries >= MaxRetries && (retries - MaxRetries) % RetriesPerReport == 0
+          (if isReportDue then logger.error(error)(message) else logger.info(error)(message)) *>
+            dispatcher.dispatch(Action.Retried(act, retries + 1))
+        case (_, _: AppError) =>
+          logger.warn(error)(s"domain error while processing action $action")
+        case _ if retries >= MaxRetries =>
+          logger.error(error)(s"failed to process action $act after $MaxRetries retries")
+        case _ =>
+          dispatcher.dispatch(Action.Retried(act, retries + 1))
     }
+  }
+
+  // Nothing else stores, settles, discards or resumes a pending order, so an action that does is repeated until it succeeds:
+  // giving it up would leave an exit that is never sent again, or a stored order that blocks its pair with no retries.
+  private def keepsPendingOrder(action: Action): Boolean = action match
+    case _: Action.StorePendingOrder | _: Action.DiscardPendingOrder => true
+    case _: Action.ResumePendingOrder | Action.ResumePendingOrders   => true
+    case Action.ProcessTradeOrderPlacement(_, settles)               => settles.nonEmpty
+    case _                                                           => false
+
+  // Doubles from 2 seconds. An action that is never given up waits no longer than a pending order does between its attempts.
+  private def retryDelay(action: Action, attempt: Int): FiniteDuration =
+    val longest = if keepsPendingOrder(action) then PendingOrder.MaxRetryDelay else 1.hour
+    math.min(scala.math.pow(2, attempt).toLong, longest.toSeconds).seconds
 
   private def processAction(action: Action): F[Unit] = action match
     case Action.RescheduleAllMonitors =>
@@ -80,9 +108,28 @@ final private class LiveActionProcessor[F[_]](
     case Action.ProcessMarketStateUpdate(uid, cp) =>
       logger.info(s"processing market state update for $uid/$cp") *>
         marketService.getState(uid, cp).flatMap(withEntryPrice).flatMap(tradeService.processMarketStateUpdate)
-    case Action.ProcessTradeOrderPlacement(order) =>
+    case Action.ProcessTradeOrderPlacement(order, settles) =>
       logger.info(s"processing trade order placement $order") *>
-        marketService.processTradeOrderPlacement(order)
+        marketService.processTradeOrderPlacement(order, settles)
+    case Action.StorePendingOrder(uid, cp, order) =>
+      logger.info(s"storing pending ${order.action.print} for $uid/$cp") *>
+        marketService.storePendingOrder(uid, cp, order)
+    case Action.RetryPendingOrder(uid, cp, requestedAt, attempt) =>
+      F.sleep(PendingOrder.retryDelay(attempt)) *>
+        marketService.getState(uid, cp).attempt.flatMap {
+          case Right(state)                         => tradeService.retryPendingOrder(state, requestedAt, attempt)
+          case Left(_: AppError.MissingMarketState) =>
+            logger.info(s"market state for $uid/$cp no longer exists, its pending order is not retried")
+          case Left(error) => F.raiseError(error)
+        }
+    case Action.DiscardPendingOrder(uid, cp, requestedAt) =>
+      logger.info(s"discarding the order pending for $uid/$cp since $requestedAt") *>
+        marketService.discardPendingOrder(uid, cp, requestedAt)
+    case Action.ResumePendingOrders =>
+      logger.info("resuming pending orders") *>
+        marketService.resumePendingOrders
+    case Action.ResumePendingOrder(uid, cp, requestedAt) =>
+      marketService.resumePendingOrder(uid, cp, requestedAt)
     case Action.SetupNewUser(uid) =>
       logger.info(s"setting up new user account for $uid") *>
         settingsService.createFor(uid)

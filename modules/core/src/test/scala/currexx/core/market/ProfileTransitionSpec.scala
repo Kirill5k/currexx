@@ -1,8 +1,8 @@
 package currexx.core.market
 
-import currexx.core.fixtures.{Markets, Users}
+import currexx.core.fixtures.{Markets, Trades, Users}
 import currexx.core.signal.{Signal, SignalBatch}
-import currexx.core.trade.{Rule, TradeAction}
+import currexx.core.trade.{PendingOrder, Rule, TradeAction}
 import currexx.domain.market.{Interval, TradeOrder}
 import currexx.domain.signal.{Boundary, Condition, Direction, Indicator, IndicatorId, ValueRole, ValueSource, ValueTransformation as VT}
 import io.circe.parser.decode
@@ -187,5 +187,47 @@ class ProfileTransitionSpec extends AnyWordSpec with Matchers with OptionValues:
       ).state
       second.previousProfile.flatMap(_.number(momentum)) mustBe None
       second.invalidated must contain(momentum)
+    }
+  }
+
+  "A pending order in the profile transition" should {
+    def pending(action: TradeAction): PendingOrder = PendingOrder(action, time.plusSeconds(60), "market is closed", Trades.account)
+    val entries                                    = List(TradeAction.OpenLong, TradeAction.OpenShort)
+    val flips                                      = List(TradeAction.FlipToLong, TradeAction.FlipToShort)
+    // The candle the state has already applied, so nothing about the candle itself is new
+    val sameCandle = batch().copy(candleTime = time)
+
+    def after(action: TradeAction, next: SignalBatch): Option[PendingOrder] =
+      ProfileTransition(state.copy(pendingOrder = Some(pending(action))), next).state.pendingOrder
+
+    "be kept while the candle and the configuration that signalled it are the current ones" in
+      TradeAction.values.foreach(action => after(action, sameCandle) mustBe Some(pending(action)))
+
+    "lose its entry once a newer candle is applied, whether or not that candle carries signals" in {
+      val update = signal(cmf, Condition.ValueUpdated(ValueRole.Momentum, BigDecimal("0.3")))
+      List(batch(), batch(List(update))).foreach { newer =>
+        entries.foreach(action => after(action, newer) mustBe None)
+        flips.foreach(action => after(action, newer) mustBe Some(pending(TradeAction.ClosePosition)))
+      }
+    }
+
+    "lose its entry when the configuration changes for a candle that was already applied" in {
+      val reconfigured = List(
+        sameCandle.copy(revision = 3L),
+        sameCandle.copy(sources = sources.updated(momentum, cmf.copy(transformation = VT.CMF(25)))),
+        sameCandle.copy(interval = Interval.M5)
+      )
+      reconfigured.foreach { next =>
+        entries.foreach(action => after(action, next) mustBe None)
+        flips.foreach(action => after(action, next) mustBe Some(pending(TradeAction.ClosePosition)))
+      }
+    }
+
+    "keep its exit through newer candles and configuration changes" in
+      List(batch(), sameCandle.copy(revision = 3L), sameCandle.copy(interval = Interval.M5), batch().copy(closureGap = Some(71.hours)))
+        .foreach(next => after(TradeAction.ClosePosition, next) mustBe Some(pending(TradeAction.ClosePosition)))
+
+    "keep the time it was requested at when it is reduced to its exit, so its retries carry on" in {
+      after(TradeAction.FlipToShort, batch()).map(_.requestedAt) mustBe Some(pending(TradeAction.FlipToShort).requestedAt)
     }
   }

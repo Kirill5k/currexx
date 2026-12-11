@@ -32,6 +32,19 @@ class OrderPlacementStatusSpec extends AnyWordSpec with Matchers {
       decode[OrderPlacementStatus](json) mustBe Right(status)
     }
 
+    "encode and decode MarketClosed" in {
+      val status: OrderPlacementStatus = OrderPlacementStatus.MarketClosed
+      val json                         = """{"kind":"marketClosed"}"""
+
+      status.asJson.noSpaces mustBe json
+      decode[OrderPlacementStatus](json) mustBe Right(status)
+    }
+
+    "map a market-closed result to the market-closed status without executions" in {
+      OrderPlacementResult.MarketClosed.status mustBe OrderPlacementStatus.MarketClosed
+      OrderPlacementResult.MarketClosed.executions mustBe Nil
+    }
+
     "encode and decode Cancelled" in {
       val status: OrderPlacementStatus = OrderPlacementStatus.Cancelled("insufficient funds")
       val json                         = """{"reason":"insufficient funds","kind":"cancelled"}"""

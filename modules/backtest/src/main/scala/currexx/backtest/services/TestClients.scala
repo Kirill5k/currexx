@@ -22,7 +22,8 @@ import kirill5k.common.cats.Clock
 
 final class TestBrokerClient[F[_]](
     clock: Clock[F],
-    positions: Ref[F, Map[CurrencyPair, OpenedTradeOrder]]
+    positions: Ref[F, Map[CurrencyPair, OpenedTradeOrder]],
+    marketOpen: Ref[F, Boolean]
 )(using F: Monad[F])
     extends BrokerClient[F]:
   override def find(parameters: BrokerParameters, cps: NonEmptyList[CurrencyPair]): F[List[OpenedTradeOrder]] =
@@ -33,8 +34,18 @@ final class TestBrokerClient[F[_]](
       position: TradeOrder.Position
   ): F[List[OrderExecution]] = F.pure(Nil)
 
-  // Orders fill instantly at their requested price, and an entry replaces any position held in its currency pair
   override def submit(parameters: BrokerParameters, order: TradeOrder): F[OrderPlacementResult] =
+    marketOpen.get.flatMap(open => if open then fill(order) else refuse(order))
+
+  // A closed market fills nothing. As at a live broker, an exit is still told when there is no position for it to close.
+  private def refuse(order: TradeOrder): F[OrderPlacementResult] =
+    positions.get.map { opened =>
+      if order.isEnter || opened.contains(order.currencyPair) then OrderPlacementResult.MarketClosed
+      else OrderPlacementResult.NoPosition
+    }
+
+  // Orders fill instantly at their requested price, and an entry replaces any position held in its currency pair
+  private def fill(order: TradeOrder): F[OrderPlacementResult] =
     for
       time   <- clock.now
       volume <- positions.modify { opened =>
@@ -65,10 +76,11 @@ final class TestClients[F[_]](
 object TestClients {
   def make[F[_]: Concurrent](clock: Clock[F]): F[TestClients[F]] =
     for
-      price     <- Ref.of[F, Option[MarketTimeSeriesData]](None)
-      positions <- Ref.of[F, Map[CurrencyPair, OpenedTradeOrder]](Map.empty)
+      price      <- Ref.of[F, Option[MarketTimeSeriesData]](None)
+      positions  <- Ref.of[F, Map[CurrencyPair, OpenedTradeOrder]](Map.empty)
+      marketOpen <- Ref.of[F, Boolean](true)
     yield TestClients[F](
-      TestBrokerClient[F](clock, positions),
+      TestBrokerClient[F](clock, positions, marketOpen),
       TestMarketDataClient[F](price)
     )
 }

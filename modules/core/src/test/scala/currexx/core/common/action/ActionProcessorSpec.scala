@@ -3,13 +3,16 @@ package currexx.core.common.action
 import currexx.core.fixtures.Processing
 import currexx.core.signal.SignalBatch
 import cats.data.NonEmptyList
-import cats.effect.{Deferred, IO}
-import currexx.core.fixtures.{Markets, Signals, Users}
+import cats.effect.{Deferred, IO, Ref, Temporal}
+import cats.syntax.foldable.*
+import currexx.core.MockActionDispatcher
+import currexx.core.fixtures.{Markets, Signals, Trades, Users}
 import currexx.core.market.MarketService
 import currexx.core.monitor.MonitorService
 import currexx.core.signal.SignalService
-import currexx.core.trade.{BrokerPosition, TradeService}
+import currexx.core.trade.{BrokerPosition, PendingOrder, TradeAction, TradeService}
 import currexx.core.settings.SettingsService
+import currexx.domain.errors.AppError
 import currexx.domain.market.{CandleCount, CurrencyPair, Interval}
 import currexx.domain.signal.Direction
 import currexx.domain.user.UserId
@@ -17,6 +20,7 @@ import kirill5k.common.cats.test.IOWordSpec
 import org.typelevel.log4cats.Logger
 import org.typelevel.log4cats.slf4j.Slf4jLogger
 
+import java.time.Instant
 import scala.concurrent.duration.*
 
 class ActionProcessorSpec extends IOWordSpec {
@@ -103,7 +107,262 @@ class ActionProcessorSpec extends IOWordSpec {
       }
     }
 
+    "store an order that the broker did not confirm on the market state" in {
+      val (monsvc, sigsvc, marksvc, tradesvc, settvc) = mocks
+      val dispatcher                                  = MockActionDispatcher[IO]
+      when(marksvc.storePendingOrder(Users.uid, Markets.gbpeur, pendingClose)).thenReturnUnit
+      (for
+        _         <- dispatcher.dispatch(Action.StorePendingOrder(Users.uid, Markets.gbpeur, pendingClose))
+        processor <- ActionProcessor.make[IO](dispatcher, monsvc, sigsvc, marksvc, tradesvc, settvc)
+        _         <- processor.run.compile.drain
+      yield ()).asserting { _ =>
+        verify(marksvc).storePendingOrder(Users.uid, Markets.gbpeur, pendingClose)
+        verifyNoInteractions(tradesvc)
+        succeed
+      }
+    }
+
+    "apply a placement together with the pending order that it settles" in {
+      val (monsvc, sigsvc, marksvc, tradesvc, settvc) = mocks
+      val dispatcher                                  = MockActionDispatcher[IO]
+      when(marksvc.processTradeOrderPlacement(Trades.order, None)).thenReturnUnit
+      when(marksvc.processTradeOrderPlacement(Trades.order, Some(requestedAt))).thenReturnUnit
+      (for
+        _         <- dispatcher.dispatch(Action.ProcessTradeOrderPlacement(Trades.order))
+        _         <- dispatcher.dispatch(Action.ProcessTradeOrderPlacement(Trades.order, Some(requestedAt)))
+        processor <- ActionProcessor.make[IO](dispatcher, monsvc, sigsvc, marksvc, tradesvc, settvc)
+        _         <- processor.run.compile.drain
+      yield ()).asserting { _ =>
+        verify(marksvc).processTradeOrderPlacement(Trades.order, None)
+        verify(marksvc).processTradeOrderPlacement(Trades.order, Some(requestedAt))
+        verifyNoInteractions(tradesvc)
+        succeed
+      }
+    }
+
+    "discard a pending order that will not be sent again" in {
+      val (monsvc, sigsvc, marksvc, tradesvc, settvc) = mocks
+      val dispatcher                                  = MockActionDispatcher[IO]
+      when(marksvc.discardPendingOrder(Users.uid, Markets.gbpeur, requestedAt)).thenReturnUnit
+      (for
+        _         <- dispatcher.dispatch(Action.DiscardPendingOrder(Users.uid, Markets.gbpeur, requestedAt))
+        processor <- ActionProcessor.make[IO](dispatcher, monsvc, sigsvc, marksvc, tradesvc, settvc)
+        _         <- processor.run.compile.drain
+      yield ()).asserting { _ =>
+        verify(marksvc).discardPendingOrder(Users.uid, Markets.gbpeur, requestedAt)
+        verifyNoInteractions(tradesvc)
+        succeed
+      }
+    }
+
+    "resume the stored pending orders" in {
+      val (monsvc, sigsvc, marksvc, tradesvc, settvc) = mocks
+      val dispatcher                                  = MockActionDispatcher[IO]
+      when(marksvc.resumePendingOrders).thenReturnUnit
+      when(marksvc.resumePendingOrder(Users.uid, Markets.gbpeur, requestedAt)).thenReturnUnit
+      (for
+        _         <- dispatcher.dispatch(Action.ResumePendingOrders)
+        _         <- dispatcher.dispatch(Action.ResumePendingOrder(Users.uid, Markets.gbpeur, requestedAt))
+        processor <- ActionProcessor.make[IO](dispatcher, monsvc, sigsvc, marksvc, tradesvc, settvc)
+        _         <- processor.run.compile.drain
+      yield ()).asserting { _ =>
+        verify(marksvc).resumePendingOrders
+        verify(marksvc).resumePendingOrder(Users.uid, Markets.gbpeur, requestedAt)
+        verifyNoInteractions(tradesvc)
+        succeed
+      }
+    }
+
+    List[(String, Throwable)](
+      "an unexpected error" -> new RuntimeException("database is unreachable"),
+      "a domain error"      -> AppError.MissingMarketState(Markets.gbpeur)
+    ).foreach { (description, error) =>
+      s"repeat an action that keeps a pending order for as long as it fails with $description" in {
+        val (monsvc, sigsvc, marksvc, tradesvc, settvc) = mocks
+        val dispatcher                                  = MockActionDispatcher[IO]
+        val store                                       = Action.StorePendingOrder(Users.uid, Markets.gbpeur, pendingClose)
+        val settle                                      = Action.ProcessTradeOrderPlacement(Trades.order, Some(requestedAt))
+        val discard                                     = Action.DiscardPendingOrder(Users.uid, Markets.gbpeur, requestedAt)
+        val resume                                      = Action.ResumePendingOrder(Users.uid, Markets.gbpeur, requestedAt)
+        // Past the five attempts that any other action is given, and past the point where the delay stops growing
+        val failing =
+          List(store, Action.Retried(settle, 5), Action.Retried(discard, 8), Action.Retried(resume, 40), Action.ResumePendingOrders)
+        when(marksvc.storePendingOrder(Users.uid, Markets.gbpeur, pendingClose)).thenReturn(IO.raiseError(error))
+        when(marksvc.processTradeOrderPlacement(Trades.order, Some(requestedAt))).thenReturn(IO.raiseError(error))
+        when(marksvc.discardPendingOrder(Users.uid, Markets.gbpeur, requestedAt)).thenReturn(IO.raiseError(error))
+        when(marksvc.resumePendingOrder(Users.uid, Markets.gbpeur, requestedAt)).thenReturn(IO.raiseError(error))
+        when(marksvc.resumePendingOrders).thenReturn(IO.raiseError(error))
+        (for
+          events    <- Ref.of[IO, List[String]](Nil)
+          _         <- failing.traverse_(dispatcher.dispatch)
+          processor <- ActionProcessor.make[IO](dispatcher, monsvc, sigsvc, marksvc, tradesvc, settvc)(using
+            recordingSleeps(events),
+            summon[Logger[IO]]
+          )
+          _        <- processor.run.compile.drain
+          recorded <- events.get
+        yield recorded).asserting { recorded =>
+          recorded.sorted mustBe List("sleep 256s", "sleep 300s", "sleep 32s")
+          dispatcher.submittedActions.toSet mustBe failing.toSet ++ Set(
+            Action.Retried(store, 1),
+            Action.Retried(settle, 6),
+            Action.Retried(discard, 9),
+            Action.Retried(resume, 41),
+            Action.Retried(Action.ResumePendingOrders, 1)
+          )
+        }
+      }
+    }
+
+    "wait for the delay of the attempt before sending a pending order again" in {
+      val (monsvc, sigsvc, marksvc, tradesvc, settvc) = mocks
+      val dispatcher                                  = MockActionDispatcher[IO]
+      (for
+        events <- Ref.of[IO, List[String]](Nil)
+        _ = when(marksvc.getState(Users.uid, Markets.gbpeur)).thenReturn(events.update(_ :+ "state").as(pendingState))
+        _ = when(tradesvc.retryPendingOrder(pendingState, requestedAt, 3)).thenReturn(events.update(_ :+ "retry"))
+        _         <- dispatcher.dispatch(Action.RetryPendingOrder(Users.uid, Markets.gbpeur, requestedAt, 3))
+        processor <- ActionProcessor.make[IO](dispatcher, monsvc, sigsvc, marksvc, tradesvc, settvc)(using
+          recordingSleeps(events),
+          summon[Logger[IO]]
+        )
+        _        <- processor.run.compile.drain
+        recorded <- events.get
+      yield recorded).asserting { recorded =>
+        recorded mustBe List("sleep 120s", "state", "retry")
+        verify(tradesvc).retryPendingOrder(pendingState, requestedAt, 3)
+        dispatcher.submittedActions must have size 1
+      }
+    }
+
+    "dispatch the next attempt when the market state of a pending order cannot be read" in {
+      val (monsvc, sigsvc, marksvc, tradesvc, settvc) = mocks
+      val dispatcher                                  = MockActionDispatcher[IO]
+      when(marksvc.getState(Users.uid, Markets.gbpeur)).thenReturn(IO.raiseError(new RuntimeException("state could not be read")))
+      (for
+        events    <- Ref.of[IO, List[String]](Nil)
+        _         <- dispatcher.dispatch(Action.RetryPendingOrder(Users.uid, Markets.gbpeur, requestedAt, 4))
+        processor <- ActionProcessor.make[IO](dispatcher, monsvc, sigsvc, marksvc, tradesvc, settvc)(using
+          recordingSleeps(events),
+          summon[Logger[IO]]
+        )
+        _        <- processor.run.compile.drain
+        recorded <- events.get
+      yield recorded).asserting { recorded =>
+        recorded mustBe List("sleep 240s")
+        verifyNoInteractions(tradesvc)
+        dispatcher.submittedActions.toList mustBe List(
+          Action.RetryPendingOrder(Users.uid, Markets.gbpeur, requestedAt, 4),
+          Action.RetryPendingOrder(Users.uid, Markets.gbpeur, requestedAt, 5)
+        )
+      }
+    }
+
+    List[(String, Throwable)](
+      "an unexpected error" -> new RuntimeException("settings could not be read"),
+      "a domain error"      -> AppError.NotSetup("Trade")
+    ).foreach { (description, error) =>
+      s"dispatch the next attempt when sending a pending order again fails with $description" in {
+        val (monsvc, sigsvc, marksvc, tradesvc, settvc) = mocks
+        val dispatcher                                  = MockActionDispatcher[IO]
+        when(marksvc.getState(Users.uid, Markets.gbpeur)).thenReturnIO(pendingState)
+        when(tradesvc.retryPendingOrder(pendingState, requestedAt, 4)).thenReturn(IO.raiseError(error))
+        (for
+          events    <- Ref.of[IO, List[String]](Nil)
+          _         <- dispatcher.dispatch(Action.RetryPendingOrder(Users.uid, Markets.gbpeur, requestedAt, 4))
+          processor <- ActionProcessor.make[IO](dispatcher, monsvc, sigsvc, marksvc, tradesvc, settvc)(using
+            recordingSleeps(events),
+            summon[Logger[IO]]
+          )
+          _        <- processor.run.compile.drain
+          recorded <- events.get
+        yield recorded).asserting { recorded =>
+          recorded mustBe List("sleep 240s")
+          // Neither dropped as a domain error nor limited to the five attempts of a generic retry
+          dispatcher.submittedActions.toList mustBe List(
+            Action.RetryPendingOrder(Users.uid, Markets.gbpeur, requestedAt, 4),
+            Action.RetryPendingOrder(Users.uid, Markets.gbpeur, requestedAt, 5)
+          )
+        }
+      }
+    }
+
+    "stop sending a pending order again once the market state of its pair is gone" in {
+      val (monsvc, sigsvc, marksvc, tradesvc, settvc) = mocks
+      val dispatcher                                  = MockActionDispatcher[IO]
+      when(marksvc.getState(Users.uid, Markets.gbpeur)).thenReturn(IO.raiseError(AppError.MissingMarketState(Markets.gbpeur)))
+      (for
+        events    <- Ref.of[IO, List[String]](Nil)
+        _         <- dispatcher.dispatch(Action.RetryPendingOrder(Users.uid, Markets.gbpeur, requestedAt, 1))
+        processor <- ActionProcessor.make[IO](dispatcher, monsvc, sigsvc, marksvc, tradesvc, settvc)(using
+          recordingSleeps(events),
+          summon[Logger[IO]]
+        )
+        _        <- processor.run.compile.drain
+        recorded <- events.get
+      yield recorded).asserting { recorded =>
+        recorded mustBe List("sleep 30s")
+        verifyNoInteractions(tradesvc)
+        dispatcher.submittedActions must have size 1
+      }
+    }
+
+    "keep dropping domain errors and retrying unexpected errors of other actions" in {
+      val (monsvc, sigsvc, marksvc, tradesvc, settvc) = mocks
+      val dispatcher                                  = MockActionDispatcher[IO]
+      val closeAll                                    = Action.CloseAllOpenOrders(Users.uid)
+      val closeOne                                    = Action.CloseOpenOrders(Users.uid, Markets.gbpeur)
+      when(tradesvc.closeOpenOrders(Users.uid)).thenReturn(IO.raiseError(AppError.MissingMarketState(Markets.gbpeur)))
+      when(tradesvc.closeOpenOrders(Users.uid, Markets.gbpeur)).thenReturn(IO.raiseError(new RuntimeException("broker is unreachable")))
+      (for
+        _         <- dispatcher.dispatch(closeAll)
+        _         <- dispatcher.dispatch(closeOne)
+        processor <- ActionProcessor.make[IO](dispatcher, monsvc, sigsvc, marksvc, tradesvc, settvc)
+        _         <- processor.run.compile.drain
+      yield ()).asserting { _ =>
+        dispatcher.submittedActions.toList mustBe List(closeAll, closeOne, Action.Retried(closeOne, 1))
+      }
+    }
+
+    "give up an action that keeps no pending order after five retries" in {
+      val (monsvc, sigsvc, marksvc, tradesvc, settvc) = mocks
+      val dispatcher                                  = MockActionDispatcher[IO]
+      val placement                                   = Action.ProcessTradeOrderPlacement(Trades.order)
+      when(marksvc.processTradeOrderPlacement(Trades.order, None))
+        .thenReturn(IO.raiseError(new RuntimeException("database is unreachable")))
+      (for
+        events    <- Ref.of[IO, List[String]](Nil)
+        _         <- dispatcher.dispatch(Action.Retried(placement, 4))
+        _         <- dispatcher.dispatch(Action.Retried(placement, 5))
+        processor <- ActionProcessor.make[IO](dispatcher, monsvc, sigsvc, marksvc, tradesvc, settvc)(using
+          recordingSleeps(events),
+          summon[Logger[IO]]
+        )
+        _        <- processor.run.compile.drain
+        recorded <- events.get
+      yield recorded).asserting { recorded =>
+        recorded.sorted mustBe List("sleep 16s", "sleep 32s")
+        dispatcher.submittedActions.toList mustBe List(
+          Action.Retried(placement, 4),
+          Action.Retried(placement, 5),
+          Action.Retried(placement, 5)
+        )
+      }
+    }
+
   }
+
+  private val requestedAt  = Instant.parse("2026-01-02T22:01:40Z")
+  private val pendingClose = PendingOrder(TradeAction.ClosePosition, requestedAt, "market is closed", Trades.account)
+  private val pendingState = Markets.state.copy(pendingOrder = Some(pendingClose))
+
+  // Records each sleep in place of waiting for it, so that a retry delay of minutes is observed without the wait
+  private def recordingSleeps(events: Ref[IO, List[String]]): Temporal[IO] =
+    val io = IO.asyncForIO
+    new Temporal[IO]:
+      export io.{canceled, cede, deferred, flatMap, forceR, handleErrorWith, monotonic, never, onCancel, pure, raiseError}
+      export io.{realTime, ref, start, tailRecM, uncancelable, unique}
+      def sleep(time: FiniteDuration): IO[Unit] = events.update(_ :+ s"sleep ${time.toSeconds}s")
 
   def mocks: (MonitorService[IO], SignalService[IO], MarketService[IO], TradeService[IO], SettingsService[IO]) =
     (mock[MonitorService[IO]], mock[SignalService[IO]], mock[MarketService[IO]], mock[TradeService[IO]], mock[SettingsService[IO]])

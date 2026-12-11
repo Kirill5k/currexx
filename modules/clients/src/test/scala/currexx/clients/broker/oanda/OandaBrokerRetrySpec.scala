@@ -41,9 +41,9 @@ class OandaBrokerRetrySpec extends Sttp4WordSpec {
         trace.submissions.distinct must have size 2
       }
 
-    "stop a halted entry after three additional attempts by default" in
+    "report a closed market when an entry is still halted after three additional attempts" in
       submitEntry(List(entryResponse(Some("MARKET_HALTED")))).asserting { trace =>
-        trace.result mustBe halted
+        trace.result mustBe OrderPlacementResult.MarketClosed
         trace.sleeps mustBe List.fill(3)(3.minutes)
         trace.submissions must have size 4
         trace.submissions.distinct must have size 4
@@ -74,9 +74,9 @@ class OandaBrokerRetrySpec extends Sttp4WordSpec {
           trace.submissions must have size 2
         }
 
-    "stop a halted exit after three additional attempts by default" in
+    "report a closed market when an exit is still halted after three additional attempts" in
       submitExit(List(closeResponse("longOrderCancelTransaction" -> cancellation()))).asserting { trace =>
-        trace.result mustBe halted
+        trace.result mustBe OrderPlacementResult.MarketClosed
         trace.sleeps mustBe List.fill(3)(3.minutes)
         trace.events.count(_ == "position") mustBe 4
         trace.submissions must have size 4

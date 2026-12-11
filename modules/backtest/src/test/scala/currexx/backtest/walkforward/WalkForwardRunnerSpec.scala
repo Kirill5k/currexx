@@ -26,9 +26,9 @@ class WalkForwardRunnerSpec extends IOWordSpec:
     target = OptimisationTarget.Indicator,
     candleCount = CandleCount.from(150).toOption.get
   )
-  private val plan         = WalkForwardPlan.validate(WalkForwardPlan.default.toOption.get.windows.take(2)).toOption.get
-  private val experiment   = WalkForwardExperiment("test-experiment", round, 42L, MarketDataProvider.dukascopy.majors1hHistory.take(1), plan)
-  private val finalists    = Vector((candidate, Fitness(2.0), Fitness(1.0)), (base, Fitness(1.0), Fitness(0.9)))
+  private val plan       = WalkForwardPlan.validate(WalkForwardPlan.default.toOption.get.windows.take(2)).toOption.get
+  private val experiment = WalkForwardExperiment("test-experiment", round, 42L, MarketDataProvider.dukascopy.majors1hHistory.take(1), plan)
+  private val finalists  = Vector((candidate, Fitness(2.0), Fitness(1.0)), (base, Fitness(1.0), Fitness(0.9)))
   private val optimisation =
     OptimisationResult(finalists, UpgradeFixtures.approved(base, candidate), UpgradeFixtures.evidence(base))
   private def metrics(net: Int): ForwardMetrics = ForwardMetrics(BigDecimal(net), 0, 0, 0, None, 0, 10000)

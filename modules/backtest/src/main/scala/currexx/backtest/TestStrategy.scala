@@ -18,6 +18,12 @@ final case class TestStrategy(
   * original Dukascopy search dates. The pooled 2023-07..2025-06 figures combine those annual runs. The 2025-12..2026-06 figures cover the
   * seven months reused for s10_v2 development. Compare strategies within the same period and account for how each strategy was selected.
   *
+  * The Oanda batch figures and the net changes listed with them were measured again on 2026-12-10, when the simulator started to evaluate
+  * the last candle before a market closure. That candle used to be skipped as stale, so its readings never reached the market state. It is
+  * now evaluated at its own close with the market closed, and the orders it signals fill at the open of the first bar after the closure.
+  * Figures quoted from optimisation reports, promotion documents and definitions that have since been removed come from the earlier
+  * simulator, as do the archives in evidence-results, walk-forward-results, optimisation-results and counterfactual-results.
+  *
   * The 2026-09-14 batch measured 36 distinct report top #1 and training-fitness leaders. After comparison and cleanup, only
   * s10_optimized_v7 survives, promoted into s10 and replacing the original definition. The other 35 candidates were deleted. See
   * docs/ga-promotions-2026-09-14.md for all measurements and decisions, including the deleted candidates. Older comparative prose and
@@ -113,9 +119,9 @@ object TestStrategy {
   // The four-ATR exit uses the current ATR and next-bar market execution, not a broker stop or a fixed loss cap.
   // See docs/s10-improvement-2026-09-10.md for all trials, reused-data disclosure and production comparisons.
   // Oanda batch (100 candles)
-  // 2023-07..2024-06: net=1001.32161, closed=247, forced=3, win=63.16%, exp=4.053934, PF=1.235, DD=1.11%, Sharpe=1.290
-  // 2024-07..2025-06: net=1930.73945, closed=242, forced=2, win=69.42%, exp=7.978262, PF=1.525, DD=0.62%, Sharpe=4.482
-  // 2023-07..2025-06 pooled: net=2932.06106, closed=489, forced=5, win=66.26%, exp=5.996035, PF=1.370, DD=0.56%, Sharpe=2.316
+  // 2023-07..2024-06: net=1066.21081, closed=251, forced=3, win=63.35%, exp=4.247852, PF=1.251, DD=1.11%, Sharpe=1.411
+  // 2024-07..2025-06: net=1954.33945, closed=242, forced=2, win=69.42%, exp=8.075783, PF=1.532, DD=0.62%, Sharpe=4.456
+  // 2023-07..2025-06 pooled: net=3020.55026, closed=493, forced=5, win=66.33%, exp=6.126877, PF=1.381, DD=0.56%, Sharpe=2.429
   // 2025-12..2026-06: net=1124.30735, closed=132, forced=0, win=67.42%, exp=8.517480, PF=1.641, DD=0.90%, Sharpe=2.768
   val s10_v2 = TestStrategy(
     indicator = Indicator.compositeAnyOf(
@@ -225,14 +231,14 @@ object TestStrategy {
   // net-profit, stressed-net-improvement, absolute-constraint.
   // Base retained under trial-v1. Diagnostic reference for batch evaluation.
   // Oanda batch (150 candles)
-  // 2023-07..2024-06: net=1891.44529, closed=364, forced=2, win=64.56%, exp=5.196278, PF=1.420, DD=0.97%, Sharpe=2.887
-  // 2024-07..2025-06: net=3622.65826, closed=402, forced=3, win=73.13%, exp=9.011588, PF=1.817, DD=0.92%, Sharpe=4.747
-  // 2023-07..2025-06 pooled: net=5514.10355, closed=766, forced=5, win=69.06%, exp=7.198569, PF=1.617, DD=0.49%, Sharpe=3.721
-  //   gross=6712.25851, costs=1198.15496
-  // 2025-12..2026-06: net=1451.72471, closed=234, forced=0, win=69.23%, exp=6.203952, PF=1.547, DD=0.76%, Sharpe=4.417
-  //   gross=1823.82788, costs=372.10317
-  // Oanda net change vs s10_v2 at 150 candles: +788.84 first year, +1155.62 second,
-  // +1944.46 pooled, +730.51 December–June.
+  // 2023-07..2024-06: net=1971.22254, closed=371, forced=2, win=64.96%, exp=5.313268, PF=1.438, DD=0.97%, Sharpe=3.122
+  // 2024-07..2025-06: net=3365.88713, closed=408, forced=3, win=71.81%, exp=8.249723, PF=1.720, DD=0.88%, Sharpe=4.327
+  // 2023-07..2025-06 pooled: net=5337.10967, closed=779, forced=5, win=68.55%, exp=6.851232, PF=1.582, DD=0.49%, Sharpe=3.695
+  //   gross=6556.97018, costs=1219.86051
+  // 2025-12..2026-06: net=1424.25512, closed=239, forced=0, win=68.20%, exp=5.959226, PF=1.517, DD=0.89%, Sharpe=3.979
+  //   gross=1803.94842, costs=379.69330
+  // Oanda net change vs s10_v2 at 150 candles: +684.42 first year, +977.31 second,
+  // +1661.72 pooled, +584.74 December–June.
   val s10_v2_optimized_v24 = TestStrategy(
     indicator = Indicator.compositeAnyOf(
       Indicator.TrendChangeDetection(
@@ -270,9 +276,9 @@ object TestStrategy {
   // Retained for reference; the report records no constraint verdict for this candidate.
   // Oanda December–June net was 1182.87744 versus 1318.17923 for s10.
   // Oanda batch (100 candles)
-  // 2023-07..2024-06: net=2681.05589, closed=446, forced=2, win=68.16%, exp=6.011336, PF=1.447, DD=0.96%, Sharpe=2.422
-  // 2024-07..2025-06: net=2553.42031, closed=419, forced=4, win=67.06%, exp=6.094082, PF=1.435, DD=0.95%, Sharpe=2.547
-  // 2023-07..2025-06 pooled: net=5234.47619, closed=865, forced=6, win=67.63%, exp=6.051418, PF=1.441, DD=0.49%, Sharpe=2.534
+  // 2023-07..2024-06: net=2736.75589, closed=447, forced=2, win=68.23%, exp=6.122496, PF=1.459, DD=0.96%, Sharpe=2.491
+  // 2024-07..2025-06: net=2557.49068, closed=419, forced=4, win=67.06%, exp=6.103796, PF=1.438, DD=0.95%, Sharpe=2.589
+  // 2023-07..2025-06 pooled: net=5294.24656, closed=866, forced=6, win=67.67%, exp=6.113449, PF=1.449, DD=0.49%, Sharpe=2.591
   // 2025-12..2026-06: net=1182.87744, closed=232, forced=2, win=65.09%, exp=5.098610, PF=1.339, DD=1.82%, Sharpe=2.460
   // Retained after user review on 2026-09-21.
   val s10_optimized = TestStrategy(
@@ -366,14 +372,14 @@ object TestStrategy {
   // Rejection reasons: absolute-fitness, positive-net-profit, stressed-net-profit, absolute-constraint.
   // Base retained under trial-v1. Diagnostic reference for batch evaluation.
   // Oanda batch (150 candles)
-  // 2023-07..2024-06: net=1933.86035, closed=382, forced=1, win=69.90%, exp=5.062462, PF=1.472, DD=0.99%, Sharpe=2.126
-  // 2024-07..2025-06: net=2250.08536, closed=370, forced=4, win=66.22%, exp=6.081312, PF=1.556, DD=1.35%, Sharpe=2.886
-  // 2023-07..2025-06 pooled: net=4183.94571, closed=752, forced=5, win=68.09%, exp=5.563758, PF=1.514, DD=0.67%, Sharpe=2.521
-  //   gross=5360.81899, costs=1176.87328
-  // 2025-12..2026-06: net=1036.42635, closed=214, forced=2, win=64.49%, exp=4.843114, PF=1.382, DD=1.07%, Sharpe=3.264
-  //   gross=1382.68051, costs=346.25415
-  // Oanda net change vs s10_optimized at 150 candles: -590.46 first year, +47.81 second,
-  // -542.65 pooled, -143.36 December–June.
+  // 2023-07..2024-06: net=2025.71282, closed=384, forced=1, win=70.31%, exp=5.275294, PF=1.500, DD=0.92%, Sharpe=2.206
+  // 2024-07..2025-06: net=2281.38301, closed=372, forced=4, win=66.13%, exp=6.132750, PF=1.567, DD=1.35%, Sharpe=2.840
+  // 2023-07..2025-06 pooled: net=4307.09584, closed=756, forced=5, win=68.25%, exp=5.697217, PF=1.533, DD=0.67%, Sharpe=2.550
+  //   gross=5490.10454, costs=1183.00871
+  // 2025-12..2026-06: net=1280.71350, closed=216, forced=2, win=65.28%, exp=5.929229, PF=1.496, DD=0.82%, Sharpe=4.239
+  //   gross=1630.20664, costs=349.49314
+  // Oanda net change vs s10_optimized at 150 candles: -517.31 first year, +18.04 second,
+  // -499.27 pooled, +100.92 December–June.
   val s10_optimized_v21 = TestStrategy(
     indicator = Indicator.compositeAnyOf(
       Indicator.TrendChangeDetection(
@@ -420,14 +426,14 @@ object TestStrategy {
   // Price stop added during family consolidation. The exit checks the raw close against entry at 14 times current ATR(14).
   // The 2026-12-09 stop study and its original comparison are recorded in commit 3227ecff.
   // Oanda batch with price stop (100 candles)
-  // 2023-07..2024-06: net=3328.56284, closed=659, forced=5, win=49.01%, exp=5.050930, PF=1.327, DD=1.45%, Sharpe=2.225
-  // 2024-07..2025-06: net=592.16014, closed=671, forced=6, win=45.60%, exp=0.882504, PF=1.044, DD=1.89%, Sharpe=0.438
-  // 2023-07..2025-06 pooled: net=3920.72298, closed=1330, forced=11, win=47.29%, exp=2.947912, PF=1.166, DD=0.93%, Sharpe=1.343
-  //   gross=6022.89147, costs=2102.16848
-  // 2025-12..2026-06: net=1611.55221, closed=371, forced=6, win=49.06%, exp=4.343807, PF=1.251, DD=1.85%, Sharpe=1.427
-  //   gross=2204.90347, costs=593.35126
-  // Net change vs the same strategy without the stop. First year +29.26, second year -87.09,
-  // pooled -57.83, and December–June +1.34.
+  // 2023-07..2024-06: net=3596.70012, closed=671, forced=5, win=48.88%, exp=5.360209, PF=1.352, DD=1.47%, Sharpe=2.222
+  // 2024-07..2025-06: net=391.28207, closed=674, forced=6, win=45.85%, exp=0.580537, PF=1.029, DD=1.76%, Sharpe=0.278
+  // 2023-07..2025-06 pooled: net=3987.98219, closed=1345, forced=11, win=47.36%, exp=2.965043, PF=1.168, DD=0.86%, Sharpe=1.267
+  //   gross=6114.68262, costs=2126.70043
+  // 2025-12..2026-06: net=1801.09908, closed=374, forced=6, win=48.93%, exp=4.815773, PF=1.287, DD=1.80%, Sharpe=1.618
+  //   gross=2401.15236, costs=600.05328
+  // Net change vs the same strategy without the stop. First year -68.84, second year -108.09,
+  // pooled -176.93, and December–June +2.64.
   // Historical period reused for development and promotion; continuous results do not change the recorded rejection.
   val s1_v2_optimized = TestStrategy(
     indicator = Indicator.compositeAnyOf(
@@ -497,14 +503,14 @@ object TestStrategy {
   // Full selection evidence and baseline comparisons: docs/ga-promotions-2026-10-29.md.
   // Price stop added during family consolidation. The exit checks the raw close against entry at 14 times current ATR(14).
   // Oanda batch with price stop (100 candles)
-  // 2023-07..2024-06: net=1077.89539, closed=736, forced=5, win=46.20%, exp=1.464532, PF=1.085, DD=2.02%, Sharpe=1.411
-  // 2024-07..2025-06: net=2931.05884, closed=733, forced=6, win=46.66%, exp=3.998716, PF=1.232, DD=1.19%, Sharpe=2.047
-  // 2023-07..2025-06 pooled: net=4008.95423, closed=1469, forced=11, win=46.43%, exp=2.729036, PF=1.159, DD=1.03%, Sharpe=1.732
-  //   gross=6322.84178, costs=2313.88754
-  // 2025-12..2026-06: net=353.97887, closed=412, forced=6, win=45.15%, exp=0.859172, PF=1.049, DD=2.31%, Sharpe=0.461
-  //   gross=1009.70995, costs=655.73108
-  // Net change vs the same strategy without the stop. First year -95.95, second year +13.61,
-  // pooled -82.34, and December–June +94.58.
+  // 2023-07..2024-06: net=1254.02903, closed=757, forced=5, win=46.24%, exp=1.656577, PF=1.098, DD=2.20%, Sharpe=1.302
+  // 2024-07..2025-06: net=2096.58131, closed=739, forced=6, win=45.87%, exp=2.837052, PF=1.158, DD=1.37%, Sharpe=1.636
+  // 2023-07..2025-06 pooled: net=3350.61034, closed=1496, forced=11, win=46.06%, exp=2.239713, PF=1.129, DD=1.25%, Sharpe=1.496
+  //   gross=5710.30167, costs=2359.69133
+  // 2025-12..2026-06: net=453.36000, closed=420, forced=6, win=45.48%, exp=1.079429, PF=1.063, DD=2.00%, Sharpe=0.562
+  //   gross=1122.81359, costs=669.45359
+  // Net change vs the same strategy without the stop. First year -225.28, second year +108.71,
+  // pooled -116.56, and December–June +69.68.
   val s1_v2_optimized_v2 = TestStrategy(
     indicator = Indicator.compositeAnyOf(
       Indicator.LinesCrossing(
@@ -532,13 +538,13 @@ object TestStrategy {
   //   - pair-month profit factor is 1.224584358662623739024413542690434, required >= 1.3
   //   - profit factor is 1.08474, required >= 1.2
   //   - profitable datasets is 0.333, required >= 0.667
-  // On Oanda, the lineage reference was profitable in the first year and had December–June net of -552.38249.
-  // s2_optimized earned 1925.05227 in December–June.
+  // On Oanda, the lineage reference was profitable in the first year and had December–June net of -1100.15261.
+  // s2_optimized earned 1995.26628 in December–June.
   // Oanda batch (100 candles)
-  // 2023-07..2024-06: net=693.10959, closed=517, forced=3, win=64.99%, exp=1.340638, PF=1.082, DD=2.97%, Sharpe=0.475
-  // 2024-07..2025-06: net=2549.91206, closed=576, forced=3, win=69.97%, exp=4.426931, PF=1.315, DD=2.66%, Sharpe=1.514
-  // 2023-07..2025-06 pooled: net=3243.02165, closed=1093, forced=6, win=67.61%, exp=2.967083, PF=1.196, DD=1.50%, Sharpe=1.020
-  // 2025-12..2026-06: net=-552.38249, closed=305, forced=3, win=68.53%, exp=-1.811090, PF=0.901, DD=2.66%, Sharpe=-0.611
+  // 2023-07..2024-06: net=590.01479, closed=532, forced=3, win=64.85%, exp=1.109050, PF=1.068, DD=3.10%, Sharpe=0.408
+  // 2024-07..2025-06: net=2467.68701, closed=599, forced=4, win=69.78%, exp=4.119678, PF=1.298, DD=2.43%, Sharpe=1.410
+  // 2023-07..2025-06 pooled: net=3057.70180, closed=1131, forced=7, win=67.46%, exp=2.703538, PF=1.181, DD=1.57%, Sharpe=0.942
+  // 2025-12..2026-06: net=-1100.15261, closed=315, forced=3, win=67.30%, exp=-3.492548, PF=0.815, DD=2.90%, Sharpe=-1.339
   val s2_optimized_v2 = TestStrategy(
     indicator = Indicator.compositeAnyOf(
       Indicator.LinesCrossing(
@@ -618,12 +624,12 @@ object TestStrategy {
   // Continuous measurements and full report comparisons: docs/ga-promotions-2026-10-06.md.
   // Archived Dukascopy net vs the replaced base: 3645.35433 vs 3708.07348 pooled and 1119.60856 vs 990.17144 December–June.
   // Oanda batch (100 candles)
-  // 2023-07..2024-06: net=-270.16863, closed=291, forced=1, win=64.61%, exp=-0.928415, PF=0.935, DD=1.26%, Sharpe=-0.459
-  // 2024-07..2025-06: net=1128.39739, closed=284, forced=1, win=70.07%, exp=3.973230, PF=1.323, DD=0.87%, Sharpe=1.457
-  // 2023-07..2025-06 pooled: net=858.22877, closed=575, forced=2, win=67.30%, exp=1.492572, PF=1.112, DD=0.63%, Sharpe=0.612
-  //   gross=1757.28042, costs=899.05165
-  // 2025-12..2026-06: net=455.45652, closed=162, forced=2, win=69.14%, exp=2.811460, PF=1.231, DD=1.16%, Sharpe=0.977
-  //   gross=711.69304, costs=256.23652
+  // 2023-07..2024-06: net=-232.65717, closed=305, forced=1, win=64.92%, exp=-0.762810, PF=0.946, DD=1.26%, Sharpe=-0.396
+  // 2024-07..2025-06: net=1281.29465, closed=296, forced=1, win=70.61%, exp=4.328698, PF=1.354, DD=0.93%, Sharpe=1.508
+  // 2023-07..2025-06 pooled: net=1048.63748, closed=601, forced=2, win=67.72%, exp=1.744821, PF=1.132, DD=0.63%, Sharpe=0.703
+  //   gross=1987.95723, costs=939.31975
+  // 2025-12..2026-06: net=587.85109, closed=167, forced=2, win=70.06%, exp=3.520066, PF=1.308, DD=0.95%, Sharpe=1.285
+  //   gross=852.97534, costs=265.12425
   val s4_optimized_v2 = TestStrategy(
     indicator = Indicator.compositeAnyOf(
       Indicator
@@ -647,14 +653,14 @@ object TestStrategy {
   // Selection vs s4_optimized_v2. Net difference +629.98 (required 120.00), drawdown -0.71 pp,
   // winning months 3/4, and cost-stressed net difference +622.48.
   // Trial-v1 retained the base. The optimisation used Oanda test data with 100 candles.
-  // 2023-07..2024-06: net=1271.45639, closed=336, forced=1, win=67.56%, exp=3.784096, PF=1.389, DD=0.51%, Sharpe=3.094
-  // 2024-07..2025-06: net=2320.72549, closed=336, forced=0, win=72.32%, exp=6.906921, PF=1.727, DD=0.93%, Sharpe=2.336
-  // 2023-07..2025-06 pooled: net=3592.18188, closed=672, forced=1, win=69.94%, exp=5.345509, PF=1.556, DD=0.46%, Sharpe=2.372
-  //   gross=4651.64260, costs=1059.46072
-  // 2025-12..2026-06: net=1247.24318, closed=216, forced=1, win=68.98%, exp=5.774274, PF=1.571, DD=0.76%, Sharpe=2.326
-  //   gross=1589.12648, costs=341.88330
-  // Oanda batch net change vs s4_optimized_v2 at 100 candles. First year +1541.63, second year +1192.33,
-  // pooled +2733.95, and December–June +791.79.
+  // 2023-07..2024-06: net=1252.79992, closed=341, forced=1, win=67.74%, exp=3.673900, PF=1.381, DD=0.51%, Sharpe=3.235
+  // 2024-07..2025-06: net=2439.72549, closed=338, forced=0, win=72.19%, exp=7.218123, PF=1.764, DD=0.93%, Sharpe=2.410
+  // 2023-07..2025-06 pooled: net=3692.52541, closed=679, forced=1, win=69.96%, exp=5.438182, PF=1.570, DD=0.46%, Sharpe=2.406
+  //   gross=4761.94748, costs=1069.42207
+  // 2025-12..2026-06: net=1239.60902, closed=216, forced=1, win=68.52%, exp=5.738931, PF=1.579, DD=0.64%, Sharpe=2.342
+  //   gross=1581.05381, costs=341.44479
+  // Oanda batch net change vs s4_optimized_v2 at 100 candles. First year +1485.46, second year +1158.43,
+  // pooled +2643.89, and December–June +651.76.
   val s4_optimized_v20 = TestStrategy(
     indicator = Indicator.compositeAnyOf(
       Indicator.TrendChangeDetection(
@@ -737,14 +743,14 @@ object TestStrategy {
   // previous batch's s5 champion taught the same lesson from the same base, which makes this the s5 family's pattern rather than one fluke.
   // Price stop added during family consolidation. The exit checks the raw close against entry at 14 times current ATR(14).
   // Oanda batch with price stop (100 candles)
-  // 2023-07..2024-06: net=813.91006, closed=273, forced=3, win=61.17%, exp=2.981356, PF=1.226, DD=1.28%, Sharpe=1.088
-  // 2024-07..2025-06: net=1756.41975, closed=258, forced=2, win=69.77%, exp=6.807828, PF=1.591, DD=0.65%, Sharpe=3.903
-  // 2023-07..2025-06 pooled: net=2570.32981, closed=531, forced=5, win=65.35%, exp=4.840546, PF=1.391, DD=0.65%, Sharpe=2.055
-  //   gross=3399.68272, costs=829.35291
-  // 2025-12..2026-06: net=929.65977, closed=151, forced=0, win=68.21%, exp=6.156687, PF=1.481, DD=0.72%, Sharpe=2.463
-  //   gross=1170.46782, costs=240.80806
-  // Net change vs the same strategy without the stop. First year -112.42, second year -44.38,
-  // pooled -156.80, and December–June -45.15.
+  // 2023-07..2024-06: net=954.62437, closed=281, forced=3, win=61.92%, exp=3.397240, PF=1.267, DD=1.28%, Sharpe=1.281
+  // 2024-07..2025-06: net=1740.06447, closed=258, forced=2, win=69.38%, exp=6.744436, PF=1.583, DD=0.65%, Sharpe=3.813
+  // 2023-07..2025-06 pooled: net=2694.68884, closed=539, forced=5, win=65.49%, exp=4.999423, PF=1.411, DD=0.65%, Sharpe=2.171
+  //   gross=3536.54877, costs=841.85994
+  // 2025-12..2026-06: net=950.65977, closed=150, forced=0, win=67.33%, exp=6.337732, PF=1.517, DD=0.71%, Sharpe=3.168
+  //   gross=1189.86782, costs=239.20806
+  // Net change vs the same strategy without the stop. First year -110.42, second year -44.38,
+  // pooled -154.80, and December–June -9.95.
   val s5_optimized_v2 = TestStrategy(
     indicator = Indicator.compositeAnyOf(
       Indicator.TrendChangeDetection(
@@ -874,9 +880,9 @@ object TestStrategy {
   // In the original Dukascopy comparison, s6 averaged 307 per month in the search years and 74 across validation and the holdout.
   // s2_optimized averaged 243 and 345, respectively. The s6 profit factor was above 1 in all four periods (1.69, 1.64, 1.11, 1.16).
   // Oanda batch (100 candles)
-  // 2023-07..2024-06: net=3832.31573, closed=352, forced=5, win=69.32%, exp=10.887261, PF=1.685, DD=1.47%, Sharpe=2.580
-  // 2024-07..2025-06: net=2756.92605, closed=329, forced=4, win=66.87%, exp=8.379714, PF=1.488, DD=1.60%, Sharpe=2.196
-  // 2023-07..2025-06 pooled: net=6589.24178, closed=681, forced=9, win=68.14%, exp=9.675832, PF=1.586, DD=0.79%, Sharpe=2.435
+  // 2023-07..2024-06: net=3721.71573, closed=351, forced=5, win=68.38%, exp=10.603179, PF=1.660, DD=1.47%, Sharpe=2.557
+  // 2024-07..2025-06: net=2740.82605, closed=329, forced=4, win=66.87%, exp=8.330778, PF=1.485, DD=1.60%, Sharpe=2.184
+  // 2023-07..2025-06 pooled: net=6462.54178, closed=680, forced=9, win=67.65%, exp=9.503738, PF=1.572, DD=0.79%, Sharpe=2.420
   // 2025-12..2026-06: net=627.12056, closed=179, forced=2, win=67.04%, exp=3.503467, PF=1.178, DD=1.93%, Sharpe=1.048
   val s6 = TestStrategy(
     indicator = Indicator.compositeAnyOf(
@@ -994,10 +1000,10 @@ object TestStrategy {
   // In the Dukascopy promotion run against the original s13, December–June net fell to 655.02388 from 685.30228 and pooled net
   // rose to 7077.95462 from 5951.97849.
   // Oanda batch (100 candles)
-  // 2023-07..2024-06: net=2917.89095, closed=301, forced=1, win=72.09%, exp=9.693990, PF=1.875, DD=1.32%, Sharpe=2.590
-  // 2024-07..2025-06: net=3055.76671, closed=300, forced=1, win=69.67%, exp=10.185889, PF=1.822, DD=1.29%, Sharpe=2.949
-  // 2023-07..2025-06 pooled: net=5973.65766, closed=601, forced=2, win=70.88%, exp=9.939530, PF=1.847, DD=0.66%, Sharpe=2.821
-  // 2025-12..2026-06: net=928.43516, closed=155, forced=2, win=66.45%, exp=5.989904, PF=1.431, DD=0.87%, Sharpe=1.963
+  // 2023-07..2024-06: net=2933.06421, closed=300, forced=1, win=72.33%, exp=9.776881, PF=1.880, DD=1.32%, Sharpe=2.598
+  // 2024-07..2025-06: net=2990.35562, closed=300, forced=1, win=69.33%, exp=9.967852, PF=1.800, DD=1.29%, Sharpe=2.923
+  // 2023-07..2025-06 pooled: net=5923.41983, closed=600, forced=2, win=70.83%, exp=9.872366, PF=1.838, DD=0.66%, Sharpe=2.811
+  // 2025-12..2026-06: net=877.44134, closed=156, forced=2, win=65.39%, exp=5.624624, PF=1.399, DD=0.88%, Sharpe=1.869
   val s13 = TestStrategy(
     indicator = Indicator.compositeAnyOf(
       Indicator
@@ -1085,12 +1091,12 @@ object TestStrategy {
   // Selection net improvement -37.6239286868790467548260472139049; required 120.0000.
   // Rejected: absolute-fitness, positive-net-profit, net-improvement, worst-month, stressed-net-profit, stressed-net-improvement, absolute-constraint.
   // Oanda batch (100 candles)
-  // 2023-07..2024-06: net=2073.12903, closed=388, forced=0, win=64.43%, exp=5.343116, PF=1.538, DD=0.78%, Sharpe=3.055
-  // 2024-07..2025-06: net=2494.26363, closed=366, forced=3, win=66.67%, exp=6.814928, PF=1.645, DD=0.92%, Sharpe=2.863
-  // 2023-07..2025-06 pooled: net=4567.39267, closed=754, forced=3, win=65.52%, exp=6.057550, PF=1.591, DD=0.46%, Sharpe=2.987
-  //   gross=5745.81450, costs=1178.42183, s13 net=5973.65766
-  // 2025-12..2026-06: net=1345.67868, closed=213, forced=2, win=68.08%, exp=6.317740, PF=1.669, DD=1.12%, Sharpe=3.982
-  //   gross=1686.55253, costs=340.87385, s13 net=928.43516
+  // 2023-07..2024-06: net=2071.15399, closed=392, forced=0, win=64.54%, exp=5.283556, PF=1.537, DD=0.81%, Sharpe=2.977
+  // 2024-07..2025-06: net=2549.23873, closed=370, forced=3, win=66.76%, exp=6.889834, PF=1.662, DD=0.92%, Sharpe=2.960
+  // 2023-07..2025-06 pooled: net=4620.39273, closed=762, forced=3, win=65.62%, exp=6.063508, PF=1.599, DD=0.46%, Sharpe=3.010
+  //   gross=5811.01085, costs=1190.61813, s13 net=5923.41983
+  // 2025-12..2026-06: net=1371.62585, closed=216, forced=2, win=68.52%, exp=6.350120, PF=1.682, DD=1.12%, Sharpe=4.031
+  //   gross=1717.30357, costs=345.67772, s13 net=877.44134
   val s13_optimized = TestStrategy(
     indicator = Indicator.compositeAnyOf(
       Indicator
@@ -1183,14 +1189,14 @@ object TestStrategy {
   // The W/L and total-profit figures above predate the current cost and risk model and are not comparable to the metrics below.
   //
   // Earlier CMF trend-confirmation design. s13 uses volume with channel entries and RSI exits.
-  // Oanda December–June net was -502.57839 (PF 0.850) versus 1080.94744 for s12_optimized. The earlier s12 variants also lost money
+  // Oanda December–June net was -523.27839 (PF 0.847) versus 1013.82246 for s12_optimized. The earlier s12 variants also lost money
   // in the Dukascopy December–June run. See docs/ga-promotions-2026-10-29.md for that comparison and the selection rejection.
   // Included in BatchBacktester and scheduled for renewed optimisation at the user's request on 2026-10-21.
   // Oanda batch (100 candles)
-  // 2023-07..2024-06: net=1195.62476, closed=146, forced=1, win=50.00%, exp=8.189211, PF=1.321, DD=1.44%, Sharpe=1.021
-  // 2024-07..2025-06: net=2045.38277, closed=147, forced=5, win=47.62%, exp=13.914169, PF=1.368, DD=2.48%, Sharpe=0.986
-  // 2023-07..2025-06 pooled: net=3241.00753, closed=293, forced=6, win=48.81%, exp=11.061459, PF=1.349, DD=1.26%, Sharpe=0.977
-  // 2025-12..2026-06: net=-502.57839, closed=81, forced=5, win=40.74%, exp=-6.204671, PF=0.850, DD=2.04%, Sharpe=-0.916
+  // 2023-07..2024-06: net=1394.42476, closed=147, forced=1, win=51.02%, exp=9.485883, PF=1.381, DD=1.30%, Sharpe=1.184
+  // 2024-07..2025-06: net=1739.37631, closed=148, forced=4, win=47.30%, exp=11.752543, PF=1.312, DD=2.45%, Sharpe=0.850
+  // 2023-07..2025-06 pooled: net=3133.80107, closed=295, forced=5, win=49.15%, exp=10.623054, PF=1.340, DD=1.24%, Sharpe=0.954
+  // 2025-12..2026-06: net=-523.27839, closed=82, forced=5, win=42.68%, exp=-6.381444, PF=0.847, DD=2.04%, Sharpe=-1.043
   val s12 = TestStrategy(
     indicator = Indicator.compositeAnyOf(
       Indicator.TrendChangeDetection(
@@ -1267,12 +1273,12 @@ object TestStrategy {
   // Included in batch evaluation and its own optimisation rounds alongside s12.
   // Full selection evidence and baseline comparisons: docs/ga-promotions-2026-10-29.md.
   // Oanda batch (100 candles)
-  // 2023-07..2024-06: net=-464.92521, closed=361, forced=1, win=35.46%, exp=-1.287881, PF=0.916, DD=1.85%, Sharpe=-0.818
-  // 2024-07..2025-06: net=2598.30733, closed=327, forced=3, win=43.43%, exp=7.945894, PF=1.533, DD=1.03%, Sharpe=2.529
-  // 2023-07..2025-06 pooled: net=2133.38212, closed=688, forced=4, win=39.24%, exp=3.100846, PF=1.205, DD=0.93%, Sharpe=1.144
-  //   gross=3209.00033, costs=1075.61821, s12 net=3241.00753
-  // 2025-12..2026-06: net=1080.94744, closed=200, forced=4, win=42.00%, exp=5.404737, PF=1.345, DD=0.73%, Sharpe=2.906
-  //   gross=1401.36670, costs=320.41925, s12 net=-502.57839
+  // 2023-07..2024-06: net=-389.53754, closed=365, forced=1, win=35.89%, exp=-1.067226, PF=0.930, DD=1.68%, Sharpe=-0.616
+  // 2024-07..2025-06: net=2409.67771, closed=340, forced=3, win=42.65%, exp=7.087287, PF=1.476, DD=1.03%, Sharpe=2.312
+  // 2023-07..2025-06 pooled: net=2020.14017, closed=705, forced=4, win=39.15%, exp=2.865447, PF=1.190, DD=0.84%, Sharpe=1.073
+  //   gross=3123.90457, costs=1103.76440, s12 net=3133.80107
+  // 2025-12..2026-06: net=1013.82246, closed=202, forced=4, win=41.09%, exp=5.018923, PF=1.320, DD=0.78%, Sharpe=2.680
+  //   gross=1337.00181, costs=323.17935, s12 net=-523.27839
   val s12_optimized = TestStrategy(
     indicator = Indicator.compositeAnyOf(
       Indicator.TrendChangeDetection(source = ValueSource.HLC3, transformation = ValueTransformation.IchimokuKijunSen(length = 11)),
@@ -1339,10 +1345,10 @@ object TestStrategy {
   // In the Dukascopy promotion run against the previous s6_optimized, December–June net rose to 1000.26582 from 663.08878 and
   // pooled net fell to 5787.60378 from 6242.07098.
   // Oanda batch (100 candles)
-  // 2023-07..2024-06: net=3429.30920, closed=431, forced=0, win=69.84%, exp=7.956634, PF=1.854, DD=0.93%, Sharpe=4.536
-  // 2024-07..2025-06: net=2530.03453, closed=395, forced=4, win=67.09%, exp=6.405151, PF=1.596, DD=1.25%, Sharpe=2.657
-  // 2023-07..2025-06 pooled: net=5959.34373, closed=826, forced=4, win=68.52%, exp=7.214702, PF=1.721, DD=0.62%, Sharpe=3.515
-  // 2025-12..2026-06: net=712.71376, closed=227, forced=1, win=69.16%, exp=3.139708, PF=1.239, DD=2.25%, Sharpe=1.133
+  // 2023-07..2024-06: net=3456.77957, closed=433, forced=0, win=69.52%, exp=7.983325, PF=1.863, DD=0.93%, Sharpe=4.612
+  // 2024-07..2025-06: net=2445.51759, closed=397, forced=4, win=67.00%, exp=6.159994, PF=1.567, DD=1.25%, Sharpe=2.570
+  // 2023-07..2025-06 pooled: net=5902.29716, closed=830, forced=4, win=68.31%, exp=7.111201, PF=1.710, DD=0.62%, Sharpe=3.483
+  // 2025-12..2026-06: net=724.07501, closed=227, forced=1, win=68.72%, exp=3.189758, PF=1.244, DD=2.25%, Sharpe=1.151
   val s6_optimized = TestStrategy(
     indicator = Indicator.compositeAnyOf(
       Indicator
@@ -1430,14 +1436,14 @@ object TestStrategy {
   // Selection vs s6_optimized. Net difference +470.15 (required 120.00), drawdown +0.12 pp,
   // winning months 2/4, and cost-stressed net difference +486.19.
   // Trial-v1 retained the base. The optimisation used Oanda test data with 100 candles.
-  // 2023-07..2024-06: net=2823.88678, closed=351, forced=5, win=68.38%, exp=8.045261, PF=1.474, DD=1.58%, Sharpe=2.142
-  // 2024-07..2025-06: net=2031.33132, closed=333, forced=4, win=67.57%, exp=6.100094, PF=1.339, DD=1.75%, Sharpe=1.548
-  // 2023-07..2025-06 pooled: net=4855.21810, closed=684, forced=9, win=67.98%, exp=7.098272, PF=1.406, DD=0.87%, Sharpe=1.883
-  //   gross=5924.85147, costs=1069.63337
-  // 2025-12..2026-06: net=1431.86684, closed=188, forced=1, win=71.81%, exp=7.616313, PF=1.465, DD=1.73%, Sharpe=2.078
-  //   gross=1737.65306, costs=305.78622
-  // Oanda batch net change vs s6_optimized at 100 candles. First year -605.42, second year -498.70,
-  // pooled -1104.13, and December–June +719.15.
+  // 2023-07..2024-06: net=3088.52068, closed=356, forced=5, win=69.10%, exp=8.675620, PF=1.531, DD=1.55%, Sharpe=2.348
+  // 2024-07..2025-06: net=1915.16754, closed=332, forced=4, win=67.17%, exp=5.768577, PF=1.319, DD=1.75%, Sharpe=1.501
+  // 2023-07..2025-06 pooled: net=5003.68822, closed=688, forced=9, win=68.17%, exp=7.272803, PF=1.423, DD=0.87%, Sharpe=1.958
+  //   gross=6078.85127, costs=1075.16305
+  // 2025-12..2026-06: net=1351.16465, closed=188, forced=1, win=71.81%, exp=7.187046, PF=1.428, DD=1.73%, Sharpe=2.158
+  //   gross=1656.95523, costs=305.79058
+  // Oanda batch net change vs s6_optimized at 100 candles. First year -368.26, second year -530.35,
+  // pooled -898.61, and December–June +627.09.
   val s6_optimized_v25 = s6_optimized.copy(
     indicator = Indicator.compositeAnyOf(
       Indicator.TrendChangeDetection(
@@ -1467,14 +1473,14 @@ object TestStrategy {
   // Selection vs s6_optimized. Net difference +80.25 (required 120.00), drawdown +0.21 pp,
   // winning months 2/4, and cost-stressed net difference +76.04.
   // Trial-v1 retained the base. The optimisation used Oanda test data with 100 candles.
-  // 2023-07..2024-06: net=3157.20980, closed=437, forced=1, win=69.34%, exp=7.224736, PF=1.757, DD=0.85%, Sharpe=4.416
-  // 2024-07..2025-06: net=2771.75795, closed=403, forced=4, win=66.75%, exp=6.877811, PF=1.657, DD=1.25%, Sharpe=3.192
-  // 2023-07..2025-06 pooled: net=5928.96775, closed=840, forced=5, win=68.10%, exp=7.058295, PF=1.706, DD=0.62%, Sharpe=3.812
-  //   gross=7242.63997, costs=1313.67222
-  // 2025-12..2026-06: net=1093.70654, closed=223, forced=1, win=69.06%, exp=4.904514, PF=1.388, DD=2.36%, Sharpe=1.490
-  //   gross=1451.55926, costs=357.85272
-  // Oanda batch net change vs s6_optimized at 100 candles. First year -272.10, second year +241.72,
-  // pooled -30.38, and December–June +380.99.
+  // 2023-07..2024-06: net=3237.18017, closed=440, forced=1, win=70.00%, exp=7.357228, PF=1.779, DD=0.85%, Sharpe=4.562
+  // 2024-07..2025-06: net=2686.34101, closed=405, forced=4, win=66.67%, exp=6.632941, PF=1.627, DD=1.25%, Sharpe=3.111
+  // 2023-07..2025-06 pooled: net=5923.52117, closed=845, forced=5, win=68.40%, exp=7.010084, PF=1.702, DD=0.62%, Sharpe=3.821
+  //   gross=7244.76756, costs=1321.24638
+  // 2025-12..2026-06: net=1045.15022, closed=222, forced=1, win=68.02%, exp=4.707884, PF=1.369, DD=2.36%, Sharpe=1.405
+  //   gross=1401.84979, costs=356.69957
+  // Oanda batch net change vs s6_optimized at 100 candles. First year -219.60, second year +240.82,
+  // pooled +21.22, and December–June +321.08.
   val s6_optimized_v28 = s6_optimized.copy(
     indicator = Indicator.compositeAnyOf(
       Indicator.TrendChangeDetection(
@@ -1507,10 +1513,10 @@ object TestStrategy {
   //   - costs as a share of gross profit is 0.606, required <= 0.400
   //   - profitable datasets is 0.500, required >= 0.667
   // Oanda batch (100 candles)
-  // 2023-07..2024-06: net=649.43802, closed=950, forced=6, win=36.21%, exp=0.683619, PF=1.045, DD=4.79%, Sharpe=0.280
-  // 2024-07..2025-06: net=4007.00621, closed=926, forced=6, win=38.77%, exp=4.327221, PF=1.293, DD=2.18%, Sharpe=2.224
-  // 2023-07..2025-06 pooled: net=4656.44423, closed=1876, forced=12, win=37.47%, exp=2.482113, PF=1.166, DD=2.40%, Sharpe=1.071
-  // 2025-12..2026-06: net=1925.05227, closed=574, forced=6, win=38.68%, exp=3.353750, PF=1.232, DD=1.62%, Sharpe=1.903
+  // 2023-07..2024-06: net=490.73019, closed=985, forced=6, win=35.84%, exp=0.498203, PF=1.033, DD=5.18%, Sharpe=0.213
+  // 2024-07..2025-06: net=4163.70621, closed=945, forced=6, win=38.62%, exp=4.406038, PF=1.303, DD=2.30%, Sharpe=2.546
+  // 2023-07..2025-06 pooled: net=4654.43639, closed=1930, forced=12, win=37.20%, exp=2.411625, PF=1.163, DD=2.60%, Sharpe=1.084
+  // 2025-12..2026-06: net=1995.26628, closed=576, forced=6, win=38.72%, exp=3.464004, PF=1.241, DD=1.61%, Sharpe=1.997
   val s2_optimized = TestStrategy(
     indicator = Indicator.compositeAnyOf(
       Indicator.LinesCrossing(
@@ -1575,14 +1581,14 @@ object TestStrategy {
   // Price stop added during family consolidation. The exit checks the raw close against entry at 14 times current ATR(14).
   // The 2026-12-09 stop study and its original comparison are recorded in commit 3227ecff.
   // Oanda batch with price stop (100 candles)
-  // 2023-07..2024-06: net=1575.88356, closed=375, forced=2, win=61.07%, exp=4.202356, PF=1.313, DD=0.71%, Sharpe=2.715
-  // 2024-07..2025-06: net=2988.24163, closed=385, forced=2, win=65.97%, exp=7.761667, PF=1.670, DD=0.94%, Sharpe=3.122
-  // 2023-07..2025-06 pooled: net=4564.12519, closed=760, forced=4, win=63.55%, exp=6.005428, PF=1.481, DD=0.48%, Sharpe=2.850
-  //   gross=5755.01166, costs=1190.88648
-  // 2025-12..2026-06: net=1072.19069, closed=236, forced=1, win=62.71%, exp=4.543181, PF=1.360, DD=0.82%, Sharpe=2.686
-  //   gross=1450.40288, costs=378.21219
-  // Net change vs the same strategy without the stop. First year -231.67, second year +193.02,
-  // pooled -38.65, and December–June -3.41.
+  // 2023-07..2024-06: net=1068.91193, closed=377, forced=2, win=60.21%, exp=2.835310, PF=1.202, DD=1.10%, Sharpe=1.656
+  // 2024-07..2025-06: net=3211.30234, closed=394, forced=2, win=65.99%, exp=8.150514, PF=1.711, DD=0.94%, Sharpe=3.049
+  // 2023-07..2025-06 pooled: net=4280.21427, closed=771, forced=4, win=63.17%, exp=5.551510, PF=1.436, DD=0.55%, Sharpe=2.349
+  //   gross=5488.37434, costs=1208.16007
+  // 2025-12..2026-06: net=1251.38748, closed=239, forced=1, win=63.60%, exp=5.235931, PF=1.432, DD=0.82%, Sharpe=3.723
+  //   gross=1633.94850, costs=382.56101
+  // Net change vs the same strategy without the stop. First year -308.31, second year +218.19,
+  // pooled -90.12, and December–June -3.41.
   val s5_optimized_v3 = TestStrategy(
     indicator = Indicator.compositeAnyOf(
       Indicator.TrendChangeDetection(
@@ -1628,14 +1634,14 @@ object TestStrategy {
   // Base retained under trial-v1. Diagnostic reference for batch evaluation.
   // Price stop added during family consolidation. The exit checks the raw close against entry at 14 times current ATR(14).
   // Oanda batch with price stop (150 candles)
-  // 2023-07..2024-06: net=334.13226, closed=393, forced=2, win=59.54%, exp=0.850209, PF=1.056, DD=0.96%, Sharpe=0.540
-  // 2024-07..2025-06: net=1999.17236, closed=395, forced=2, win=65.32%, exp=5.061196, PF=1.384, DD=1.07%, Sharpe=2.562
-  // 2023-07..2025-06 pooled: net=2333.30462, closed=788, forced=4, win=62.44%, exp=2.961046, PF=1.209, DD=0.54%, Sharpe=1.587
-  //   gross=3567.86244, costs=1234.55782
-  // 2025-12..2026-06: net=927.80746, closed=245, forced=1, win=62.45%, exp=3.786969, PF=1.281, DD=0.82%, Sharpe=3.041
-  //   gross=1319.69191, costs=391.88446
-  // Net change vs the same strategy without the stop. First year -377.35, second year +7.00,
-  // pooled -370.35, and December–June +35.08.
+  // 2023-07..2024-06: net=513.83420, closed=401, forced=2, win=60.35%, exp=1.281382, PF=1.087, DD=1.09%, Sharpe=0.784
+  // 2024-07..2025-06: net=1974.15751, closed=397, forced=2, win=64.99%, exp=4.972689, PF=1.375, DD=1.07%, Sharpe=2.496
+  // 2023-07..2025-06 pooled: net=2487.99172, closed=798, forced=4, win=62.66%, exp=3.117784, PF=1.222, DD=0.54%, Sharpe=1.669
+  //   gross=3738.34104, costs=1250.34932
+  // 2025-12..2026-06: net=1170.90597, closed=246, forced=1, win=63.42%, exp=4.759780, PF=1.379, DD=0.82%, Sharpe=3.454
+  //   gross=1564.38058, costs=393.47460
+  // Net change vs the same strategy without the stop. First year -346.55, second year +7.00,
+  // pooled -339.55, and December–June +70.28.
   val s5_optimized_v19 = TestStrategy(
     indicator = Indicator.compositeAnyOf(
       Indicator.TrendChangeDetection(

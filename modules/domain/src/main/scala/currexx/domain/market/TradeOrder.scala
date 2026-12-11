@@ -52,7 +52,10 @@ final case class OpenedTradeOrder(
     openPrice: BigDecimal,
     currentPrice: BigDecimal,
     volume: BigDecimal,
-    profit: BigDecimal
+    profit: BigDecimal,
+    // The broker's trades that make up the position, which tell it apart from a later one on the same pair.
+    // Empty when the broker does not report them.
+    tradeIds: List[String] = Nil
 )
 
 final case class OrderExecution(
@@ -73,12 +76,15 @@ enum OrderPlacementResult:
   case FilledWithoutExecution(brokerOrderId: Option[String])
   case Pending(ref: OrderRef)
   case Cancelled(reason: String)
+  // The broker refused the order only because the market is closed, so nothing was filled and the same order can be sent again
+  case MarketClosed
   case NoPosition
 
   def status: OrderPlacementStatus = this match
     case Filled(_) | FilledWithoutExecution(_) => OrderPlacementStatus.Success
     case Pending(_)                            => OrderPlacementStatus.Pending
     case Cancelled(reason)                     => OrderPlacementStatus.Cancelled(reason)
+    case MarketClosed                          => OrderPlacementStatus.MarketClosed
     case NoPosition                            => OrderPlacementStatus.NoPosition
 
   def executions: List[OrderExecution] = this match
@@ -92,12 +98,14 @@ enum OrderPlacementStatus derives ConfiguredCodec:
   case Success
   case Pending
   case NoPosition
+  case MarketClosed
   case Cancelled(reason: String)
 
 object OrderPlacementStatus:
   given Configuration = Configuration.default
     .withDiscriminator("kind")
     .withTransformConstructorNames {
-      case "NoPosition" => "noPosition"
-      case other        => other.toLowerCase
+      case "NoPosition"   => "noPosition"
+      case "MarketClosed" => "marketClosed"
+      case other          => other.toLowerCase
     }

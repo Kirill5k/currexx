@@ -12,6 +12,8 @@ object Trades {
 
   lazy val broker = BrokerParameters.Oanda("key", true, "account")
 
+  lazy val account = broker.account
+
   lazy val order = TradeOrderPlacement(
     Users.uid,
     TradeOrder.Enter(TradeOrder.Position.Buy, Markets.gbpeur, Markets.priceRange.close, BigDecimal(0.1)),
@@ -34,6 +36,7 @@ object Trades {
     openPrice = Markets.priceRange.close,
     currentPrice = Markets.priceRange.close,
     volume = BigDecimal(0.1),
-    profit = BigDecimal(100)
+    profit = BigDecimal(100),
+    tradeIds = List("43")
   )
 }

@@ -19,10 +19,27 @@ import java.time.Instant
 import scala.collection.mutable.ListBuffer
 import scala.concurrent.duration.*
 
-final private[services] case class ExecutionInput(data: MarketTimeSeriesData, mark: MarketMark, window: DataWindow, time: Instant)
+// What the simulator sees while the market is closed after the signal bar: that bar's own prices, at the time it was fetched
+final private[services] case class ClosureInput(data: MarketTimeSeriesData, time: Instant)
+
+final private[services] case class ExecutionInput(
+    data: MarketTimeSeriesData,
+    mark: MarketMark,
+    window: DataWindow,
+    time: Instant,
+    // Present when the market was closed between the signal bar and the execution bar
+    closure: Option[ClosureInput] = None
+)
 
 private[services] object ExecutionInput:
   val fetchTimeOffset: FiniteDuration = 100.seconds
+
+  // The execution bar normally opens when the signal bar ends. A later open means the market was closed in between,
+  // so the signal bar is evaluated at its own end and its orders wait for the execution bar.
+  def from(signalData: MarketTimeSeriesData, currentData: MarketTimeSeriesData): ExecutionInput =
+    val signalBarEnd = signalData.latestTime.plus(signalData.interval.toDuration)
+    val closure = Option.when(currentData.latestTime.isAfter(signalBarEnd))(ClosureInput(signalData, signalBarEnd.plus(fetchTimeOffset)))
+    from(currentData).copy(closure = closure)
 
   def from(currentData: MarketTimeSeriesData): ExecutionInput =
     val currentBar    = currentData.prices.head
@@ -47,7 +64,8 @@ final class ApplicationState[F[_]](
     val dataWindowRef: Ref[F, Option[DataWindow]],
     val dispatcherQueue: Queue[F, Action],
     val userIdRef: Ref[F, UserId],
-    val brokerPositionsRef: Ref[F, Map[CurrencyPair, OpenedTradeOrder]]
+    val brokerPositionsRef: Ref[F, Map[CurrencyPair, OpenedTradeOrder]],
+    val marketOpenRef: Ref[F, Boolean]
 )(using F: MonadThrow[F]) {
 
   // The simulator clock includes a fetch delay; accounting uses the open at which the order actually filled.
@@ -66,6 +84,16 @@ final class ApplicationState[F[_]](
       _ <- dataRef.set(Some(input.data))
       _ <- clockRef.set(Some(input.time))
       _ <- dataWindowRef.update(_.fold(Some(input.window))(window => Some(window.union(input.window))))
+      _ <- marketOpenRef.set(true)
+    yield ()
+
+  // Stages the signal bar on its own, with the market closed: its close was already marked when it was the execution bar,
+  // and no order can fill until the next bar opens.
+  private[services] def prepareClosure(input: ClosureInput): F[Unit] =
+    for
+      _ <- dataRef.set(Some(input.data))
+      _ <- clockRef.set(Some(input.time))
+      _ <- marketOpenRef.set(false)
     yield ()
 
   def reset(newSettings: TestSettings): F[Unit] =
@@ -84,6 +112,7 @@ final class ApplicationState[F[_]](
       _ <- dispatcherQueue.tryTakeN(None).void
       _ <- userIdRef.set(newSettings.userId)
       _ <- brokerPositionsRef.set(Map.empty)
+      _ <- marketOpenRef.set(true)
     yield ()
 }
 
@@ -104,6 +133,7 @@ object ApplicationState {
       tradeOrdersRef   <- Ref.of[F, ListBuffer[TradeOrderPlacement]](ListBuffer.empty)
       userIdRef        <- Ref.of[F, UserId](settings.userId)
       brokerPositions  <- Ref.of[F, Map[CurrencyPair, OpenedTradeOrder]](Map.empty)
+      marketOpenRef    <- Ref.of[F, Boolean](true)
     yield ApplicationState[F](
       marketStateRef = marketStateRef,
       configurationRef = configurationRef,
@@ -115,6 +145,7 @@ object ApplicationState {
       dataWindowRef = dataWindowRef,
       dispatcherQueue = dispatcherQueue,
       userIdRef = userIdRef,
-      brokerPositionsRef = brokerPositions
+      brokerPositionsRef = brokerPositions,
+      marketOpenRef = marketOpenRef
     )
 }

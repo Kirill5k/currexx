@@ -34,7 +34,9 @@ object Application extends IOApp.Simple:
         _      <- Resources.make[IO](config).use { res =>
           for
             _               <- logger.info(s"starting currexx-core ${sys.env.getOrElse("VERSION", "")}")
-            dispatcher      <- ActionDispatcher.make[IO].flatTap(_.dispatch(Action.RescheduleAllMonitors))
+            dispatcher      <- ActionDispatcher.make[IO]
+            _               <- dispatcher.dispatch(Action.RescheduleAllMonitors)
+            _               <- dispatcher.dispatch(Action.ResumePendingOrders)
             clients         <- Clients.make[IO](config.clients, res.fs2Backend) <* logger.info("created clients")
             health          <- Health.make[IO] <* logger.info("created health")
             auth            <- Auth.make(config.auth, res.mongo, dispatcher) <* logger.info("created auth")

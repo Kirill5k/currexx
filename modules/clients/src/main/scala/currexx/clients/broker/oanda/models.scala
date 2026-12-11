@@ -45,9 +45,10 @@ final private[oanda] case class OpenPositionResponse(
 
   def toResult(clientOrderId: String): OrderPlacementResult =
     (orderCancelTransaction, orderFillTransaction) match
-      case (Some(cancel), _)  => OrderPlacementResult.Cancelled(cancel.reason)
-      case (None, Some(fill)) => OrderPlacementResult.filled(fill.toExecution)
-      case (None, None)       => OrderPlacementResult.Pending(OrderRef(clientOrderId, Some(orderCreateTransaction.id)))
+      case _ if isMarketHalted => OrderPlacementResult.MarketClosed
+      case (Some(cancel), _)   => OrderPlacementResult.Cancelled(cancel.reason)
+      case (None, Some(fill))  => OrderPlacementResult.filled(fill.toExecution)
+      case (None, None)        => OrderPlacementResult.Pending(OrderRef(clientOrderId, Some(orderCreateTransaction.id)))
 
 final private[oanda] case class OrderTransaction(
     id: String,
@@ -167,7 +168,8 @@ final private[oanda] case class Position(
         currentPrice = side.averagePrice.getOrElse(BigDecimal(0)) +
           Option.when(side.units != 0)(side.unrealizedPL / side.units).getOrElse(BigDecimal(0)),
         volume = side.units.abs / LotSize,
-        profit = side.unrealizedPL
+        profit = side.unrealizedPL,
+        tradeIds = side.tradeIDs.getOrElse(Nil)
       )
     }
 }

@@ -1,6 +1,7 @@
 package currexx.core.market.db
 
 import currexx.core.market.{MarketProfile, MarketState, PositionState}
+import currexx.core.trade.PendingOrder
 import currexx.domain.market.{CurrencyPair, Interval}
 import currexx.domain.user.UserId
 import io.circe.Codec
@@ -25,7 +26,8 @@ final case class MarketStateEntity(
     configRevision: Option[Long] = None,
     interval: Option[Interval] = None,
     invalidated: Option[Set[IndicatorId]] = None,
-    sources: Option[Map[IndicatorId, Indicator]] = None
+    sources: Option[Map[IndicatorId, Indicator]] = None,
+    pendingOrder: Option[PendingOrder] = None
 ) derives Codec.AsObject:
   def toDomain: MarketState = MarketState(
     userId = UserId(userId),
@@ -42,5 +44,6 @@ final case class MarketStateEntity(
     configRevision = configRevision,
     interval = interval,
     invalidated = invalidated.getOrElse(Set.empty),
-    sources = sources.getOrElse(Map.empty)
+    sources = sources.getOrElse(Map.empty),
+    pendingOrder = pendingOrder
   )

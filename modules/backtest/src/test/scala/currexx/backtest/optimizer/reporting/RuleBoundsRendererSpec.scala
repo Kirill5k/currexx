@@ -18,17 +18,17 @@ class RuleBoundsRendererSpec extends AnyWordSpec with Matchers {
         List(Rule(TradeAction.OpenLong, Rule.Condition.ValueIs(ValueRole.Momentum, Rule.Operator.GreaterThan, 50.0))),
         List(Rule(TradeAction.ClosePosition, Rule.Condition.Not(Rule.Condition.PositionOpenFor(2.hours))))
       )
-      val level = RuleTarget.At(RuleParameterPath(RulePath(RuleList.Open, 0), RuleParameter.Level), template)
+      val level    = RuleTarget.At(RuleParameterPath(RulePath(RuleList.Open, 0), RuleParameter.Level), template)
       val duration = RuleTarget.At(RuleParameterPath(RulePath(RuleList.Close, 0, Vector(0)), RuleParameter.Duration), template)
-      val bounds = RuleParameterBounds(
+      val bounds   = RuleParameterBounds(
         numeric = ListMap(
           RuleTarget.AtrStop -> RuleParameterBounds.DoubleRange(0.5, 20.0, 0.5),
-          level -> RuleParameterBounds.DoubleRange(20.0, 80.0, 1.0)
+          level              -> RuleParameterBounds.DoubleRange(20.0, 80.0, 1.0)
         ),
         durations = ListMap(
-          RuleTarget.TrendAge -> RuleParameterBounds.DurationRange(0.hours, 2.days, 1.hour),
+          RuleTarget.TrendAge    -> RuleParameterBounds.DurationRange(0.hours, 2.days, 1.hour),
           RuleTarget.HoldingTime -> RuleParameterBounds.DurationRange(1.hour, 12.hours, 1.hour),
-          duration -> RuleParameterBounds.DurationRange(30.minutes, 4.hours, 30.minutes)
+          duration               -> RuleParameterBounds.DurationRange(30.minutes, 4.hours, 30.minutes)
         )
       )
       val expected = parse(s"""{
@@ -46,10 +46,14 @@ class RuleBoundsRendererSpec extends AnyWordSpec with Matchers {
       }""")
       val rendered = RuleBoundsRenderer.json(bounds)
       Right(rendered) mustBe expected
-      RuleBoundsRenderer.json(bounds.copy(
-        numeric = ListMap.from(bounds.numeric.toList.reverse),
-        durations = ListMap.from(bounds.durations.toList.reverse)
-      )).noSpaces mustBe rendered.noSpaces
+      RuleBoundsRenderer
+        .json(
+          bounds.copy(
+            numeric = ListMap.from(bounds.numeric.toList.reverse),
+            durations = ListMap.from(bounds.durations.toList.reverse)
+          )
+        )
+        .noSpaces mustBe rendered.noSpaces
     }
 
     "retain both empty bounds collections" in {

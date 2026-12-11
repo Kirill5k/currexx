@@ -149,8 +149,10 @@ final private class LiveOandaBrokerClient[F[_]](
                   closeOutcome(position.instrument, request, res)
             }
           }
-        case Right(res) => closeOutcome(position.instrument, request, res)
-        case Left(err)  => handleError("close-position", err)
+        // Still halted after the short retries: the market is closed rather than paused, so the caller decides when to try again
+        case Right(res) if res.isMarketHalted => F.pure(OrderPlacementResult.MarketClosed)
+        case Right(res)                       => closeOutcome(position.instrument, request, res)
+        case Left(err)                        => handleError("close-position", err)
     }
   }
 
@@ -180,8 +182,9 @@ final private class LiveOandaBrokerClient[F[_]](
         logger.error(s"$name-client/json-parsing: filled with an unparseable order fill: ${error.getMessage}\n$body") >>
           F.pure(OrderPlacementResult.FilledWithoutExecution(fills.toList.flatMap(_("orderID").flatMap(_.asString)).headOption))
 
+  // Logged at info: a halted order is sent again for as long as the market stays closed, and every warning is forwarded as a notification
   private def retryAfterMarketHalt[A](instrument: String, attempt: Int)(retry: => F[A]): F[A] =
-    logger.warn(s"$name-client/$instrument: MARKET_HALTED, retrying in 3 minutes (retry ${attempt + 1}/$maxMarketHaltRetries)") >>
+    logger.info(s"$name-client/$instrument: MARKET_HALTED, retrying in 3 minutes (retry ${attempt + 1}/$maxMarketHaltRetries)") >>
       clock.sleep(3.minutes) >> retry
 
   private def openPosition(

@@ -18,7 +18,7 @@ object PeriodSimulation:
     def loop(previous: MarketTimeSeriesData, remaining: List[MarketTimeSeriesData]): F[OrderStats] =
       remaining match
         case current :: rest =>
-          services.processBar(previous, ExecutionInput.from(current), signalDetector).flatMap(_ => loop(current, rest))
+          services.processBar(previous, ExecutionInput.from(previous, current), signalDetector).flatMap(_ => loop(current, rest))
         case Nil => services.getOrderStats(riskSettings)
 
     data match
@@ -33,7 +33,7 @@ object PeriodSimulation:
   private[backtest] def prepare(data: List[MarketTimeSeriesData]): Either[IllegalArgumentException, Prepared] =
     data match
       case first :: (rest @ _ :: _) =>
-        val steps = data.lazyZip(rest).map((signal, current) => signal -> ExecutionInput.from(current))
+        val steps = data.lazyZip(rest).map((signal, current) => signal -> ExecutionInput.from(signal, current))
         Right(new Prepared(first.currencyPair, steps))
       case _ => Left(new IllegalArgumentException("Insufficient market-data windows for priming and execution"))
 

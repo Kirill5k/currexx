@@ -1,5 +1,6 @@
 package currexx.core.market
 
+import currexx.core.trade.PendingOrder
 import currexx.domain.market.{CurrencyPair, Interval, TradeOrder}
 import currexx.domain.signal.{Indicator, IndicatorId}
 import currexx.domain.user.UserId
@@ -38,7 +39,10 @@ final case class MarketState(
     configRevision: Option[Long] = None,
     interval: Option[Interval] = None,
     invalidated: Set[IndicatorId] = Set.empty,
-    sources: Map[IndicatorId, Indicator] = Map.empty
+    sources: Map[IndicatorId, Indicator] = Map.empty,
+    // An order the broker has not confirmed yet. It is sent again until it is, and it is cleared by the write that applies
+    // the placement made for it, or discarded when it can no longer be sent.
+    pendingOrder: Option[PendingOrder] = None
 ) derives Codec.AsObject:
   def adjustForMarketClosure(gap: FiniteDuration, reopenedAt: Instant): MarketState =
     copy(

@@ -11,7 +11,7 @@ import currexx.core.market.db.MarketStateRepository
 import currexx.core.signal.SignalBatch
 import currexx.core.settings.{StrategyConfiguration, StrategyRuntime}
 import currexx.core.settings.db.SettingsRepository
-import currexx.core.trade.BrokerPosition
+import currexx.core.trade.{BrokerPosition, PendingOrder, TradeAction, TradeOrderPlacement}
 import currexx.domain.market.{CurrencyPair, Interval, OrderExecution, TradeOrder}
 import currexx.domain.signal.{Condition, Direction, ValueRole}
 import currexx.domain.user.UserId
@@ -26,6 +26,14 @@ import scala.concurrent.duration.*
 class MarketServiceSpec extends IOWordSpec {
   given Logger[IO] = Slf4jLogger.getLogger[IO]
   given Clock[IO]  = Clock.mock[IO](Markets.ts)
+
+  private val requestedAt = Markets.ts.minusSeconds(120)
+  private val candleTime  = Markets.ts.minusSeconds(3600)
+  // The state as the rules saw it when they signalled the pending order
+  private val signalling = Markets.state.copy(lastTimeStateCandle = Some(candleTime), configRevision = Some(3L))
+
+  private def pending(action: TradeAction): PendingOrder =
+    PendingOrder(action, requestedAt, "market is closed", Trades.account, List("43"), Some(candleTime), Some(3L))
 
   "A MarketService" when {
     "clearState" should {
@@ -113,7 +121,7 @@ class MarketServiceSpec extends IOWordSpec {
 
         val result = for
           svc <- MarketService.make[IO](stateRepo, disp, Processing.fixed)
-          _   <- svc.processTradeOrderPlacement(Trades.order.copy(executions = executions, brokerPosition = brokerPosition))
+          _   <- svc.processTradeOrderPlacement(Trades.order.copy(executions = executions, brokerPosition = brokerPosition), None)
         yield ()
         result.map { _ =>
           verify(stateRepo).find(Users.uid, Markets.gbpeur)
@@ -184,19 +192,442 @@ class MarketServiceSpec extends IOWordSpec {
         }
       }
 
+      val exit = Trades.order.copy(order = TradeOrder.Exit(Markets.gbpeur, 1.3))
+
       "clear the position on exit" in {
         val (stateRepo, disp) = mocks
-        when(stateRepo.update(any[UserId], any[CurrencyPair], any[Option[PositionState]])).thenReturn(IO.unit)
+        when(stateRepo.find(any[UserId], any[CurrencyPair])).thenReturnSome(Markets.state)
+        when(stateRepo.save(any[MarketState])).thenReturnIO(true)
 
         val result = for
-          svc   <- MarketService.make[IO](stateRepo, disp, Processing.fixed)
-          state <- svc.processTradeOrderPlacement(Trades.order.copy(order = TradeOrder.Exit(Markets.gbpeur, 1.3)))
-        yield state
+          svc <- MarketService.make[IO](stateRepo, disp, Processing.fixed)
+          _   <- svc.processTradeOrderPlacement(exit, None)
+        yield ()
 
-        result.asserting { res =>
-          verify(stateRepo).update(Users.uid, Markets.gbpeur, None)
+        result.asserting { _ =>
+          verify(stateRepo).save(Markets.state.copy(currentPosition = None))
           disp.submittedActions mustBe empty
-          res mustBe ()
+        }
+      }
+
+      "leave a state that has no position unchanged by an exit" in {
+        val (stateRepo, disp) = mocks
+        when(stateRepo.find(any[UserId], any[CurrencyPair])).thenReturnSome(Markets.state.copy(currentPosition = None))
+
+        val result = for
+          svc <- MarketService.make[IO](stateRepo, disp, Processing.fixed)
+          _   <- svc.processTradeOrderPlacement(exit, None)
+        yield ()
+
+        result.asserting { _ =>
+          verify(stateRepo).find(Users.uid, Markets.gbpeur)
+          verifyNoMoreInteractions(stateRepo)
+          disp.submittedActions mustBe empty
+        }
+      }
+
+      val filled = Trades.order.copy(executions = execution, brokerPosition = long("1.15"))
+      val bought = Some(PositionState(TradeOrder.Position.Buy, filledAt, Some(BigDecimal("1.15"))))
+
+      List[(String, TradeOrderPlacement, Option[PositionState], TradeAction, Option[PositionState])](
+        ("an entry that changes the position", filled, shortAt("1.10"), TradeAction.FlipToLong, bought),
+        ("an entry that leaves the position as it was", filled, longAt("1.15"), TradeAction.FlipToLong, longAt("1.15")),
+        ("an exit that clears the position", exit, longAt("1.15"), TradeAction.ClosePosition, None),
+        ("an exit that finds the position already cleared", exit, None, TradeAction.ClosePosition, None)
+      ).foreach { case (description, placement, current, action, expected) =>
+        s"settle the pending order in the write that applies $description made for it" in {
+          val (stateRepo, disp) = mocks
+          val state             = Markets.state.copy(currentPosition = current, pendingOrder = Some(pending(action)))
+          when(stateRepo.find(any[UserId], any[CurrencyPair])).thenReturnSome(state)
+          when(stateRepo.save(any[MarketState])).thenReturnIO(true)
+
+          val result = for
+            svc <- MarketService.make[IO](stateRepo, disp, Processing.fixed)
+            _   <- svc.processTradeOrderPlacement(placement, Some(requestedAt))
+          yield ()
+
+          result.asserting { _ =>
+            verify(stateRepo).save(state.copy(currentPosition = expected, pendingOrder = None))
+            verify(stateRepo, times(1)).save(any[MarketState])
+            disp.submittedActions mustBe empty
+          }
+        }
+      }
+
+      // A placement that is delivered late must not remove an exit that was requested after it was made
+      List[(String, TradeOrderPlacement, Option[java.time.Instant], Option[PositionState])](
+        ("an entry that was not made for it", filled, None, bought),
+        ("an entry that was made for another pending order", filled, Some(requestedAt.minusSeconds(60)), bought),
+        ("an exit that was not made for it", exit, None, None),
+        ("an exit that was made for another pending order", exit, Some(requestedAt.minusSeconds(60)), None)
+      ).foreach { case (description, placement, settles, expected) =>
+        s"keep the pending order when applying $description" in {
+          val (stateRepo, disp) = mocks
+          val state = Markets.state.copy(currentPosition = shortAt("1.10"), pendingOrder = Some(pending(TradeAction.ClosePosition)))
+          when(stateRepo.find(any[UserId], any[CurrencyPair])).thenReturnSome(state)
+          when(stateRepo.save(any[MarketState])).thenReturnIO(true)
+
+          val result = for
+            svc <- MarketService.make[IO](stateRepo, disp, Processing.fixed)
+            _   <- svc.processTradeOrderPlacement(placement, settles)
+          yield ()
+
+          result.asserting { _ =>
+            verify(stateRepo).save(state.copy(currentPosition = expected))
+            verify(stateRepo, times(1)).save(any[MarketState])
+            disp.submittedActions mustBe empty
+          }
+        }
+      }
+
+      "apply the placement to the latest state when the state changes while it is being applied" in {
+        val (stateRepo, disp) = mocks
+        val read              = Markets.state.copy(version = Some(1))
+        val latest            = Markets.state.copy(version = Some(2), pendingOrder = Some(pending(TradeAction.ClosePosition)))
+        when(stateRepo.find(any[UserId], any[CurrencyPair])).thenReturn(IO.pure(Some(read)), IO.pure(Some(latest)))
+        when(stateRepo.save(any[MarketState])).thenReturn(IO.pure(false), IO.pure(true))
+
+        val result = for
+          svc <- MarketService.make[IO](stateRepo, disp, Processing.fixed)
+          _   <- svc.processTradeOrderPlacement(exit, None)
+        yield ()
+
+        result.asserting { _ =>
+          verify(stateRepo).save(read.copy(currentPosition = None))
+          verify(stateRepo).save(latest.copy(currentPosition = None))
+          disp.submittedActions mustBe empty
+        }
+      }
+    }
+
+    "storePendingOrder" should {
+      "store the order on the state and start its retries" in {
+        val (stateRepo, disp) = mocks
+        when(stateRepo.find(any[UserId], any[CurrencyPair])).thenReturnSome(Markets.state)
+        when(stateRepo.save(any[MarketState])).thenReturnIO(true)
+
+        val result = for
+          svc <- MarketService.make[IO](stateRepo, disp, Processing.fixed)
+          _   <- svc.storePendingOrder(Users.uid, Markets.gbpeur, pending(TradeAction.ClosePosition))
+        yield ()
+
+        result.asserting { _ =>
+          verify(stateRepo).save(Markets.state.copy(pendingOrder = Some(pending(TradeAction.ClosePosition))))
+          disp.submittedActions mustBe List(Action.RetryPendingOrder(Users.uid, Markets.gbpeur, requestedAt, 1))
+        }
+      }
+
+      "create the state for a pair that has none yet" in {
+        val (stateRepo, disp) = mocks
+        when(stateRepo.find(any[UserId], any[CurrencyPair])).thenReturnNone
+        when(stateRepo.save(any[MarketState])).thenReturnIO(true)
+
+        val result = for
+          svc <- MarketService.make[IO](stateRepo, disp, Processing.fixed)
+          _   <- svc.storePendingOrder(Users.uid, Markets.gbpeur, pending(TradeAction.ClosePosition))
+        yield ()
+
+        result.asserting { _ =>
+          val created = MarketState.initial(Users.uid, Markets.gbpeur, Markets.ts)
+          verify(stateRepo).save(created.copy(pendingOrder = Some(pending(TradeAction.ClosePosition))))
+          disp.submittedActions mustBe List(Action.RetryPendingOrder(Users.uid, Markets.gbpeur, requestedAt, 1))
+        }
+      }
+
+      "name the order in its retries by the time the database keeps, which has no more than milliseconds" in {
+        val (stateRepo, disp) = mocks
+        val precise           = pending(TradeAction.ClosePosition).copy(requestedAt = requestedAt.plusNanos(123456789))
+        val stored            = precise.copy(requestedAt = requestedAt.plusMillis(123))
+        when(stateRepo.find(any[UserId], any[CurrencyPair])).thenReturnSome(Markets.state)
+        when(stateRepo.save(any[MarketState])).thenReturnIO(true)
+
+        val result = for
+          svc <- MarketService.make[IO](stateRepo, disp, Processing.fixed)
+          _   <- svc.storePendingOrder(Users.uid, Markets.gbpeur, precise)
+        yield ()
+
+        result.asserting { _ =>
+          verify(stateRepo).save(Markets.state.copy(pendingOrder = Some(stored)))
+          disp.submittedActions mustBe List(Action.RetryPendingOrder(Users.uid, Markets.gbpeur, stored.requestedAt, 1))
+        }
+      }
+
+      "leave an order that already covers the request, and its retries, as they are" in {
+        val (stateRepo, disp) = mocks
+        val held              = Markets.state.copy(pendingOrder = Some(pending(TradeAction.ClosePosition)))
+        val repeated = pending(TradeAction.ClosePosition).copy(requestedAt = requestedAt.plusSeconds(300), reason = "cancelled by broker")
+        when(stateRepo.find(any[UserId], any[CurrencyPair])).thenReturnSome(held)
+
+        val result = for
+          svc <- MarketService.make[IO](stateRepo, disp, Processing.fixed)
+          _   <- svc.storePendingOrder(Users.uid, Markets.gbpeur, repeated)
+        yield ()
+
+        result.asserting { _ =>
+          verify(stateRepo).find(Users.uid, Markets.gbpeur)
+          verifyNoMoreInteractions(stateRepo)
+          disp.submittedActions mustBe empty
+        }
+      }
+
+      // The write of an earlier attempt went through, but the attempt failed before the retries were dispatched
+      "start the retries of an order that an earlier attempt to store it left without them" in {
+        val (stateRepo, disp) = mocks
+        val held              = Markets.state.copy(pendingOrder = Some(pending(TradeAction.ClosePosition)))
+        when(stateRepo.find(any[UserId], any[CurrencyPair])).thenReturnSome(held)
+
+        val result = for
+          svc <- MarketService.make[IO](stateRepo, disp, Processing.fixed)
+          _   <- svc.storePendingOrder(Users.uid, Markets.gbpeur, pending(TradeAction.ClosePosition))
+        yield ()
+
+        result.asserting { _ =>
+          verify(stateRepo).find(Users.uid, Markets.gbpeur)
+          verifyNoMoreInteractions(stateRepo)
+          disp.submittedActions mustBe List(Action.RetryPendingOrder(Users.uid, Markets.gbpeur, requestedAt, 1))
+        }
+      }
+
+      List[(String, PendingOrder, PendingOrder)](
+        ("for another action", pending(TradeAction.OpenLong), pending(TradeAction.ClosePosition)),
+        ("for other trades", pending(TradeAction.ClosePosition), pending(TradeAction.ClosePosition).copy(tradeIds = List("51"))),
+        (
+          "on another account",
+          pending(TradeAction.ClosePosition),
+          pending(TradeAction.ClosePosition).copy(account = Trades.account.copy(id = "another"))
+        )
+      ).foreach { case (description, heldOrder, requested) =>
+        s"replace an order $description and start the retries of the new one" in {
+          val (stateRepo, disp) = mocks
+          val held              = signalling.copy(pendingOrder = Some(heldOrder))
+          val replacement       = requested.copy(requestedAt = requestedAt.plusSeconds(300))
+          when(stateRepo.find(any[UserId], any[CurrencyPair])).thenReturnSome(held)
+          when(stateRepo.save(any[MarketState])).thenReturnIO(true)
+
+          val result = for
+            svc <- MarketService.make[IO](stateRepo, disp, Processing.fixed)
+            _   <- svc.storePendingOrder(Users.uid, Markets.gbpeur, replacement)
+          yield ()
+
+          result.asserting { _ =>
+            verify(stateRepo).save(held.copy(pendingOrder = Some(replacement)))
+            disp.submittedActions mustBe List(Action.RetryPendingOrder(Users.uid, Markets.gbpeur, replacement.requestedAt, 1))
+          }
+        }
+      }
+
+      List(TradeAction.OpenLong, TradeAction.FlipToShort).foreach { action =>
+        s"store ${action.print} while the state has the candle and the configuration that signalled it" in {
+          val (stateRepo, disp) = mocks
+          when(stateRepo.find(any[UserId], any[CurrencyPair])).thenReturnSome(signalling)
+          when(stateRepo.save(any[MarketState])).thenReturnIO(true)
+
+          val result = for
+            svc <- MarketService.make[IO](stateRepo, disp, Processing.fixed)
+            _   <- svc.storePendingOrder(Users.uid, Markets.gbpeur, pending(action))
+          yield ()
+
+          result.asserting { _ =>
+            verify(stateRepo).save(signalling.copy(pendingOrder = Some(pending(action))))
+            disp.submittedActions mustBe List(Action.RetryPendingOrder(Users.uid, Markets.gbpeur, requestedAt, 1))
+          }
+        }
+      }
+
+      // The request is delivered after the evaluation that made it, by which time the state may have moved on
+      List[(String, MarketState)](
+        ("has a newer candle", signalling.copy(lastTimeStateCandle = Some(candleTime.plusSeconds(3600)))),
+        ("has another configuration", signalling.copy(configRevision = Some(4L))),
+        ("was cleared", MarketState.initial(Users.uid, Markets.gbpeur, Markets.ts))
+      ).foreach { case (description, current) =>
+        s"not store an entry when the state $description" in {
+          val (stateRepo, disp) = mocks
+          when(stateRepo.find(any[UserId], any[CurrencyPair])).thenReturnSome(current)
+
+          val result = for
+            svc <- MarketService.make[IO](stateRepo, disp, Processing.fixed)
+            _   <- svc.storePendingOrder(Users.uid, Markets.gbpeur, pending(TradeAction.OpenLong))
+          yield ()
+
+          result.asserting { _ =>
+            verify(stateRepo).find(Users.uid, Markets.gbpeur)
+            verifyNoMoreInteractions(stateRepo)
+            disp.submittedActions mustBe empty
+          }
+        }
+
+        s"store only the exit of a flip when the state $description" in {
+          val (stateRepo, disp) = mocks
+          when(stateRepo.find(any[UserId], any[CurrencyPair])).thenReturnSome(current)
+          when(stateRepo.save(any[MarketState])).thenReturnIO(true)
+
+          val result = for
+            svc <- MarketService.make[IO](stateRepo, disp, Processing.fixed)
+            _   <- svc.storePendingOrder(Users.uid, Markets.gbpeur, pending(TradeAction.FlipToLong))
+          yield ()
+
+          result.asserting { _ =>
+            verify(stateRepo).save(current.copy(pendingOrder = Some(pending(TradeAction.ClosePosition))))
+            disp.submittedActions mustBe List(Action.RetryPendingOrder(Users.uid, Markets.gbpeur, requestedAt, 1))
+          }
+        }
+      }
+    }
+
+    "discardPendingOrder" should {
+      "remove the order that it names" in {
+        val (stateRepo, disp) = mocks
+        val held              = Markets.state.copy(pendingOrder = Some(pending(TradeAction.OpenLong)))
+        when(stateRepo.find(any[UserId], any[CurrencyPair])).thenReturnSome(held)
+        when(stateRepo.save(any[MarketState])).thenReturnIO(true)
+
+        val result = for
+          svc <- MarketService.make[IO](stateRepo, disp, Processing.fixed)
+          _   <- svc.discardPendingOrder(Users.uid, Markets.gbpeur, requestedAt)
+        yield ()
+
+        result.asserting { _ =>
+          verify(stateRepo).save(held.copy(pendingOrder = None))
+          disp.submittedActions mustBe empty
+        }
+      }
+
+      List[(String, Option[PendingOrder])](
+        ("holds another order", Some(pending(TradeAction.ClosePosition).copy(requestedAt = requestedAt.plusSeconds(300)))),
+        ("holds no order", None)
+      ).foreach { case (description, held) =>
+        s"change nothing when the state $description" in {
+          val (stateRepo, disp) = mocks
+          when(stateRepo.find(any[UserId], any[CurrencyPair])).thenReturnSome(Markets.state.copy(pendingOrder = held))
+
+          val result = for
+            svc <- MarketService.make[IO](stateRepo, disp, Processing.fixed)
+            _   <- svc.discardPendingOrder(Users.uid, Markets.gbpeur, requestedAt)
+          yield ()
+
+          result.asserting { _ =>
+            verify(stateRepo).find(Users.uid, Markets.gbpeur)
+            verifyNoMoreInteractions(stateRepo)
+            disp.submittedActions mustBe empty
+          }
+        }
+      }
+    }
+
+    "resumePendingOrders" should {
+      "dispatch a resume of its own for every stored order, so that each can fail and be repeated alone" in {
+        val (stateRepo, disp) = mocks
+        val closing           = Markets.state.copy(pendingOrder = Some(pending(TradeAction.ClosePosition)))
+        val later             = pending(TradeAction.FlipToShort).copy(requestedAt = requestedAt.plusSeconds(60))
+        val flipping          = Markets.state.copy(currencyPair = Markets.gbpusd, pendingOrder = Some(later))
+        val entering          = Markets.state.copy(userId = Users.uid2, pendingOrder = Some(pending(TradeAction.OpenLong)))
+        when(stateRepo.findAllWithPendingOrder).thenReturnIO(List(closing, flipping, entering))
+
+        val result = for
+          svc <- MarketService.make[IO](stateRepo, disp, Processing.fixed)
+          _   <- svc.resumePendingOrders
+        yield ()
+
+        result.asserting { _ =>
+          verify(stateRepo).findAllWithPendingOrder
+          verifyNoMoreInteractions(stateRepo)
+          disp.submittedActions mustBe List(
+            Action.ResumePendingOrder(Users.uid, Markets.gbpeur, requestedAt),
+            Action.ResumePendingOrder(Users.uid, Markets.gbpusd, later.requestedAt),
+            Action.ResumePendingOrder(Users.uid2, Markets.gbpeur, requestedAt)
+          )
+        }
+      }
+    }
+
+    "resumePendingOrder" should {
+      "restart the retries of an exit" in {
+        val (stateRepo, disp) = mocks
+        when(stateRepo.find(any[UserId], any[CurrencyPair]))
+          .thenReturnSome(Markets.state.copy(pendingOrder = Some(pending(TradeAction.ClosePosition))))
+
+        val result = for
+          svc <- MarketService.make[IO](stateRepo, disp, Processing.fixed)
+          _   <- svc.resumePendingOrder(Users.uid, Markets.gbpeur, requestedAt)
+        yield ()
+
+        result.asserting { _ =>
+          verify(stateRepo).find(Users.uid, Markets.gbpeur)
+          verifyNoMoreInteractions(stateRepo)
+          disp.submittedActions mustBe List(Action.RetryPendingOrder(Users.uid, Markets.gbpeur, requestedAt, 1))
+        }
+      }
+
+      "reduce a flip to its exit before restarting its retries" in {
+        val (stateRepo, disp) = mocks
+        val flipping          = Markets.state.copy(pendingOrder = Some(pending(TradeAction.FlipToShort)))
+        when(stateRepo.find(any[UserId], any[CurrencyPair])).thenReturnSome(flipping)
+        when(stateRepo.save(any[MarketState])).thenReturnIO(true)
+
+        val result = for
+          svc <- MarketService.make[IO](stateRepo, disp, Processing.fixed)
+          _   <- svc.resumePendingOrder(Users.uid, Markets.gbpeur, requestedAt)
+        yield ()
+
+        result.asserting { _ =>
+          verify(stateRepo).save(flipping.copy(pendingOrder = Some(pending(TradeAction.ClosePosition))))
+          disp.submittedActions mustBe List(Action.RetryPendingOrder(Users.uid, Markets.gbpeur, requestedAt, 1))
+        }
+      }
+
+      "discard an entry" in {
+        val (stateRepo, disp) = mocks
+        val entering          = Markets.state.copy(pendingOrder = Some(pending(TradeAction.OpenLong)))
+        when(stateRepo.find(any[UserId], any[CurrencyPair])).thenReturnSome(entering)
+        when(stateRepo.save(any[MarketState])).thenReturnIO(true)
+
+        val result = for
+          svc <- MarketService.make[IO](stateRepo, disp, Processing.fixed)
+          _   <- svc.resumePendingOrder(Users.uid, Markets.gbpeur, requestedAt)
+        yield ()
+
+        result.asserting { _ =>
+          verify(stateRepo).save(entering.copy(pendingOrder = None))
+          disp.submittedActions mustBe empty
+        }
+      }
+
+      List[(String, Option[PendingOrder])](
+        (
+          "an order stored since the restart, which has retries of its own",
+          Some(pending(TradeAction.FlipToShort).copy(requestedAt = Markets.ts))
+        ),
+        ("no order, the listed one having been settled", None)
+      ).foreach { case (description, held) =>
+        s"change nothing when the state holds $description" in {
+          val (stateRepo, disp) = mocks
+          when(stateRepo.find(any[UserId], any[CurrencyPair])).thenReturnSome(Markets.state.copy(pendingOrder = held))
+
+          val result = for
+            svc <- MarketService.make[IO](stateRepo, disp, Processing.fixed)
+            _   <- svc.resumePendingOrder(Users.uid, Markets.gbpeur, requestedAt)
+          yield ()
+
+          result.asserting { _ =>
+            verify(stateRepo).find(Users.uid, Markets.gbpeur)
+            verifyNoMoreInteractions(stateRepo)
+            disp.submittedActions mustBe empty
+          }
+        }
+      }
+
+      "fail when the state cannot be read, so that the resume is repeated" in {
+        val (stateRepo, disp) = mocks
+        when(stateRepo.find(any[UserId], any[CurrencyPair])).thenReturn(IO.raiseError(new RuntimeException("state could not be read")))
+
+        val result = for
+          svc <- MarketService.make[IO](stateRepo, disp, Processing.fixed)
+          _   <- svc.resumePendingOrder(Users.uid, Markets.gbpeur, requestedAt)
+        yield ()
+
+        result.attempt.asserting { res =>
+          res.left.map(_.getMessage) mustBe Left("state could not be read")
+          disp.submittedActions mustBe empty
         }
       }
     }

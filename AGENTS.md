@@ -86,6 +86,11 @@ The `Action` enum (modules/core/src/main/scala/currexx/core/common/action/Action
 - `ProcessSignals` - Handle detected signals and update market state
 - `ProcessMarketStateUpdate` - Evaluate trading rules against new state
 - `ProcessTradeOrderPlacement` - Execute trade orders through broker
+- `StorePendingOrder` - Store an order the broker did not confirm on the market state, with the account, trades, candle and configuration revision it was requested for
+- `RetryPendingOrder` - Send a stored pending order again after a delay, until the broker confirms it
+- `DiscardPendingOrder` - Remove a stored pending order that will not be sent again
+- `ResumePendingOrders` - Dispatch `ResumePendingOrder` for every stored pending order at startup
+- `ResumePendingOrder` - Restart the retries of one stored pending order
 
 The `ActionDispatcher` queues actions and the `ActionProcessor` handles them asynchronously. This serves as the main method of communication between services. Services do not talk with each other directly, instead they dispatch actions.
 

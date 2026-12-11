@@ -24,9 +24,10 @@ final case class OrderStatusEntity(
     // Optional so that statuses stored before executions were recorded still decode
     executions: Option[List[OrderExecution]]
 ) {
-  val isEnter: Boolean      = orderKind == "enter"
-  val isExit: Boolean       = orderKind == "exit"
-  val isCancelled: Boolean  = status.isInstanceOf[OrderPlacementStatus.Cancelled]
+  val isEnter: Boolean = orderKind == "enter"
+  val isExit: Boolean  = orderKind == "exit"
+  // An order refused at a closed market was not placed either, so the statistics count it with the cancellations
+  val isCancelled: Boolean  = status.isInstanceOf[OrderPlacementStatus.Cancelled] || status == OrderPlacementStatus.MarketClosed
   val isSuccess: Boolean    = status == OrderPlacementStatus.Success
   val isPending: Boolean    = status == OrderPlacementStatus.Pending
   val isNoPosition: Boolean = status == OrderPlacementStatus.NoPosition

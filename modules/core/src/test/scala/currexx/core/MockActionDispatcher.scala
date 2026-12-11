@@ -13,8 +13,9 @@ final private class MockActionDispatcher[F[_]](
     F: Monad[F]
 ) extends ActionDispatcher[F]:
 
+  // ActionProcessor handles actions concurrently, so two of them can dispatch at the same time
   override def dispatch(action: Action): F[Unit] =
-    F.unit.map(_ => submittedActions.addOne(action)).void
+    F.unit.map(_ => submittedActions.synchronized(submittedActions.addOne(action))).void
 
   override def actions: fs2.Stream[F, Action] =
     Stream.emits(submittedActions)

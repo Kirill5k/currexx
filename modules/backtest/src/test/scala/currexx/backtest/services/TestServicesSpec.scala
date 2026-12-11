@@ -2,11 +2,11 @@ package currexx.backtest.services
 
 import cats.data.NonEmptyList
 import cats.effect.IO
-import currexx.backtest.{DataWindow, MarketMark, RiskSettings, TestSettings, TransactionCosts}
+import currexx.backtest.{DataWindow, MarketMark, OrderStats, RiskSettings, TestSettings, TransactionCosts}
 import currexx.backtest.types.given
 import currexx.core.signal.{Signal, SignalDetector}
-import currexx.core.trade.{Rule, TradeAction, TradeStrategy}
-import currexx.domain.market.{CurrencyPair, Interval, MarketTimeSeriesData, PriceRange}
+import currexx.core.trade.{Rule, TradeAction, TradeOrderPlacement, TradeStrategy}
+import currexx.domain.market.{CurrencyPair, Interval, MarketTimeSeriesData, PriceRange, TradeOrder}
 import currexx.domain.signal.{Indicator, ValueRole, ValueSource, ValueTransformation}
 import currexx.domain.user.UserId
 import fs2.{Chunk, Stream}
@@ -26,6 +26,27 @@ class TestServicesSpec extends IOWordSpec {
     override def detect(uid: UserId, data: MarketTimeSeriesData)(indicator: Indicator): List[Signal] = Nil
   }
 
+  // Rules on the tracked close, so that the close of each bar decides what is sent at the open of the next one
+  private val longAbove  = Rule(TradeAction.OpenLong, Rule.Condition.ValueIs(ValueRole.Price, Rule.Operator.GreaterThan, 1.05))
+  private val shortBelow = Rule(TradeAction.OpenShort, Rule.Condition.ValueIs(ValueRole.Price, Rule.Operator.LessThan, 0.95))
+  private val closeBelow = Rule(TradeAction.ClosePosition, Rule.Condition.ValueIs(ValueRole.Price, Rule.Operator.LessThan, 0.95))
+
+  private def settingsWith(openRules: List[Rule], closeRules: List[Rule] = Nil): TestSettings =
+    TestSettings.make(pair, TradeStrategy(openRules, closeRules), List(indicator))
+
+  // The market closes when the Friday bar ends at 22:00 and reopens with the Sunday bar
+  private val fridayEnd                                                       = "2026-01-02T22:00:00Z"
+  private def friday(open: Double = 1.0, close: Double): MarketTimeSeriesData = bar("2026-01-02T21:00:00Z", open, close, Interval.H1)
+  private def sunday(open: Double, close: Double): MarketTimeSeriesData       = bar("2026-01-04T22:00:00Z", open, close, Interval.H1)
+
+  private def describe(orders: List[TradeOrderPlacement]): List[(String, BigDecimal, Instant)] =
+    orders.map { placement =>
+      val side = placement.order match
+        case enter: TradeOrder.Enter => enter.position.toString
+        case _: TradeOrder.Exit      => "Exit"
+      (side, placement.order.price, placement.time)
+    }
+
   private def bar(time: String, open: Double = 1.0, close: Double = 1.0, interval: Interval = Interval.M1): MarketTimeSeriesData =
     MarketTimeSeriesData(
       pair,
@@ -38,6 +59,14 @@ class TestServicesSpec extends IOWordSpec {
 
   private def run(services: TestServices[IO], data: List[MarketTimeSeriesData], detector: SignalDetector): IO[Unit] =
     Stream.emits(data).covary[IO].through(services.processMarketData(detector)).compile.drain
+
+  private def simulate(settings: TestSettings, data: List[MarketTimeSeriesData]): IO[(List[TradeOrderPlacement], OrderStats)] =
+    for
+      services <- TestServices.make[IO](settings)
+      _        <- run(services, data, SignalDetector.pure)
+      orders   <- services.getAllOrders
+      stats    <- services.getOrderStats(risk)
+    yield (orders, stats)
 
   "TestServices equity accounting" should {
 
@@ -225,7 +254,147 @@ class TestServicesSpec extends IOWordSpec {
     }
   }
 
+  "TestServices across a market closure" should {
+
+    "evaluate the last candle before the closure and fill its entry at the open of the first bar after it" in {
+      val prime = bar("2026-01-02T20:00:00Z", interval = Interval.H1)
+      val last  = friday(close = 1.1)
+      val first = sunday(open = 1.2, close = 1.3)
+
+      simulate(settingsWith(List(longAbove)), List(prime, last, first)).asserting { case (orders, stats) =>
+        // The entry signalled by the Friday close of 1.1 is refused there and waits for the reopen
+        describe(orders) mustBe List(("Buy", BigDecimal("1.2"), first.latestTime.plusSeconds(100)))
+        stats.completedTrades.map(t => (t.openedAt, t.entryPrice, t.closedAt, t.exitPrice)) mustBe List(
+          (first.latestTime, BigDecimal("1.2"), closeTime(first), BigDecimal("1.3"))
+        )
+        stats.totalProfit mustBe BigDecimal(1000)
+        stats.invalidOrderCount mustBe 0
+        stats.dataWindow mustBe Some(DataWindow(last.latestTime, closeTime(first)))
+      }
+    }
+
+    "fill an exit signalled at the close of the last candle at the open of the first bar after the closure" in {
+      val prime = bar("2026-01-02T19:00:00Z", close = 1.1, interval = Interval.H1)
+      val entry = bar("2026-01-02T20:00:00Z", interval = Interval.H1)
+      val last  = friday(close = 0.9)
+      val first = sunday(open = 0.8, close = 0.7)
+
+      simulate(settingsWith(List(longAbove), List(closeBelow)), List(prime, entry, last, first)).asserting { case (orders, stats) =>
+        describe(orders) mustBe List(
+          ("Buy", BigDecimal(1), entry.latestTime.plusSeconds(100)),
+          ("Exit", BigDecimal("0.8"), first.latestTime.plusSeconds(100))
+        )
+        stats.completedTrades.map(t => (t.openedAt, t.entryPrice, t.closedAt, t.exitPrice, t.forcedClosure)) mustBe List(
+          (entry.latestTime, BigDecimal(1), first.latestTime, BigDecimal("0.8"), false)
+        )
+        // The position is carried over the weekend at the Friday close and leaves at the Sunday open, not at either close
+        stats.equityCurve.find(_.time == closeTime(last)).map(_.equity) mustBe Some(BigDecimal(9000))
+        stats.equityCurve.last.equity mustBe BigDecimal(8000)
+        stats.totalProfit mustBe BigDecimal(-2000)
+        stats.invalidOrderCount mustBe 0
+      }
+    }
+
+    "open the new side of a flip at the same open that confirms its close after the closure" in {
+      val prime = bar("2026-01-02T19:00:00Z", close = 1.1, interval = Interval.H1)
+      val entry = bar("2026-01-02T20:00:00Z", interval = Interval.H1)
+      val last  = friday(close = 0.9)
+      val first = sunday(open = 0.8, close = 0.7)
+
+      simulate(settingsWith(List(longAbove, shortBelow)), List(prime, entry, last, first)).asserting { case (orders, stats) =>
+        describe(orders) mustBe List(
+          ("Buy", BigDecimal(1), entry.latestTime.plusSeconds(100)),
+          ("Exit", BigDecimal("0.8"), first.latestTime.plusSeconds(100)),
+          ("Sell", BigDecimal("0.8"), first.latestTime.plusSeconds(100))
+        )
+        stats.completedTrades.map(t => (t.position, t.entryPrice, t.exitPrice, t.forcedClosure)) mustBe List(
+          (TradeOrder.Position.Buy, BigDecimal(1), BigDecimal("0.8"), false),
+          (TradeOrder.Position.Sell, BigDecimal("0.8"), BigDecimal("0.7"), true)
+        )
+        stats.totalProfit mustBe BigDecimal(-1000)
+        stats.invalidOrderCount mustBe 0
+      }
+    }
+
+    "evaluate rules again once the order held over the closure is settled" in {
+      val prime   = bar("2026-01-02T19:00:00Z", close = 1.1, interval = Interval.H1)
+      val entry   = bar("2026-01-02T20:00:00Z", interval = Interval.H1)
+      val last    = friday(close = 0.9)
+      val first   = sunday(open = 0.8, close = 1.1)
+      val reentry = bar("2026-01-04T23:00:00Z", open = 1.2, close = 1.3, interval = Interval.H1)
+
+      simulate(settingsWith(List(longAbove), List(closeBelow)), List(prime, entry, last, first, reentry)).asserting {
+        case (orders, stats) =>
+          // Rules are not evaluated while an exit is pending, so the last entry shows that the exit no longer is
+          describe(orders) mustBe List(
+            ("Buy", BigDecimal(1), entry.latestTime.plusSeconds(100)),
+            ("Exit", BigDecimal("0.8"), first.latestTime.plusSeconds(100)),
+            ("Buy", BigDecimal("1.2"), reentry.latestTime.plusSeconds(100))
+          )
+          stats.totalProfit mustBe BigDecimal(-1000)
+          stats.invalidOrderCount mustBe 0
+      }
+    }
+
+    "send nothing at the reopen when the last candle before the closure signals no order" in {
+      val prime = bar("2026-01-02T19:00:00Z", close = 1.1, interval = Interval.H1)
+      val entry = bar("2026-01-02T20:00:00Z", interval = Interval.H1)
+      val last  = friday(close = 1.0)
+      val first = sunday(open = 0.8, close = 0.7)
+
+      simulate(settingsWith(List(longAbove), List(closeBelow)), List(prime, entry, last, first)).asserting { case (orders, stats) =>
+        describe(orders) mustBe List(("Buy", BigDecimal(1), entry.latestTime.plusSeconds(100)))
+        stats.completedTrades.map(t => (t.closedAt, t.exitPrice, t.forcedClosure)) mustBe List((closeTime(first), BigDecimal("0.7"), true))
+        stats.dataWindow mustBe Some(DataWindow(entry.latestTime, closeTime(first)))
+      }
+    }
+
+    "fill at the open of the next bar, at that bar's time, when the market stays open" in {
+      val prime = bar("2026-01-02T19:00:00Z", close = 1.1, interval = Interval.H1)
+      val entry = bar("2026-01-02T20:00:00Z", interval = Interval.H1)
+      val last  = friday(close = 0.9)
+      val next  = bar(fridayEnd, open = 0.8, close = 0.7, interval = Interval.H1)
+
+      simulate(settingsWith(List(longAbove), List(closeBelow)), List(prime, entry, last, next)).asserting { case (orders, stats) =>
+        describe(orders) mustBe List(
+          ("Buy", BigDecimal(1), entry.latestTime.plusSeconds(100)),
+          ("Exit", BigDecimal("0.8"), next.latestTime.plusSeconds(100))
+        )
+        stats.totalProfit mustBe BigDecimal(-2000)
+        stats.invalidOrderCount mustBe 0
+      }
+    }
+  }
+
   "PeriodSimulation" should {
+    "handle a closure in the data the same way in both list loops as in the stream" in {
+      val data = List(
+        bar("2026-01-02T19:00:00Z", close = 1.1, interval = Interval.H1),
+        bar("2026-01-02T20:00:00Z", interval = Interval.H1),
+        friday(close = 0.9),
+        sunday(open = 0.8, close = 0.7),
+        bar("2026-01-04T23:00:00Z", open = 0.7, close = 0.6, interval = Interval.H1)
+      )
+      val flipping = settingsWith(List(longAbove, shortBelow))
+      val detector = SignalDetector.pure
+      (for
+        services <- TestServices.make[IO](flipping)
+        expected <- PeriodSimulation.runStream(services, Stream.emits(data).covary[IO], detector, RiskSettings())
+        _        <- services.reset(flipping)
+        direct   <- PeriodSimulation.run(services, data, detector)
+        _        <- services.reset(flipping)
+        period   <- IO.fromEither(PeriodSimulation.prepare(data))
+        prepared <- PeriodSimulation.runPrepared(services, period, detector)
+      yield (expected, direct, prepared)).asserting { case (expected, direct, prepared) =>
+        expected.completedTrades.map(t => (t.position, t.openedAt, t.closedAt, t.forcedClosure)) mustBe List(
+          (TradeOrder.Position.Buy, data(1).latestTime, data(3).latestTime, false),
+          (TradeOrder.Position.Sell, data(3).latestTime, closeTime(data(4)), true)
+        )
+        direct mustBe expected
+        prepared mustBe expected
+      }
+    }
+
     "produce the same trades and equity in both list loops as in the stream" in {
       val data = List(
         bar("2026-01-31T22:00:00Z", interval = Interval.H1),
@@ -330,6 +499,81 @@ class TestServicesSpec extends IOWordSpec {
         marks mustBe List(MarketMark(BigDecimal("0.9"), closeTime(data)))
         window mustBe Some(DataWindow(data.latestTime, closeTime(data)))
       }
+    }
+
+    "stage the signal bar with the market closed, without marking it again, until the next bar is staged" in {
+      val last    = friday(close = 0.9)
+      val first   = sunday(open = 0.8, close = 0.7)
+      val closure = ClosureInput(last, Instant.parse("2026-01-02T22:01:40Z"))
+      val result  = for
+        state   <- ApplicationState.make[IO](settings)
+        _       <- state.prepareExecution(last)
+        _       <- state.prepareClosure(closure)
+        staged  <- state.dataRef.get
+        clock   <- state.clockRef.get
+        marks   <- state.marketMarksRef.get
+        window  <- state.dataWindowRef.get
+        closed  <- state.marketOpenRef.get
+        _       <- state.prepareExecution(first)
+        reopen  <- state.marketOpenRef.get
+        resumed <- state.marketMarksRef.get
+      yield (staged, clock, marks, window, closed, reopen, resumed)
+
+      result.asserting { case (staged, clock, marks, window, closed, reopen, resumed) =>
+        // Orders sent while the market is closed are priced at the real close of the bar that signalled them
+        staged mustBe Some(last)
+        clock mustBe Some(closure.time)
+        marks mustBe List(MarketMark(BigDecimal("0.9"), closeTime(last)))
+        window mustBe Some(DataWindow(last.latestTime, closeTime(last)))
+        closed mustBe false
+        reopen mustBe true
+        resumed mustBe List(MarketMark(BigDecimal("0.7"), closeTime(first)), MarketMark(BigDecimal("0.9"), closeTime(last)))
+      }
+    }
+
+    "reopen the market on reset" in {
+      val result = for
+        state  <- ApplicationState.make[IO](settings)
+        _      <- state.prepareClosure(ClosureInput(friday(close = 0.9), Instant.parse("2026-01-02T22:01:40Z")))
+        closed <- state.marketOpenRef.get
+        _      <- state.reset(settings)
+        reopen <- state.marketOpenRef.get
+      yield (closed, reopen)
+
+      result.asserting(_ mustBe (false, true))
+    }
+  }
+
+  "ExecutionInput" should {
+
+    "have no closure when the execution bar opens as the signal bar ends" in {
+      val signal  = friday(close = 0.9)
+      val current = bar(fridayEnd, open = 0.8, close = 0.7, interval = Interval.H1)
+
+      ExecutionInput.from(signal, current) mustBe ExecutionInput.from(current)
+      ExecutionInput.from(current).closure mustBe None
+    }
+
+    "have no closure when the execution bar repeats the signal bar" in {
+      val signal = friday(close = 0.9)
+
+      ExecutionInput.from(signal, friday(close = 0.8)).closure mustBe None
+    }
+
+    "stage the signal bar at the end of its own interval when the execution bar opens later" in {
+      val signal  = friday(close = 0.9)
+      val current = sunday(open = 0.8, close = 0.7)
+
+      // The fetch delay is the same as for an execution bar, so the signal bar is as fresh as it is without the closure
+      ExecutionInput.from(signal, current) mustBe
+        ExecutionInput.from(current).copy(closure = Some(ClosureInput(signal, Instant.parse("2026-01-02T22:01:40Z"))))
+    }
+
+    "treat a single missing bar as a closure" in {
+      val signal  = friday(close = 0.9)
+      val current = bar("2026-01-02T23:00:00Z", open = 0.8, close = 0.7, interval = Interval.H1)
+
+      ExecutionInput.from(signal, current).closure.map(_.time) mustBe Some(Instant.parse("2026-01-02T22:01:40Z"))
     }
   }
 }

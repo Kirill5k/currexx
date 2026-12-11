@@ -53,8 +53,14 @@ class OandaBrokerClientSpec extends Sttp4WordSpec {
       (
         "cancelled",
         "orderCancelTransaction",
+        """{"type":"ORDER_CANCEL","reason":"INSUFFICIENT_MARGIN"}""",
+        OrderPlacementResult.Cancelled("INSUFFICIENT_MARGIN")
+      ),
+      (
+        "market-closed",
+        "orderCancelTransaction",
         """{"type":"ORDER_CANCEL","reason":"MARKET_HALTED"}""",
-        OrderPlacementResult.Cancelled("MARKET_HALTED")
+        OrderPlacementResult.MarketClosed
       )
     ).foreach { case (description, outcomeField, outcome, expectedStatus) =>
       s"report a $description entry when create and outcome transactions omit request IDs" in {
@@ -175,8 +181,14 @@ class OandaBrokerClientSpec extends Sttp4WordSpec {
       (
         "cancellation",
         "longOrderCancelTransaction",
+        Json.obj("reason" -> Json.fromString("FOK_ORDER_IMMEDIATE_PARTIAL_FILL")),
+        OrderPlacementResult.Cancelled("FOK_ORDER_IMMEDIATE_PARTIAL_FILL")
+      ),
+      (
+        "market-halt cancellation",
+        "longOrderCancelTransaction",
         Json.obj("reason" -> Json.fromString("MARKET_HALTED")),
-        OrderPlacementResult.Cancelled("MARKET_HALTED")
+        OrderPlacementResult.MarketClosed
       )
     ).foreach { case (description, field, requiredFields, expectedStatus) =>
       s"ignore unused $description metadata with unexpected shapes" in {
@@ -195,9 +207,12 @@ class OandaBrokerClientSpec extends Sttp4WordSpec {
       }
     }
 
+    "return market closed when the only cancellation of a close is a market halt" in
+      submitExit(0, -100000, closeResponse("shortOrderCancelTransaction")).asserting(_ mustBe OrderPlacementResult.MarketClosed)
+
+    // A halt next to a fill or to another reason is not a plain closure: part of the position may have changed
     List(
       ("long", 100000, 0, List("longOrderCancelTransaction"), "FOK_ORDER_IMMEDIATE_PARTIAL_FILL"),
-      ("short", 0, -100000, List("shortOrderCancelTransaction"), "MARKET_HALTED"),
       (
         "both sides",
         100000,

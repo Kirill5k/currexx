@@ -53,10 +53,10 @@ object BatchBacktester extends IOApp.Simple {
 
   /** Report the Dukascopy search years separately and pooled, followed by the period reused for s10_v2 development. */
   override val run: IO[Unit] = List(
-    "2023-07..2024-06 (12 months, Dukascopy search period)"                -> dataSource.majors1h_202307_202406,
-    "2024-07..2025-06 (12 months, Dukascopy search period)"                -> dataSource.majors1h_202407_202506,
-    "2023-07..2025-06 (24 months, pooled Dukascopy search periods)"        -> dataSource.majors1hSearched,
-    "2025-12..2026-06 (7 months, reused for s10_v2 development)"           -> dataSource.majors1h_202512_202606
+    "2023-07..2024-06 (12 months, Dukascopy search period)"         -> dataSource.majors1h_202307_202406,
+    "2024-07..2025-06 (12 months, Dukascopy search period)"         -> dataSource.majors1h_202407_202506,
+    "2023-07..2025-06 (24 months, pooled Dukascopy search periods)" -> dataSource.majors1hSearched,
+    "2025-12..2026-06 (7 months, reused for s10_v2 development)"    -> dataSource.majors1h_202512_202606
   ).traverse { case (label, datasets) =>
     StrategyCatalogue.batch
       .flatTraverse { entry =>

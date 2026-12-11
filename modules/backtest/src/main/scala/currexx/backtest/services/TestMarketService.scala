@@ -5,7 +5,7 @@ import cats.effect.Ref
 import cats.syntax.flatMap.*
 import cats.syntax.functor.*
 import currexx.core.market.db.MarketStateRepository
-import currexx.core.market.{MarketState, PositionState}
+import currexx.core.market.MarketState
 import currexx.domain.market.CurrencyPair
 import currexx.domain.user.UserId
 import kirill5k.common.cats.Clock
@@ -24,13 +24,12 @@ final private class TestMarketStateRepository[F[_]: Monad](
         else (updated.copy(lastUpdatedAt = now, version = nextVersion(s)), true)
       }
     }
-  override def update(uid: UserId, pair: CurrencyPair, position: Option[PositionState]): F[MarketState] =
-    clock.now.flatMap { now =>
-      state.updateAndGet(s => s.copy(currentPosition = position, lastUpdatedAt = now, version = nextVersion(s)))
-    }
   private def nextVersion(s: MarketState): Option[Long]  = Some(s.version.fold(1L)(_ + 1))
   override def getAll(uid: UserId): F[List[MarketState]] =
     state.get.map(List(_))
+
+  override def findAllWithPendingOrder: F[List[MarketState]] =
+    state.get.map(s => List(s).filter(_.pendingOrder.nonEmpty))
 
   override def find(uid: UserId, pair: CurrencyPair): F[Option[MarketState]] =
     state.get.map(Some(_))

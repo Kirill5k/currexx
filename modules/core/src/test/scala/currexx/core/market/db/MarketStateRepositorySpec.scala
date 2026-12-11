@@ -10,7 +10,7 @@ import currexx.core.common.db.Repository
 import currexx.core.fixtures.{Markets, Processing, Signals, Trades, Users}
 import currexx.core.market.{MarketProfile, MarketService, MarketState, PositionState, ProfileTransition, Reading}
 import currexx.core.signal.SignalBatch
-import currexx.core.trade.BrokerPosition
+import currexx.core.trade.{BrokerPosition, PendingOrder, TradeAction}
 import currexx.core.{MockActionDispatcher, MongoSpec}
 import currexx.domain.errors.AppError
 import currexx.domain.market.{CurrencyPair, Interval, TradeOrder}
@@ -38,6 +38,9 @@ class MarketStateRepositorySpec extends MongoSpec {
   given Clock[IO] = Clock.mock[IO](ts)
 
   val initial: MarketState = MarketState.initial(Users.uid, Markets.gbpeur, ts)
+
+  // Stored with millisecond precision, which is what the database keeps
+  val pendingClose: PendingOrder = PendingOrder(TradeAction.ClosePosition, ts.minusSeconds(30), "market is closed", Trades.account)
 
   "A MarketStateRepository" when {
     "save" should {
@@ -106,7 +109,7 @@ class MarketStateRepositorySpec extends MongoSpec {
           repo       <- MarketStateRepository.make(db)
           _          <- repo.save(state)
           service    <- MarketService.make[IO](repo, dispatcher, Processing.fixed)
-          _          <- service.processTradeOrderPlacement(Trades.order.copy(time = ts))
+          _          <- service.processTradeOrderPlacement(Trades.order.copy(time = ts), None)
           positioned <- service.getState(Users.uid, Markets.gbpeur)
           _          <- service.reconcileEntryPrice(positioned, BrokerPosition.Open(TradeOrder.Position.Buy, BigDecimal("1.25")))
           _          <- service.processSignals(Users.uid, Markets.gbpeur, Processing.batch(List(signal)))
@@ -179,7 +182,7 @@ class MarketStateRepositorySpec extends MongoSpec {
           repo     <- MarketStateRepository.make(db)
           _        <- repo.save(initial)
           stale    <- repo.find(Users.uid, Markets.gbpeur).map(_.get)
-          _        <- repo.update(Users.uid, Markets.gbpeur, Some(Markets.positionState))
+          _        <- setPosition(repo, Markets.gbpeur, Some(Markets.positionState))
           accepted <- repo.save(stale.copy(profile = Markets.profile))
           res      <- repo.find(Users.uid, Markets.gbpeur)
         yield (accepted, res)
@@ -342,7 +345,7 @@ class MarketStateRepositorySpec extends MongoSpec {
               sources = Processing.sources
             )
           )
-          _            <- repo.update(Users.uid, Markets.gbpeur, Some(PositionState(TradeOrder.Position.Buy, ts)))
+          _            <- setPosition(repo, Markets.gbpeur, Some(PositionState(TradeOrder.Position.Buy, ts)))
           service      <- MarketService.make[IO](repo, dispatcher, Processing.fixed)
           firstAttempt <- (service.processSignals(
             Users.uid,
@@ -411,6 +414,43 @@ class MarketStateRepositorySpec extends MongoSpec {
         }
       }
 
+      "clear the position and the pending order that an exit was made for in one write" in withEmbeddedMongoDb { db =>
+        val exit   = Trades.order.copy(order = TradeOrder.Exit(Markets.gbpeur, BigDecimal("1.3")))
+        val result = for
+          repo    <- MarketStateRepository.make(db)
+          service <- MarketService.make[IO](repo, MockActionDispatcher[IO], Processing.fixed)
+          _       <- repo.save(
+            initial.copy(profile = Markets.profile, currentPosition = Some(Markets.positionState), pendingOrder = Some(pendingClose))
+          )
+          _       <- service.processTradeOrderPlacement(exit, Some(pendingClose.requestedAt))
+          stored  <- repo.find(Users.uid, Markets.gbpeur)
+          pending <- repo.findAllWithPendingOrder
+        yield (stored, pending)
+
+        result.map { (stored, pending) =>
+          stored.map(_.currentPosition) mustBe Some(None)
+          stored.map(_.pendingOrder) mustBe Some(None)
+          stored.map(_.profile) mustBe Some(Markets.profile)
+          stored.flatMap(_.version) mustBe Some(2)
+          pending mustBe Nil
+        }
+      }
+
+      "keep a close that was requested after the entry whose placement is applied late" in withEmbeddedMongoDb { db =>
+        val result = for
+          repo    <- MarketStateRepository.make(db)
+          service <- MarketService.make[IO](repo, MockActionDispatcher[IO], Processing.fixed)
+          _       <- repo.save(initial.copy(pendingOrder = Some(pendingClose)))
+          _       <- service.processTradeOrderPlacement(Trades.order, None)
+          stored  <- repo.find(Users.uid, Markets.gbpeur)
+        yield stored
+
+        result.map { stored =>
+          stored.flatMap(_.currentPosition).map(_.position) mustBe Some(TradeOrder.Position.Buy)
+          stored.flatMap(_.pendingOrder) mustBe Some(pendingClose)
+        }
+      }
+
       "recompute a candle from fresh state when an older candle commits between its read and write" in withEmbeddedMongoDb { db =>
         val olderTime = ts.plusSeconds(3600)
         val laterTime = ts.plusSeconds(7200)
@@ -447,8 +487,8 @@ class MarketStateRepositorySpec extends MongoSpec {
               sources = Processing.sources
             )
           )
-          _       <- realRepo.update(Users.uid, Markets.gbpeur, Some(PositionState(TradeOrder.Position.Buy, ts)))
-          repo    <- interceptFirstSave(realRepo)(realRepo.update(Users.uid, Markets.gbpeur, Some(replacement)).void)
+          _       <- setPosition(realRepo, Markets.gbpeur, Some(PositionState(TradeOrder.Position.Buy, ts)))
+          repo    <- interceptFirstSave(realRepo)(setPosition(realRepo, Markets.gbpeur, Some(replacement)))
           service <- MarketService.make[IO](repo, MockActionDispatcher[IO], Processing.fixed)
           _       <- service.processSignals(
             Users.uid,
@@ -468,18 +508,109 @@ class MarketStateRepositorySpec extends MongoSpec {
       }
     }
 
-    "update current position" should {
-      "update position field in the state" in withEmbeddedMongoDb { db =>
+    "pending order" should {
+      "round-trip through a save" in withEmbeddedMongoDb { db =>
+        val pendingFlip = PendingOrder(
+          TradeAction.FlipToShort,
+          ts.minusSeconds(90),
+          "market is closed",
+          Trades.account,
+          List("43", "44"),
+          Some(ts.minusSeconds(3600)),
+          Some(3L)
+        )
         val result = for
-          repo <- MarketStateRepository.make(db)
-          _    <- repo.save(initial.copy(profile = Markets.profile))
-          res  <- repo.update(Users.uid, Markets.gbpeur, Some(Markets.positionState))
-        yield res
+          repo   <- MarketStateRepository.make(db)
+          _      <- repo.save(initial.copy(pendingOrder = Some(pendingFlip)))
+          stored <- repo.find(Users.uid, Markets.gbpeur)
+        yield stored
 
-        result.map { res =>
-          res.currentPosition mustBe Some(Markets.positionState)
-          res.profile mustBe Markets.profile
-          res.version mustBe Some(2)
+        result.map(_.flatMap(_.pendingOrder) mustBe Some(pendingFlip))
+      }
+
+      "be read back with the time that its retries were dispatched with" in withEmbeddedMongoDb { db =>
+        val dispatcher = MockActionDispatcher[IO]
+        val precise    = pendingClose.copy(requestedAt = ts.plusNanos(123456789))
+        val result     = for
+          repo    <- MarketStateRepository.make(db)
+          service <- MarketService.make[IO](repo, dispatcher, Processing.fixed)
+          _       <- service.storePendingOrder(Users.uid, Markets.gbpeur, precise)
+          stored  <- repo.find(Users.uid, Markets.gbpeur)
+        yield stored
+
+        result.map { stored =>
+          // A retry stops when the stored order was not requested at the time it carries
+          stored.flatMap(_.pendingOrder).map(_.requestedAt) mustBe Some(ts.plusMillis(123))
+          dispatcher.submittedActions.toList mustBe List(Action.RetryPendingOrder(Users.uid, Markets.gbpeur, ts.plusMillis(123), 1))
+        }
+      }
+
+      "be absent from a state stored before the field existed" in withEmbeddedMongoDb { db =>
+        val result = for
+          repo       <- MarketStateRepository.make(db)
+          _          <- repo.save(initial.copy(pendingOrder = Some(pendingClose)))
+          collection <- db.getCollection(Repository.Collection.MarketState)
+          _          <- collection.updateOne(Filter.eq("userId", Users.uid.toObjectId), Update.unset("pendingOrder"))
+          stored     <- repo.find(Users.uid, Markets.gbpeur)
+          pending    <- repo.findAllWithPendingOrder
+        yield (stored, pending)
+
+        result.map { (stored, pending) =>
+          stored.map(_.pendingOrder) mustBe Some(None)
+          pending mustBe Nil
+        }
+      }
+
+      "be removed by a save that no longer has it" in withEmbeddedMongoDb { db =>
+        val result = for
+          repo    <- MarketStateRepository.make(db)
+          _       <- repo.save(initial.copy(pendingOrder = Some(pendingClose)))
+          held    <- repo.find(Users.uid, Markets.gbpeur)
+          saved   <- repo.save(held.get.copy(pendingOrder = None))
+          stored  <- repo.find(Users.uid, Markets.gbpeur)
+          pending <- repo.findAllWithPendingOrder
+        yield (saved, stored, pending)
+
+        result.map { (saved, stored, pending) =>
+          saved mustBe true
+          stored.map(_.pendingOrder) mustBe Some(None)
+          pending mustBe Nil
+        }
+      }
+
+      "be found across users and pairs, leaving out states without one" in withEmbeddedMongoDb { db =>
+        val otherUser = initial.copy(userId = Users.uid2, pendingOrder = Some(pendingClose.copy(reason = "cancelled by broker: REJECTED")))
+        val result    = for
+          repo    <- MarketStateRepository.make(db)
+          _       <- repo.save(initial.copy(pendingOrder = Some(pendingClose)))
+          _       <- repo.save(initial.copy(currencyPair = Markets.gbpusd))
+          _       <- repo.save(otherUser)
+          pending <- repo.findAllWithPendingOrder
+        yield pending
+
+        result.map { pending =>
+          pending.map(s => (s.userId, s.currencyPair, s.pendingOrder)) must contain theSameElementsAs List(
+            (Users.uid, Markets.gbpeur, Some(pendingClose)),
+            (Users.uid2, Markets.gbpeur, otherUser.pendingOrder)
+          )
+        }
+      }
+
+      "survive a save made from a snapshot that is out of date" in withEmbeddedMongoDb { db =>
+        val result = for
+          repo     <- MarketStateRepository.make(db)
+          _        <- repo.save(initial)
+          snapshot <- repo.find(Users.uid, Markets.gbpeur)
+          stored   <- repo.save(snapshot.get.copy(pendingOrder = Some(pendingClose)))
+          stale    <- repo.save(snapshot.get.copy(profile = Markets.profile))
+          state    <- repo.find(Users.uid, Markets.gbpeur)
+        yield (stored, stale, state)
+
+        result.map { (stored, stale, state) =>
+          stored mustBe true
+          stale mustBe false
+          state.flatMap(_.pendingOrder) mustBe Some(pendingClose)
+          state.map(_.profile) mustBe Some(MarketProfile())
         }
       }
     }
@@ -499,8 +630,8 @@ class MarketStateRepositorySpec extends MongoSpec {
       "return all market currency states" in withEmbeddedMongoDb { db =>
         val result = for
           repo <- MarketStateRepository.make(db)
-          _    <- repo.update(Users.uid, Markets.gbpeur, None)
-          _    <- repo.update(Users.uid, Markets.gbpusd, None)
+          _    <- setPosition(repo, Markets.gbpeur, None)
+          _    <- setPosition(repo, Markets.gbpusd, None)
           res  <- repo.getAll(Users.uid)
         yield res
 
@@ -517,8 +648,8 @@ class MarketStateRepositorySpec extends MongoSpec {
       "delete all market currency states" in withEmbeddedMongoDb { db =>
         val result = for
           repo <- MarketStateRepository.make(db)
-          _    <- repo.update(Users.uid, Markets.gbpeur, None)
-          _    <- repo.update(Users.uid, Markets.gbpusd, None)
+          _    <- setPosition(repo, Markets.gbpeur, None)
+          _    <- setPosition(repo, Markets.gbpusd, None)
           _    <- repo.deleteAll(Users.uid)
           res  <- repo.getAll(Users.uid)
         yield res
@@ -531,7 +662,7 @@ class MarketStateRepositorySpec extends MongoSpec {
       "delete market currency state" in withEmbeddedMongoDb { db =>
         val result = for
           repo <- MarketStateRepository.make(db)
-          _    <- repo.update(Users.uid, Markets.gbpeur, None)
+          _    <- setPosition(repo, Markets.gbpeur, None)
           _    <- repo.delete(Users.uid, Markets.gbpeur)
           res  <- repo.find(Users.uid, Markets.gbpeur)
         yield res
@@ -552,9 +683,16 @@ class MarketStateRepositorySpec extends MongoSpec {
 
   extension (s: MarketState) def withTime(ts: Instant): MarketState = s.copy(createdAt = ts, lastUpdatedAt = ts)
 
+  // Sets the position on the latest state, creating the state when there is none
+  private def setPosition(repo: MarketStateRepository[IO], cp: CurrencyPair, position: Option[PositionState]): IO[Unit] =
+    repo
+      .find(Users.uid, cp)
+      .flatMap(found => repo.save(found.getOrElse(initial.copy(currencyPair = cp)).copy(currentPosition = position)))
+      .void
+
   private def storeUnversionedState(db: MongoDatabase[IO], repo: MarketStateRepository[IO]): IO[MarketState] =
     for
-      _           <- repo.update(Users.uid, Markets.gbpeur, None)
+      _           <- repo.save(initial)
       collection  <- db.getCollection(Repository.Collection.MarketState)
       _           <- collection.updateOne(Filter.eq("userId", Users.uid.toObjectId), Update.unset("version"))
       unversioned <- repo.find(Users.uid, Markets.gbpeur)
@@ -569,9 +707,8 @@ class MarketStateRepositorySpec extends MongoSpec {
       new MarketStateRepository[IO] {
         override def save(state: MarketState): IO[Boolean] =
           intercepted.getAndSet(true).flatMap(done => IO.unlessA(done)(concurrentWrite)) *> delegate.save(state)
-        override def update(uid: UserId, pair: CurrencyPair, position: Option[PositionState]): IO[MarketState] =
-          delegate.update(uid, pair, position)
         override def getAll(uid: UserId): IO[List[MarketState]]                   = delegate.getAll(uid)
+        override def findAllWithPendingOrder: IO[List[MarketState]]               = delegate.findAllWithPendingOrder
         override def deleteAll(uid: UserId): IO[Unit]                             = delegate.deleteAll(uid)
         override def delete(uid: UserId, cp: CurrencyPair): IO[Unit]              = delegate.delete(uid, cp)
         override def find(uid: UserId, cp: CurrencyPair): IO[Option[MarketState]] = delegate.find(uid, cp)

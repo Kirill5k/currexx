@@ -1,6 +1,7 @@
 package currexx.core.market
 
 import currexx.core.signal.SignalBatch
+import currexx.core.trade.PendingOrder
 import currexx.domain.signal.IndicatorId
 
 /** Pure transition applied against the latest optimistic-locking snapshot. */
@@ -21,8 +22,14 @@ object ProfileTransition:
         previousProfile = None,
         invalidated = state.invalidated ++ readingIds(state),
         lastCandleTime = None,
-        lastTimeStateCandle = None
+        lastTimeStateCandle = None,
+        pendingOrder = withoutPendingEntry(state)
       )
+
+  // A pending entry is only sent while the candle and the configuration that signalled it are still the current ones.
+  // A pending exit stays until the broker confirms it.
+  private def withoutPendingEntry(state: MarketState): Option[PendingOrder] =
+    state.pendingOrder.flatMap(_.withoutEntry)
 
   private def readingIds(state: MarketState): Set[IndicatorId] =
     state.profile.readings.keySet ++ state.previousProfile.toList.flatMap(_.readings.keySet)
@@ -34,6 +41,7 @@ object ProfileTransition:
       else readingIds(state).filterNot(id => batch.sources.get(id).exists(state.sources.get(id).contains))
     def retained(profile: MarketProfile): MarketProfile =
       if dropped.isEmpty then profile else profile.copy(readings = profile.readings -- dropped)
+    val sameConfiguration = unchanged && state.configRevision.contains(batch.revision)
 
     state.copy(
       profile = retained(state.profile),
@@ -41,7 +49,8 @@ object ProfileTransition:
       invalidated = (state.invalidated ++ dropped).intersect(batch.sources.keySet),
       configRevision = Some(batch.revision),
       interval = Some(batch.interval),
-      sources = batch.sources
+      sources = batch.sources,
+      pendingOrder = if sameConfiguration then state.pendingOrder else withoutPendingEntry(state)
     )
 
   private def applyCandle(state: MarketState, batch: SignalBatch): Result =
@@ -56,7 +65,8 @@ object ProfileTransition:
       profile = updated,
       previousProfile = if changed then Some(adjusted.profile) else adjusted.previousProfile,
       lastCandleTime = if newCandle && batch.signals.nonEmpty then Some(batch.candleTime) else adjusted.lastCandleTime,
-      lastTimeStateCandle = if newTime then Some(batch.candleTime) else adjusted.lastTimeStateCandle
+      lastTimeStateCandle = if newTime then Some(batch.candleTime) else adjusted.lastTimeStateCandle,
+      pendingOrder = if newTime then withoutPendingEntry(adjusted) else adjusted.pendingOrder
     )
     val ready = if next.invalidated.isEmpty then Set.empty[IndicatorId]
     else next.profile.readings.keySet.intersect(next.previousProfile.toList.flatMap(_.readings.keySet).toSet)
