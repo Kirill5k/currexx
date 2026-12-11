@@ -10,7 +10,6 @@ import cats.syntax.functor.*
 import cats.syntax.flatMap.*
 import cats.syntax.foldable.*
 import cats.syntax.parallel.*
-import cats.syntax.applicativeError.*
 import currexx.clients.broker.{BrokerClient, BrokerParameters}
 import currexx.clients.data.MarketDataClient
 import currexx.core.common.action.{Action, ActionDispatcher}
