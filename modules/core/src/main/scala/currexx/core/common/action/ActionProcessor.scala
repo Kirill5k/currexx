@@ -1,16 +1,19 @@
 package currexx.core.common.action
 
 import cats.effect.Temporal
-import cats.syntax.applicative.*
+import cats.effect.std.KeyedMutex
 import cats.syntax.apply.*
 import cats.syntax.applicativeError.*
 import cats.syntax.flatMap.*
+import cats.syntax.functor.*
 import currexx.core.monitor.MonitorService
 import currexx.core.market.{MarketService, MarketState}
 import currexx.core.settings.SettingsService
 import currexx.core.signal.SignalService
 import currexx.core.trade.{PendingOrder, TradeService}
 import currexx.domain.errors.AppError
+import currexx.domain.market.CurrencyPair
+import currexx.domain.user.UserId
 import fs2.Stream
 import org.typelevel.log4cats.Logger
 
@@ -25,7 +28,8 @@ final private class LiveActionProcessor[F[_]](
     private val signalService: SignalService[F],
     private val marketService: MarketService[F],
     private val tradeService: TradeService[F],
-    private val settingsService: SettingsService[F]
+    private val settingsService: SettingsService[F],
+    private val tradeMutex: KeyedMutex[F, (UserId, CurrencyPair)]
 )(using
     F: Temporal[F],
     logger: Logger[F]
@@ -107,7 +111,10 @@ final private class LiveActionProcessor[F[_]](
         tradeService.closeOpenOrders(uid, pair)
     case Action.ProcessMarketStateUpdate(uid, cp) =>
       logger.info(s"processing market state update for $uid/$cp") *>
-        marketService.getState(uid, cp).flatMap(withEntryPrice).flatMap(tradeService.processMarketStateUpdate)
+        // Read the state after acquiring the same lock as retries; neither path may submit against the other's stale lookup.
+        tradeMutex.lock((uid, cp)).surround {
+          marketService.getState(uid, cp).flatMap(withEntryPrice).flatMap(tradeService.processMarketStateUpdate)
+        }
     case Action.ProcessTradeOrderPlacement(order, settles) =>
       logger.info(s"processing trade order placement $order") *>
         marketService.processTradeOrderPlacement(order, settles)
@@ -116,11 +123,13 @@ final private class LiveActionProcessor[F[_]](
         marketService.storePendingOrder(uid, cp, order)
     case Action.RetryPendingOrder(uid, cp, requestedAt, attempt) =>
       F.sleep(PendingOrder.retryDelay(attempt)) *>
-        marketService.getState(uid, cp).attempt.flatMap {
-          case Right(state)                         => tradeService.retryPendingOrder(state, requestedAt, attempt)
-          case Left(_: AppError.MissingMarketState) =>
-            logger.info(s"market state for $uid/$cp no longer exists, its pending order is not retried")
-          case Left(error) => F.raiseError(error)
+        tradeMutex.lock((uid, cp)).surround {
+          marketService.getState(uid, cp).attempt.flatMap {
+            case Right(state)                         => tradeService.retryPendingOrder(state, requestedAt, attempt)
+            case Left(_: AppError.MissingMarketState) =>
+              logger.info(s"market state for $uid/$cp no longer exists, its pending order is not retried")
+            case Left(error) => F.raiseError(error)
+          }
         }
     case Action.DiscardPendingOrder(uid, cp, requestedAt) =>
       logger.info(s"discarding the order pending for $uid/$cp since $requestedAt") *>
@@ -153,4 +162,6 @@ object ActionProcessor:
       tradeService: TradeService[F],
       settingsService: SettingsService[F]
   ): F[ActionProcessor[F]] =
-    LiveActionProcessor[F](dispatcher, monitorService, signalService, marketService, tradeService, settingsService).pure[F]
+    KeyedMutex[F, (UserId, CurrencyPair)].map { tradeMutex =>
+      LiveActionProcessor[F](dispatcher, monitorService, signalService, marketService, tradeService, settingsService, tradeMutex)
+    }

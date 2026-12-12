@@ -31,8 +31,7 @@ private[clients] trait OandaBrokerClient[F[_]] extends Fs2HttpClient[F]:
 final private class LiveOandaBrokerClient[F[_]](
     override protected val backend: WebSocketStreamBackend[F, Fs2Streams[F]],
     private val config: OandaBrokerConfig,
-    override protected val maxRetries: Int,
-    private val maxMarketHaltRetries: Int
+    override protected val maxRetries: Int
 )(using
     F: Async[F],
     logger: Logger[F],
@@ -124,8 +123,7 @@ final private class LiveOandaBrokerClient[F[_]](
   private def closePosition(
       accountId: String,
       params: BrokerParameters.Oanda,
-      position: Position,
-      marketHaltAttempt: Int = 0
+      position: Position
   ): F[OrderPlacementResult] = {
     val request = position.toClosePositionRequest
     dispatch {
@@ -137,19 +135,7 @@ final private class LiveOandaBrokerClient[F[_]](
         .response(asJson[ClosePositionResponse])
     }.flatMap { r =>
       r.body match
-        case Right(res) if res.isMarketHalted && marketHaltAttempt < maxMarketHaltRetries =>
-          retryAfterMarketHalt(position.instrument, marketHaltAttempt) {
-            getPosition(accountId, params, position.instrument).flatMap {
-              case current if current.forall(p => !p.isOpen) =>
-                F.pure(OrderPlacementResult.NoPosition)
-              case Some(current) if position.hasSameTradesAs(current) =>
-                closePosition(accountId, params, current, marketHaltAttempt + 1)
-              case _ =>
-                logger.warn(s"$name-client/close-position: ${position.instrument} position changed while halted, not retrying the close") >>
-                  closeOutcome(position.instrument, request, res)
-            }
-          }
-        // Still halted after the short retries: the market is closed rather than paused, so the caller decides when to try again
+        // The caller owns market-closed retries and checks the current state before each attempt.
         case Right(res) if res.isMarketHalted => F.pure(OrderPlacementResult.MarketClosed)
         case Right(res)                       => closeOutcome(position.instrument, request, res)
         case Left(err)                        => handleError("close-position", err)
@@ -182,16 +168,10 @@ final private class LiveOandaBrokerClient[F[_]](
         logger.error(s"$name-client/json-parsing: filled with an unparseable order fill: ${error.getMessage}\n$body") >>
           F.pure(OrderPlacementResult.FilledWithoutExecution(fills.toList.flatMap(_("orderID").flatMap(_.asString)).headOption))
 
-  // Logged at info: a halted order is sent again for as long as the market stays closed, and every warning is forwarded as a notification
-  private def retryAfterMarketHalt[A](instrument: String, attempt: Int)(retry: => F[A]): F[A] =
-    logger.info(s"$name-client/$instrument: MARKET_HALTED, retrying in 3 minutes (retry ${attempt + 1}/$maxMarketHaltRetries)") >>
-      clock.sleep(3.minutes) >> retry
-
   private def openPosition(
       accountId: String,
       params: BrokerParameters.Oanda,
-      position: TradeOrder.Enter,
-      marketHaltAttempt: Int = 0
+      position: TradeOrder.Enter
   ): F[OrderPlacementResult] =
     F.delay(UUID.randomUUID().toString).flatMap { clientOrderId =>
       def lookUpOrder(reason: String): F[OrderPlacementResult] =
@@ -209,15 +189,11 @@ final private class LiveOandaBrokerClient[F[_]](
         case Left(error) => lookUpOrder(error.getClass.getSimpleName.toLowerCase)
         case Right(r)    =>
           (r.code, r.body) match
-            case (StatusCode.Created, Right(res)) if res.isMarketHalted && marketHaltAttempt < maxMarketHaltRetries =>
-              retryAfterMarketHalt(position.currencyPair.toInstrument, marketHaltAttempt) {
-                openPosition(accountId, params, position, marketHaltAttempt + 1)
-              }
             case (StatusCode.Created, Right(res)) => F.pure(res.toResult(clientOrderId))
             case (StatusCode.Created, Left(err))  => lookUpOrder(s"unparseable: $err")
             case (StatusCode.Forbidden, _)        =>
               logger.warn(s"$name-client/open-position: Rate limited, retrying in 30s") >>
-                clock.sleep(30.seconds) >> openPosition(accountId, params, position, marketHaltAttempt)
+                clock.sleep(30.seconds) >> openPosition(accountId, params, position)
             case (status, _) if status.isServerError => lookUpOrder(status.code.toString)
             case (status, body)                      =>
               logger.error(s"$name-client/open-position-${status.code}\n${body.fold(identity, _ => "")}") >>
@@ -324,8 +300,7 @@ object OandaBrokerClient {
   def make[F[_]: {Async, Logger, Clock}](
       config: OandaBrokerConfig,
       backend: WebSocketStreamBackend[F, Fs2Streams[F]],
-      maxRetries: Int = 6,
-      maxMarketHaltRetries: Int = 3
+      maxRetries: Int = 6
   ): F[OandaBrokerClient[F]] =
-    LiveOandaBrokerClient(backend, config, maxRetries, maxMarketHaltRetries).pure[F]
+    LiveOandaBrokerClient(backend, config, maxRetries).pure[F]
 }

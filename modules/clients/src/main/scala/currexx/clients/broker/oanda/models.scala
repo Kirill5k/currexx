@@ -138,17 +138,8 @@ final private[oanda] case class Position(
     long: PositionSide,
     short: PositionSide
 ) derives Codec.AsObject {
-  def isOpen: Boolean   = long.units != 0 || short.units != 0
-  def isHedged: Boolean = long.units != 0 && short.units != 0
-  // A delayed close must not close a replacement position opened while the original request was waiting.
-  def hasSameTradesAs(other: Position): Boolean =
-    def sameSide(left: PositionSide, right: PositionSide): Boolean =
-      if left.units == 0 then right.units == 0
-      else
-        left.units.signum == right.units.signum &&
-        left.tradeIDs.exists(ids => ids.nonEmpty && right.tradeIDs.exists(_.toSet == ids.toSet))
-    sameSide(long, other.long) && sameSide(short, other.short)
-
+  def isOpen: Boolean                                   = long.units != 0 || short.units != 0
+  def isHedged: Boolean                                 = long.units != 0 && short.units != 0
   def side(position: TradeOrder.Position): PositionSide = position match
     case TradeOrder.Position.Buy  => long
     case TradeOrder.Position.Sell => short

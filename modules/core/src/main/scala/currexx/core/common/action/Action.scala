@@ -23,7 +23,7 @@ enum Action:
   case ProcessTradeOrderPlacement(order: TradeOrderPlacement, settles: Option[Instant] = None)
   case CloseOpenOrders(uid: UserId, currencyPair: CurrencyPair)
   case CloseAllOpenOrders(uid: UserId)
-  // An order the broker did not confirm: stored on the market state, then sent again by RetryPendingOrder until it is confirmed
+  // An order refused while the market was closed, stored on the market state for RetryPendingOrder
   case StorePendingOrder(uid: UserId, currencyPair: CurrencyPair, order: PendingOrder)
   // `requestedAt` names the stored order these retries belong to; they stop once the state holds another order or none
   case RetryPendingOrder(uid: UserId, currencyPair: CurrencyPair, requestedAt: Instant, attempt: Int)

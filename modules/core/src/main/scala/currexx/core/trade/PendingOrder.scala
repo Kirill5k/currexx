@@ -6,10 +6,10 @@ import io.circe.Codec
 import java.time.Instant
 import scala.concurrent.duration.*
 
-/** An order the broker has not confirmed, stored on the market state and sent again until it is confirmed.
+/** An order refused while the market was closed, stored until it fills, expires or receives another broker refusal.
   *
-  * The order is only ever sent again for what it was requested for: to the same account, for the same trades, and with its entry leg
-  * only under the candle and the configuration that signalled it.
+  * The order is only ever sent again for what it was requested for: to the same account, for the same trades, and with its entry leg only
+  * under the candle and the configuration that signalled it.
   *
   * @param requestedAt
   *   Identifies the order: its retries, and the placement or the discard that settles it, name it by this time.

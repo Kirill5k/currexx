@@ -54,7 +54,9 @@ class PendingOrderSpec extends AnyWordSpec with Matchers {
     }
 
     "keep its exit under any candle and configuration" in {
-      pending(TradeAction.ClosePosition).validFor(Some(candleTime.plusSeconds(3600)), Some(4L)) mustBe Some(pending(TradeAction.ClosePosition))
+      pending(TradeAction.ClosePosition).validFor(Some(candleTime.plusSeconds(3600)), Some(4L)) mustBe Some(
+        pending(TradeAction.ClosePosition)
+      )
       pending(TradeAction.ClosePosition).validFor(None, None) mustBe Some(pending(TradeAction.ClosePosition))
     }
 

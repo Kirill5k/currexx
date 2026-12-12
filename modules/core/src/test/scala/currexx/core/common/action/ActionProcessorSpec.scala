@@ -258,6 +258,57 @@ class ActionProcessorSpec extends IOWordSpec {
       }
     }
 
+    List(true, false).foreach { samePair =>
+      val description =
+        if samePair then "wait for its pair's in-flight retry before reading state" else "evaluate another pair while a retry is in flight"
+      s"$description" in {
+        val (monsvc, sigsvc, marksvc, tradesvc, settvc) = mocks
+        val pair                                        = if samePair then Markets.gbpeur else Markets.gbpusd
+        val state                                       = Markets.state.copy(currencyPair = pair, currentPosition = None)
+
+        (for
+          events    <- Ref.of[IO, List[String]](Nil)
+          entered   <- Deferred[IO, Unit]
+          release   <- Deferred[IO, Unit]
+          evaluated <- Deferred[IO, Unit]
+          _ = when(marksvc.getState(any[UserId], any[CurrencyPair])).thenAnswer { invocation =>
+            val cp = invocation.getArgument[CurrencyPair](1)
+            events.update(_ :+ s"read $cp").as(if cp == pair then state else pendingState)
+          }
+          // When the pairs match the first lookup also returns `state`.
+          retryState = if samePair then state else pendingState
+          _          = when(tradesvc.retryPendingOrder(retryState, requestedAt, 1)).thenReturn(
+            entered.complete(()).void >> release.get >> events.update(_ :+ "retry finished")
+          )
+          _ = when(tradesvc.processMarketStateUpdate(state)).thenReturn(
+            events.update(_ :+ "evaluated") >> evaluated.complete(()).void
+          )
+          dispatcher <- ActionDispatcher.make[IO]
+          processor  <- ActionProcessor.make[IO](dispatcher, monsvc, sigsvc, marksvc, tradesvc, settvc)(using
+            recordingSleeps(events),
+            summon[Logger[IO]]
+          )
+          recorded <- processor.run.compile.drain.background.use { _ =>
+            for
+              _                <- dispatcher.dispatch(Action.RetryPendingOrder(Users.uid, Markets.gbpeur, requestedAt, 1))
+              _                <- entered.get.timeout(3.seconds)
+              _                <- dispatcher.dispatch(Action.ProcessMarketStateUpdate(Users.uid, pair))
+              ranWhileRetrying <-
+                if samePair then evaluated.get.as(true).timeoutTo(100.millis, IO.pure(false))
+                else evaluated.get.as(true).timeout(3.seconds)
+              _        <- release.complete(())
+              _        <- evaluated.get.timeout(3.seconds)
+              recorded <- events.get
+            yield (ranWhileRetrying, recorded)
+          }
+        yield recorded).asserting { case (ranWhileRetrying, events) =>
+          ranWhileRetrying mustBe !samePair
+          if samePair then events.filterNot(_.startsWith("sleep")) mustBe List(s"read $pair", "retry finished", s"read $pair", "evaluated")
+          else events must contain("evaluated")
+        }
+      }
+    }
+
     List[(String, Throwable)](
       "an unexpected error" -> new RuntimeException("settings could not be read"),
       "a domain error"      -> AppError.NotSetup("Trade")

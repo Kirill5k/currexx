@@ -47,8 +47,8 @@ private enum Outcome:
   case Settled
   // Not placed and not to be sent again, so a pending order is discarded. `warn` says whether that is still to be reported.
   case Dropped(reason: String, warn: Boolean)
-  // Not confirmed, so it is stored as pending and sent again. `tradeIds` are the trades its exit was sent for.
-  case Unconfirmed(reason: String, marketClosed: Boolean, tradeIds: List[String])
+  // Nothing filled because the market was closed. `tradeIds` limit the exit when it is sent again.
+  case MarketClosed(tradeIds: List[String])
 
 private object Outcome:
   // A position made of other trades was opened after the exit was requested, and closing it is not what was asked
@@ -56,48 +56,43 @@ private object Outcome:
   val otherAccount: Outcome = Dropped("the broker account it was sent to is no longer the configured one", warn = true)
   val expired: Outcome      = Dropped("the candle or the configuration that signalled it is no longer current", warn = false)
 
-  def marketClosed(tradeIds: List[String] = Nil): Outcome             = Unconfirmed("market is closed", marketClosed = true, tradeIds)
-  def describe(error: Throwable): String                              = Option(error.getMessage).getOrElse(error.getClass.getSimpleName)
-  def failed(error: Throwable, tradeIds: List[String] = Nil): Outcome = Unconfirmed(describe(error), marketClosed = false, tradeIds)
+  def describe(error: Throwable): String = Option(error.getMessage).getOrElse(error.getClass.getSimpleName)
 
-  // An exit only reduces exposure, so it is repeated until the broker reports the position closed or absent
+  // Only a market-closed refusal starts persistent retries. Other refusals are reported by recordOrderPlacement.
   def ofExit(status: OrderPlacementStatus, tradeIds: List[String] = Nil): Outcome = status match
     case OrderPlacementStatus.Success | OrderPlacementStatus.NoPosition => Settled
-    case OrderPlacementStatus.MarketClosed                              => marketClosed(tradeIds)
-    case OrderPlacementStatus.Pending           => Unconfirmed("close order is pending at broker", marketClosed = false, tradeIds)
-    case OrderPlacementStatus.Cancelled(reason) => Unconfirmed(s"cancelled by broker: $reason", marketClosed = false, tradeIds)
+    case OrderPlacementStatus.MarketClosed                              => MarketClosed(tradeIds)
+    case OrderPlacementStatus.Pending                                   => Dropped("close order is pending at broker", warn = false)
+    case OrderPlacementStatus.Cancelled(reason)                         => Dropped(s"cancelled by broker: $reason", warn = false)
 
   // An entry adds exposure, so it is repeated only when the market was closed; any other refusal drops it
   def ofEntry(status: OrderPlacementStatus): Outcome = status match
-    case OrderPlacementStatus.MarketClosed      => marketClosed()
+    case OrderPlacementStatus.MarketClosed      => MarketClosed(Nil)
     case OrderPlacementStatus.Cancelled(reason) => Dropped(s"cancelled by broker: $reason", warn = false)
     case _                                      => Settled
-
-  def of(order: TradeOrder, status: OrderPlacementStatus): Outcome =
-    if order.isEnter then ofEntry(status) else ofExit(status)
 
 /** Who deals with an order that the broker did not place. */
 private enum Attempt:
   // Nothing sends the order again: the caller is told, and every refusal is a warning
-  case Single
-  // An unconfirmed order is stored as pending, which warns once
-  case First
+  case NoRetry
+  // A market-closed order is stored as pending, which warns once
+  case StoreIfMarketClosed
   // One of the retries of a pending order: only an attempt that changes something is recorded
-  case Repeat(order: PendingOrder)
+  case Retry(order: PendingOrder)
 
-  def isRepeat: Boolean = this match
-    case _: Repeat => true
-    case _         => false
+  def isRetry: Boolean = this match
+    case _: Retry => true
+    case _        => false
 
   // The pending order that a placement made by this attempt settles
   def settles: Option[Instant] = this match
-    case Repeat(order) => Some(order.requestedAt)
-    case _             => None
+    case Retry(order) => Some(order.requestedAt)
+    case _            => None
 
   // The trades that an exit made by this attempt is limited to. Empty when it is not limited.
   def trades: List[String] = this match
-    case Repeat(order) => order.tradeIds
-    case _             => Nil
+    case Retry(order) => order.tradeIds
+    case _            => Nil
 
 final private class LiveTradeService[F[_]](
     private val settingsRepository: TradeSettingsRepository[F],
@@ -161,7 +156,7 @@ final private class LiveTradeService[F[_]](
         case None      => F.unit
         case Some(top) =>
           tradesToClose(top.broker, cp)
-            .flatMap(trades => holdUnconfirmedExit(uid, cp, top.broker, trades)(close(top, Attempt.First)))
+            .flatMap(trades => holdMarketClosedExit(uid, cp, top.broker, trades)(close(top, Attempt.StoreIfMarketClosed)))
       }
 
   // The trades an exit is about to close. The exit is sent even when they cannot be read, and is then held for its account alone.
@@ -175,7 +170,7 @@ final private class LiveTradeService[F[_]](
   private def findOpenOrder(uid: UserId, cp: CurrencyPair): F[Option[TradeOrderPlacement]] =
     orderRepository.findLatestBy(uid, cp).map(_.filter(_.order.isEnter))
 
-  private def close(top: TradeOrderPlacement, attempt: Attempt = Attempt.Single): F[OrderPlacementStatus] =
+  private def close(top: TradeOrderPlacement, attempt: Attempt = Attempt.NoRetry): F[OrderPlacementStatus] =
     for
       time   <- clock.now
       price  <- marketDataClient.latestPrice(top.order.currencyPair)
@@ -195,18 +190,20 @@ final private class LiveTradeService[F[_]](
         .filter(o => limits.min.exists(o.profit < _) || limits.max.exists(o.profit > _))
         .traverse_ { o =>
           val exit = TradeOrder.Exit(o.currencyPair, o.currentPrice)
-          holdUnconfirmedExit(uid, o.currencyPair, settings.broker, o.tradeIds) {
-            submitOrderPlacement(TradeOrderPlacement(uid, exit, settings.broker, time), attempt = Attempt.First)
+          holdMarketClosedExit(uid, o.currencyPair, settings.broker, o.tradeIds) {
+            submitOrderPlacement(TradeOrderPlacement(uid, exit, settings.broker, time), attempt = Attempt.StoreIfMarketClosed)
           }
         }
     yield ()
 
-  // An exit that fails, including with an error, is stored as pending instead of being lost: nothing else would send it again
-  private def holdUnconfirmedExit(uid: UserId, cp: CurrencyPair, broker: BrokerParameters, tradeIds: List[String])(
+  // Only a market-closed refusal is held. Any other failure is raised and nothing stores the exit to send it again.
+  // ActionProcessor drops an AppError with a warning, which covers broker client failures, and retries any other error
+  // up to MaxRetries times. TradeController starts the close without retrying it.
+  private def holdMarketClosedExit(uid: UserId, cp: CurrencyPair, broker: BrokerParameters, tradeIds: List[String])(
       exit: F[OrderPlacementStatus]
   ): F[Unit] =
-    exit.attempt
-      .map(_.fold(Outcome.failed(_, tradeIds), Outcome.ofExit(_, tradeIds)))
+    exit
+      .map(Outcome.ofExit(_, tradeIds))
       .flatMap(hold(uid, cp, TradeAction.ClosePosition, broker))
 
   // The pending order records what it was requested for, which is all it may be sent again for: the account, the trades of
@@ -214,13 +211,13 @@ final private class LiveTradeService[F[_]](
   private def hold(uid: UserId, cp: CurrencyPair, action: TradeAction, broker: BrokerParameters, signalledBy: Option[MarketState] = None)(
       outcome: Outcome
   ): F[Unit] = outcome match
-    case Outcome.Settled | _: Outcome.Dropped     => F.unit
-    case Outcome.Unconfirmed(reason, _, tradeIds) =>
+    case Outcome.Settled | _: Outcome.Dropped => F.unit
+    case Outcome.MarketClosed(tradeIds)       =>
       clock.now.flatMap { time =>
         val candleTime = signalledBy.flatMap(_.lastTimeStateCandle)
         val revision   = signalledBy.flatMap(_.configRevision)
         dispatcher.dispatch(
-          Action.StorePendingOrder(uid, cp, PendingOrder(action, time, reason, broker.account, tradeIds, candleTime, revision))
+          Action.StorePendingOrder(uid, cp, PendingOrder(action, time, "market is closed", broker.account, tradeIds, candleTime, revision))
         )
       }
 
@@ -236,7 +233,7 @@ final private class LiveTradeService[F[_]](
         else if state.pendingOrder.exists(_.hasExit) then logger.info(s"skipping rule evaluation for $uid/$cp: an exit is pending")
         else
           findTriggeredAction(state, settings).traverse_ { action =>
-            executeAction(action, state, settings, Attempt.First).flatMap(hold(uid, cp, action, settings.broker, Some(state)))
+            executeAction(action, state, settings, Attempt.StoreIfMarketClosed).flatMap(hold(uid, cp, action, settings.broker, Some(state)))
           }
     yield ()
   }
@@ -265,15 +262,15 @@ final private class LiveTradeService[F[_]](
           if settings.broker.account != order.account then F.pure(Outcome.otherAccount)
           else
             actionToRetry(state, order).flatMap {
-              case Some(action) => executeAction(action, state, settings, Attempt.Repeat(order))
+              case Some(action) => executeAction(action, state, settings, Attempt.Retry(order))
               case None         => F.pure(Outcome.expired)
             }
 
         settingsRepository.get(uid).flatMap(send).attempt.flatMap {
-          case Right(Outcome.Settled)                              => logger.info(s"pending $name is settled")
-          case Right(Outcome.Dropped(reason, warn))                => discard(reason, warn)
-          case Right(Outcome.Unconfirmed(reason, marketClosed, _)) => sendAgain(reason, marketClosed)
-          case Left(error)                                         => sendAgain(Outcome.describe(error), marketClosed = false)
+          case Right(Outcome.Settled)               => logger.info(s"pending $name is settled")
+          case Right(Outcome.Dropped(reason, warn)) => discard(reason, warn)
+          case Right(Outcome.MarketClosed(_))       => sendAgain("market is closed", marketClosed = true)
+          case Left(error)                          => sendAgain(Outcome.describe(error), marketClosed = false)
         }
   }
 
@@ -315,8 +312,8 @@ final private class LiveTradeService[F[_]](
     }
   }
 
-  // Reads the position and a fresh price on every call, so sending the same action again is safe: an exit that already
-  // happened finds no position, and an entry that already happened finds its position open.
+  // ActionProcessor serializes evaluations and retries for a pair. Each attempt reads the broker position again,
+  // so a previously filled entry is recovered instead of submitted twice.
   private def executeAction(action: TradeAction, state: MarketState, settings: TradeSettings, attempt: Attempt): F[Outcome] = {
     val cp = state.currencyPair
 
@@ -347,27 +344,27 @@ final private class LiveTradeService[F[_]](
     // An action sent again after its entry was filled but not recorded must neither close nor repeat that entry.
     // A pending order whose position the state already holds has nothing left to record either.
     def alreadyOpen(opened: OpenedTradeOrder, time: Instant): F[Outcome] =
-      if attempt.isRepeat && state.currentPosition.exists(_.position == opened.position) then
+      if attempt.isRetry && state.currentPosition.exists(_.position == opened.position) then
         F.pure(Outcome.Dropped("the position it was to open is already open", warn = false))
       else recordOpened(opened, time)
 
     def closeThenOpen(openOrder: TradeOrder, price: BigDecimal, time: Instant, trades: List[String]): F[Outcome] = {
       val exit = TradeOrderPlacement(state.userId, TradeOrder.Exit(cp, price), settings.broker, time)
-      placeWithBroker(exit, skipEvent = true, attempt).attempt.flatMap {
-        case Left(error)                                                => F.pure(Outcome.failed(error, trades))
-        case Right((_, closeStatus)) if !canOpenAfterClose(closeStatus) => F.pure(Outcome.ofExit(closeStatus, trades))
-        case Right((placedExit, _))                                     =>
+      placeWithBroker(exit, skipEvent = true, attempt).flatMap {
+        case (_, closeStatus) if !canOpenAfterClose(closeStatus) => F.pure(Outcome.ofExit(closeStatus, trades))
+        case (placedExit, _)                                     =>
           def publishExit: F[Unit] = dispatcher.dispatch(Action.ProcessTradeOrderPlacement(placedExit, attempt.settles))
           // ActionProcessor handles events concurrently, so publishing both could apply the exit after the entry.
           // Publish only the entry on success, or the confirmed exit if opening fails.
           submit(openOrder, time)
-            .onError { case _ => publishExit }
+            // A retry must retain its pending flip: this error may have happened while saving an already filled entry.
+            .onError { case _ => F.unlessA(attempt.isRetry)(publishExit) }
             .flatMap {
               case OrderPlacementStatus.Cancelled(_) => publishExit.as(Outcome.Settled)
               // The exit is not published while the entry is still to be sent: applied for a retry it would settle the
               // flip and lose its entry. The whole flip stays pending instead: when it is sent again the close finds no
               // position, and the entry follows.
-              case OrderPlacementStatus.MarketClosed => F.pure(Outcome.marketClosed(trades))
+              case OrderPlacementStatus.MarketClosed => F.pure(Outcome.MarketClosed(trades))
               case _                                 => F.pure(Outcome.Settled)
             }
       }
@@ -387,13 +384,11 @@ final private class LiveTradeService[F[_]](
         case (time, price, _) => submit(settings.trading.toOrder(side, cp, price), time).map(Outcome.ofEntry)
       }
 
-    // A flip starts with an exit, which is held rather than lost when the price or the position cannot be read
     def flip(side: TradeOrder.Position): F[Outcome] =
-      prepared.attempt.flatMap {
-        case Left(error)                                               => F.pure(Outcome.failed(error))
-        case Right((time, _, Some(opened))) if opened.position == side => alreadyOpen(opened, time)
-        case Right((_, _, Some(held))) if isReplaced(held)             => F.pure(Outcome.replaced)
-        case Right((time, price, held))                                =>
+      prepared.flatMap {
+        case (time, _, Some(opened)) if opened.position == side => alreadyOpen(opened, time)
+        case (_, _, Some(held)) if isReplaced(held)             => F.pure(Outcome.replaced)
+        case (time, price, held)                                =>
           closeThenOpen(settings.trading.toOrder(side, cp, price), price, time, held.toList.flatMap(_.tradeIds))
       }
 
@@ -401,15 +396,15 @@ final private class LiveTradeService[F[_]](
     // exit is checked against. Only an exit that is not limited to any trades is sent without the position being read.
     def close: F[Outcome] =
       findPosition.attempt.flatMap {
-        case Left(error) if attempt.trades.nonEmpty => F.pure(Outcome.failed(error))
+        case Left(error) if attempt.trades.nonEmpty => F.raiseError(error)
         case Right(Some(held)) if isReplaced(held)  => F.pure(Outcome.replaced)
         case position                               =>
           val trades = position.toOption.flatten.toList.flatMap(_.tradeIds)
-          (for
+          for
             time   <- clock.now
             price  <- marketDataClient.latestPrice(cp)
             status <- submit(TradeOrder.Exit(cp, price.close), time)
-          yield Outcome.ofExit(status, trades)).handleError(Outcome.failed(_, trades))
+          yield Outcome.ofExit(status, trades)
       }
 
     action match
@@ -420,7 +415,7 @@ final private class LiveTradeService[F[_]](
       case TradeAction.ClosePosition => close
   }
 
-  private def submitOrderPlacement(top: TradeOrderPlacement, attempt: Attempt = Attempt.Single): F[OrderPlacementStatus] =
+  private def submitOrderPlacement(top: TradeOrderPlacement, attempt: Attempt = Attempt.NoRetry): F[OrderPlacementStatus] =
     placeWithBroker(top, skipEvent = false, attempt).map(_._2)
 
   private def placeWithBroker(
@@ -461,18 +456,18 @@ final private class LiveTradeService[F[_]](
       skipEvent: Boolean = false,
       attempt: Attempt
   ): F[Unit] = {
-    val retried = attempt.isRepeat
+    val retried = attempt.isRetry
     // The order is stored as pending and the store warns once, so each refusal of it is only informational
-    val sentAgain = attempt != Attempt.Single && Outcome.of(top.order, status).isInstanceOf[Outcome.Unconfirmed]
+    val willRetry = attempt != Attempt.NoRetry && status == OrderPlacementStatus.MarketClosed
     // A flip that is sent again finds its position already closed every time, until its entry goes through
     val nothingToClose = skipEvent && status == OrderPlacementStatus.NoPosition
 
-    def refused(message: String): F[Unit] = if sentAgain then logger.info(message) else logger.warn(message)
+    def refused(message: String): F[Unit] = if willRetry then logger.info(message) else logger.warn(message)
     def publish: F[Unit] = F.whenA(!skipEvent)(dispatcher.dispatch(Action.ProcessTradeOrderPlacement(top, attempt.settles)))
 
     for
       // A pending order may be sent hundreds of times over a weekend: only an attempt that changed something is recorded
-      _ <- F.unlessA(retried && (sentAgain || nothingToClose))(orderStatusRepository.save(top, status))
+      _ <- F.unlessA(retried && (willRetry || nothingToClose))(orderStatusRepository.save(top, status))
       _ <- status match
         case OrderPlacementStatus.Pending if !top.order.isEnter =>
           refused(s"Close order is pending at broker: ${top.order}")

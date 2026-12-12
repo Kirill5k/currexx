@@ -1,10 +1,9 @@
 package currexx.clients.broker.oanda
 
-import cats.data.NonEmptyList
 import cats.effect.IO
 import currexx.clients.broker.BrokerParameters
 import currexx.domain.market.Currency.{EUR, USD}
-import currexx.domain.market.{CurrencyPair, OrderExecution, OrderPlacementResult, TradeOrder}
+import currexx.domain.market.{CurrencyPair, OrderPlacementResult, TradeOrder}
 import io.circe.Json
 import io.circe.parser.parse
 import kirill5k.common.cats.Clock
@@ -27,26 +26,13 @@ class OandaBrokerRetrySpec extends Sttp4WordSpec {
   private val pair                           = CurrencyPair(EUR, USD)
   private val fillTime                       = Instant.parse("2026-09-28T09:00:00Z")
   private val halted                         = OrderPlacementResult.Cancelled("MARKET_HALTED")
-  private val longFill                       = OrderExecution(BigDecimal("1.1055"), fillTime, BigDecimal(1), "201", "202", List("123"))
-  private val shortFill                      = OrderExecution(BigDecimal("1.1057"), fillTime, BigDecimal(1), "203", "204", List("124"))
-  private val entryFill                      = OrderExecution(BigDecimal("1.1050"), fillTime, BigDecimal(1), "201", "202", List("202"))
-
-  "An OandaBrokerClient retrying market halts" should {
-    "wait three minutes before retrying an entry with a fresh client order ID" in
+  "An OandaBrokerClient handling market closures" should {
+    "report a halted entry immediately without sleeping or submitting again" in
       submitEntry(List(entryResponse(Some("MARKET_HALTED")), entryResponse(filled = true))).asserting { trace =>
-        trace.result mustBe OrderPlacementResult.filled(entryFill)
-        trace.events mustBe List("submit", "sleep", "submit")
-        trace.sleeps mustBe List(3.minutes)
-        trace.submissions must have size 2
-        trace.submissions.distinct must have size 2
-      }
-
-    "report a closed market when an entry is still halted after three additional attempts" in
-      submitEntry(List(entryResponse(Some("MARKET_HALTED")))).asserting { trace =>
         trace.result mustBe OrderPlacementResult.MarketClosed
-        trace.sleeps mustBe List.fill(3)(3.minutes)
-        trace.submissions must have size 4
-        trace.submissions.distinct must have size 4
+        trace.events mustBe List("submit")
+        trace.sleeps mustBe empty
+        trace.submissions must have size 1
       }
 
     "return other entry cancellations without retrying" in
@@ -63,48 +49,30 @@ class OandaBrokerRetrySpec extends Sttp4WordSpec {
         trace.submissions must have size 1
       }
 
-    "re-fetch the original position after waiting three minutes and retry its exit" in
-      submitExit(
-        List(closeResponse("longOrderCancelTransaction" -> cancellation()), closeResponse("longOrderFillTransaction" -> fill("long")))
-      )
-        .asserting { trace =>
-          trace.result mustBe OrderPlacementResult.filled(longFill)
-          trace.events mustBe List("position", "submit", "sleep", "position", "submit")
-          trace.sleeps mustBe List(3.minutes)
-          trace.submissions must have size 2
-        }
-
-    "report a closed market when an exit is still halted after three additional attempts" in
+    "report a halted exit immediately without sleeping or reading the position again" in
       submitExit(List(closeResponse("longOrderCancelTransaction" -> cancellation()))).asserting { trace =>
         trace.result mustBe OrderPlacementResult.MarketClosed
-        trace.sleeps mustBe List.fill(3)(3.minutes)
-        trace.events.count(_ == "position") mustBe 4
-        trace.submissions must have size 4
+        trace.events mustBe List("position", "submit")
+        trace.sleeps mustBe empty
+        trace.submissions must have size 1
       }
 
-    "retry both sides of a position when every cancellation is a market halt" in {
+    "report a closed market when both sides were halted" in {
       val cancelled = closeResponse("longOrderCancelTransaction" -> cancellation(), "shortOrderCancelTransaction" -> cancellation())
-      val filled    = closeResponse("longOrderFillTransaction" -> fill("long"), "shortOrderFillTransaction" -> fill("short"))
       val position  = positionResponse(shortUnits = -100000, shortIds = Some(List("124")))
-
-      submitExit(List(cancelled, filled), List(position)).asserting { trace =>
-        trace.result mustBe OrderPlacementResult.Filled(NonEmptyList.of(longFill, shortFill))
-        trace.sleeps mustBe List(3.minutes)
-        trace.submissions.foreach { body =>
-          body must include(""""longUnits":"ALL"""")
-          body must include(""""shortUnits":"ALL"""")
-        }
-        trace.submissions must have size 2
+      submitExit(List(cancelled), List(position)).asserting { trace =>
+        trace.result mustBe OrderPlacementResult.MarketClosed
+        trace.sleeps mustBe empty
+        trace.submissions must have size 1
       }
     }
 
-    "return a close cancellation immediately when any reason is not a market halt" in {
+    "return a close cancellation when any reason is not a market halt" in {
       val cancelled = closeResponse(
         "longOrderCancelTransaction"  -> cancellation(),
         "shortOrderCancelTransaction" -> cancellation("FOK_ORDER_IMMEDIATE_PARTIAL_FILL")
       )
       val position = positionResponse(shortUnits = -100000, shortIds = Some(List("124")))
-
       submitExit(List(cancelled), List(position)).asserting { trace =>
         trace.result mustBe OrderPlacementResult.Cancelled("MARKET_HALTED; FOK_ORDER_IMMEDIATE_PARTIAL_FILL")
         trace.sleeps mustBe empty
@@ -115,50 +83,11 @@ class OandaBrokerRetrySpec extends Sttp4WordSpec {
     "avoid repeating a close when one side filled and another was halted" in {
       val response = closeResponse("longOrderFillTransaction" -> fill("long"), "shortOrderCancelTransaction" -> cancellation())
       val position = positionResponse(shortUnits = -100000, shortIds = Some(List("124")))
-
       submitExit(List(response), List(position)).asserting { trace =>
         trace.result mustBe halted
         trace.sleeps mustBe empty
         trace.submissions must have size 1
       }
-    }
-
-    "return no position if the position closes during the retry delay" in
-      submitExit(
-        List(closeResponse("longOrderCancelTransaction" -> cancellation())),
-        List(positionResponse(), readJson("oanda/closed-position-response.json"))
-      ).asserting { trace =>
-        trace.result mustBe OrderPlacementResult.NoPosition
-        trace.events mustBe List("position", "submit", "sleep", "position")
-        trace.sleeps mustBe List(3.minutes)
-        trace.submissions must have size 1
-      }
-
-    List(
-      "replacement trades" -> positionResponse(longIds = Some(List("999"))),
-      "additional trades"  -> positionResponse(longIds = Some(List("123", "999"))),
-      "the opposite side"  -> positionResponse(longUnits = 0, longIds = None, shortUnits = -100000, shortIds = Some(List("124"))),
-      "missing trade IDs"  -> positionResponse(longIds = None)
-    ).foreach { case (description, changedPosition) =>
-      s"preserve the cancellation without closing $description after the delay" in
-        submitExit(List(closeResponse("longOrderCancelTransaction" -> cancellation())), List(positionResponse(), changedPosition))
-          .asserting { trace =>
-            trace.result mustBe halted
-            trace.events mustBe List("position", "submit", "sleep", "position")
-            trace.sleeps mustBe List(3.minutes)
-            trace.submissions must have size 1
-          }
-    }
-
-    List(None, Some(List.empty[String])).foreach { ids =>
-      s"avoid retrying a close when its original position has trade IDs $ids" in
-        submitExit(List(closeResponse("longOrderCancelTransaction" -> cancellation())), List(positionResponse(longIds = ids)))
-          .asserting { trace =>
-            trace.result mustBe halted
-            trace.events mustBe List("position", "submit", "sleep", "position")
-            trace.sleeps mustBe List(3.minutes)
-            trace.submissions must have size 1
-          }
     }
   }
 
