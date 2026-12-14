@@ -1,44 +1,58 @@
 package currexx.core.trade
 
+import cats.data.NonEmptyList
 import currexx.clients.broker.BrokerAccount
-import io.circe.Codec
+import currexx.domain.market.TradeOrder
+import io.circe.derivation.{Configuration, ConfiguredCodec}
 
 import java.time.Instant
 import scala.concurrent.duration.*
 
-/** An order refused while the market was closed, stored until it fills, expires or receives another broker refusal.
+/** A market-closed order, an unconfirmed close, or the remaining entry of a partially completed flip.
   *
   * The order is only ever sent again for what it was requested for: to the same account, for the same trades, and with its entry leg only
   * under the candle and the configuration that signalled it.
   *
   * @param requestedAt
   *   Identifies the order: its retries, and the placement or the discard that settles it, name it by this time.
-  * @param reason
-  *   Why the order was not confirmed when it was first sent.
   * @param account
   *   The broker account the order was sent to.
   * @param tradeIds
-  *   The trades of the position its exit leg was sent for. Empty when the order has no exit leg or the position could not be read.
+  *   The trades targeted by the exit leg. An exit without known trades must never be repeated.
   * @param candleTime
   *   The latest candle of the market state whose rules signalled the order. None for an exit requested outside the rules.
   * @param configRevision
   *   The configuration revision of that market state.
+  * @param reason
+  *   Why the order is pending. Older readers require this field on every stored order.
+  * @param referencePrice
+  *   The original quote for an exit if a fresh quote is unavailable on retry. Never used to enter a position.
   */
 final case class PendingOrder(
     action: TradeAction,
     requestedAt: Instant,
-    reason: String,
     account: BrokerAccount,
     tradeIds: List[String] = Nil,
     candleTime: Option[Instant] = None,
-    configRevision: Option[Long] = None
-) derives Codec.AsObject:
+    configRevision: Option[Long] = None,
+    reason: String = "market is closed",
+    referencePrice: Option[BigDecimal] = None
+) derives ConfiguredCodec:
   // The broker's position is not known to match the state until the exit is confirmed
   def hasExit: Boolean = action match
     case TradeAction.ClosePosition | TradeAction.FlipToLong | TradeAction.FlipToShort => true
     case TradeAction.OpenLong | TradeAction.OpenShort                                 => false
 
-  def hasEntry: Boolean = action != TradeAction.ClosePosition
+  // Older documents can have no IDs. The same validated list is passed to the guarded close.
+  lazy val exitTradeIds: Option[NonEmptyList[String]] = NonEmptyList.fromList(tradeIds).filterNot(_.exists(_.isBlank))
+  def hasUnidentifiedExit: Boolean                    = hasExit && exitTradeIds.isEmpty
+
+  def hasEntry: Boolean = entrySide.isDefined
+
+  def entrySide: Option[TradeOrder.Position] = action match
+    case TradeAction.OpenLong | TradeAction.FlipToLong   => Some(TradeOrder.Position.Buy)
+    case TradeAction.OpenShort | TradeAction.FlipToShort => Some(TradeOrder.Position.Sell)
+    case TradeAction.ClosePosition                       => None
 
   // An entry belongs to the candle and the configuration that signalled it: a flip is reduced to its close, an entry is discarded
   def withoutEntry: Option[PendingOrder] =
@@ -53,6 +67,8 @@ final case class PendingOrder(
     action == other.action && account == other.account && tradeIds.toSet == other.tradeIds.toSet
 
 object PendingOrder:
+  given Configuration = Configuration.default.withDefaults
+
   private val InitialRetryDelay = 30.seconds
   val MaxRetryDelay             = 5.minutes
   // With the delay at its maximum this is one warning an hour

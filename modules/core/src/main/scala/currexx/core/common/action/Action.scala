@@ -19,11 +19,14 @@ enum Action:
   case ProcessMarketData(uid: UserId, data: MarketTimeSeriesData)
   case ProcessSignals(uid: UserId, currencyPair: CurrencyPair, batch: SignalBatch)
   case ProcessMarketStateUpdate(uid: UserId, currencyPair: CurrencyPair)
-  // `settles` names the pending order that the placement was made for when a retry made it. No other pending order is cleared by it.
-  case ProcessTradeOrderPlacement(order: TradeOrderPlacement, settles: Option[Instant] = None)
+  // A partially completed flip applies its exit and stores only the remaining entry in the same write.
+  case ProcessTradeOrderPlacement(
+      order: TradeOrderPlacement,
+      pendingOrderId: Option[Instant] = None,
+      remainingEntry: Option[PendingOrder] = None
+  )
   case CloseOpenOrders(uid: UserId, currencyPair: CurrencyPair)
   case CloseAllOpenOrders(uid: UserId)
-  // An order refused while the market was closed, stored on the market state for RetryPendingOrder
   case StorePendingOrder(uid: UserId, currencyPair: CurrencyPair, order: PendingOrder)
   // `requestedAt` names the stored order these retries belong to; they stop once the state holds another order or none
   case RetryPendingOrder(uid: UserId, currencyPair: CurrencyPair, requestedAt: Instant, attempt: Int)
@@ -34,3 +37,26 @@ enum Action:
   case ResumePendingOrder(uid: UserId, currencyPair: CurrencyPair, requestedAt: Instant)
   case SetupNewUser(uid: UserId)
   case Retried(action: Action, attempt: Int)
+
+  // Placement payloads carry broker credentials. Never interpolate a whole action into the logs.
+  def logName: String =
+    def pair(uid: UserId, cp: CurrencyPair): String                 = s"$productPrefix($uid/$cp)"
+    def batch(uid: UserId, cps: NonEmptyList[CurrencyPair]): String = s"$productPrefix($uid/${cps.toList.mkString("[", ",", "]")})"
+
+    this match
+      case RescheduleAllMonitors | ResumePendingOrders => productPrefix
+      case ScheduleMonitor(uid, mid, _)                => s"$productPrefix($uid/$mid)"
+      case FetchMarketData(uid, cps, _, _)             => batch(uid, cps)
+      case AssertProfit(uid, cps, _)                   => batch(uid, cps)
+      case ProcessMarketData(uid, data)                => pair(uid, data.currencyPair)
+      case ProcessSignals(uid, cp, _)                  => pair(uid, cp)
+      case ProcessMarketStateUpdate(uid, cp)           => pair(uid, cp)
+      case ProcessTradeOrderPlacement(top, _, _)       => pair(top.userId, top.order.currencyPair)
+      case CloseOpenOrders(uid, cp)                    => pair(uid, cp)
+      case CloseAllOpenOrders(uid)                     => s"$productPrefix($uid)"
+      case StorePendingOrder(uid, cp, _)               => pair(uid, cp)
+      case RetryPendingOrder(uid, cp, _, _)            => pair(uid, cp)
+      case DiscardPendingOrder(uid, cp, _)             => pair(uid, cp)
+      case ResumePendingOrder(uid, cp, _)              => pair(uid, cp)
+      case SetupNewUser(uid)                           => s"$productPrefix($uid)"
+      case Retried(action, _)                          => action.logName

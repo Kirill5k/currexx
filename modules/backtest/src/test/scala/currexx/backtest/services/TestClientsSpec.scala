@@ -3,6 +3,7 @@ package currexx.backtest.services
 import cats.data.NonEmptyList
 import cats.effect.{IO, Ref}
 import currexx.clients.broker.BrokerParameters
+import currexx.domain.errors.AppError
 import currexx.domain.market.{
   CandleCount,
   CurrencyPair,
@@ -47,17 +48,19 @@ class TestClientsSpec extends IOWordSpec {
     val time   = Instant.parse("2026-01-02T21:01:40Z")
     val enter  = TradeOrder.Enter(TradeOrder.Position.Buy, pair, BigDecimal("1.1"), BigDecimal("0.1"))
     val exit   = TradeOrder.Exit(pair, BigDecimal("1.2"))
-    val opened = OpenedTradeOrder(pair, TradeOrder.Position.Buy, BigDecimal("1.1"), BigDecimal("1.1"), BigDecimal("0.1"), BigDecimal(0))
+    val ids    = NonEmptyList.one("43")
+    val opened = OpenedTradeOrder(pair, enter.position, enter.price, enter.price, enter.volume, BigDecimal(0), ids.toList)
 
     def brokerClient(marketOpen: Boolean, positions: Map[CurrencyPair, OpenedTradeOrder] = Map.empty) =
       for
-        clockRef    <- Ref.of[IO, Option[Instant]](Some(time))
-        positionRef <- Ref.of[IO, Map[CurrencyPair, OpenedTradeOrder]](positions)
-        openRef     <- Ref.of[IO, Boolean](marketOpen)
-      yield (new TestBrokerClient[IO](new TestClock[IO](clockRef), positionRef, openRef), positionRef, openRef)
+        clockRef      <- Ref.of[IO, Option[Instant]](Some(time))
+        positionRef   <- Ref.of[IO, Map[CurrencyPair, OpenedTradeOrder]](positions)
+        openRef       <- Ref.of[IO, Boolean](marketOpen)
+        tradeSequence <- Ref.of[IO, Long](0L)
+      yield (new TestBrokerClient[IO](new TestClock[IO](clockRef), positionRef, openRef, tradeSequence), positionRef, openRef)
 
-    def execution(order: TradeOrder, volume: BigDecimal): OrderPlacementResult =
-      OrderPlacementResult.filled(OrderExecution(order.price, time, volume, orderId = "", transactionId = "", tradeIds = Nil))
+    def execution(order: TradeOrder, tradeIds: List[String]): OrderPlacementResult =
+      OrderPlacementResult.filled(OrderExecution(order.price, time, enter.volume, orderId = "", transactionId = "", tradeIds = tradeIds))
 
     "fill an entry and then the exit of its position while the market is open" in
       (for
@@ -67,9 +70,11 @@ class TestClientsSpec extends IOWordSpec {
         exited                 <- client.submit(broker, exit)
         left                   <- positions.get
       yield {
-        entered mustBe execution(enter, enter.volume)
-        held mustBe Map(pair -> opened)
-        exited mustBe execution(exit, enter.volume)
+        val tradeIds = held(pair).tradeIds
+        tradeIds must not be empty
+        entered mustBe execution(enter, tradeIds)
+        held mustBe Map(pair -> opened.copy(tradeIds = tradeIds))
+        exited mustBe execution(exit, tradeIds)
         left mustBe empty
       }).asserting(identity)
 
@@ -79,7 +84,7 @@ class TestClientsSpec extends IOWordSpec {
         result                 <- client.submit(broker, enter)
         held                   <- positions.get
       yield {
-        result mustBe OrderPlacementResult.MarketClosed
+        result mustBe OrderPlacementResult.MarketClosed()
         held mustBe empty
       }).asserting(identity)
 
@@ -89,7 +94,7 @@ class TestClientsSpec extends IOWordSpec {
         result                 <- client.submit(broker, exit)
         held                   <- positions.get
       yield {
-        result mustBe OrderPlacementResult.MarketClosed
+        result mustBe OrderPlacementResult.MarketClosed(opened.tradeIds)
         held mustBe Map(pair -> opened)
       }).asserting(identity)
 
@@ -99,17 +104,52 @@ class TestClientsSpec extends IOWordSpec {
         result         <- client.submit(broker, exit)
       yield result mustBe OrderPlacementResult.NoPosition).asserting(identity)
 
-    "fill the order that was refused once the market reopens" in
+    "retry an unchanged exit until the market reopens and report the position absent after it fills" in
       (for
         (client, positions, marketOpen) <- brokerClient(marketOpen = false, Map(pair -> opened))
-        refused                         <- client.submit(broker, exit)
+        refused                         <- client.closeIfUnchanged(broker, exit, ids)
         _                               <- marketOpen.set(true)
-        filled                          <- client.submit(broker, exit)
+        filled                          <- client.closeIfUnchanged(broker, exit, ids)
+        absent                          <- client.closeIfUnchanged(broker, exit, ids)
         left                            <- positions.get
       yield {
-        refused mustBe OrderPlacementResult.MarketClosed
-        filled mustBe execution(exit, opened.volume)
+        refused mustBe OrderPlacementResult.MarketClosed(opened.tradeIds)
+        filled mustBe execution(exit, opened.tradeIds)
+        absent mustBe OrderPlacementResult.NoPosition
         left mustBe empty
       }).asserting(identity)
+
+    "close the remaining original trades after a partial exit" in
+      (for
+        (client, _, _) <- brokerClient(marketOpen = true, Map(pair -> opened))
+        result         <- client.closeIfUnchanged(broker, exit, NonEmptyList.of("42", "43"))
+      yield result mustBe execution(exit, opened.tradeIds)).asserting(identity)
+
+    "block a stale exit even if a replacement opens at the same simulated time" in
+      (for
+        (client, positions, _) <- brokerClient(marketOpen = true)
+        _                      <- client.submit(broker, enter)
+        original               <- positions.get
+        _                      <- client.submit(broker, enter)
+        replacement            <- positions.get
+        result                 <- client.closeIfUnchanged(broker, exit, NonEmptyList.fromListUnsafe(original(pair).tradeIds)).attempt
+        held                   <- positions.get
+      yield {
+        replacement(pair).tradeIds must not be (original(pair).tradeIds)
+        result.swap.toOption.get mustBe a[AppError.OrderPlacementBlocked]
+        held mustBe replacement
+      }).asserting(identity)
+
+    "block a retry when the position's trade IDs are unknown" in {
+      val unknown = Map(pair -> opened.copy(tradeIds = Nil))
+      (for
+        (client, positions, _) <- brokerClient(marketOpen = true, unknown)
+        result                 <- client.closeIfUnchanged(broker, exit, ids).attempt
+        held                   <- positions.get
+      yield {
+        result.swap.toOption.get mustBe a[AppError.OrderPlacementBlocked]
+        held mustBe unknown
+      }).asserting(identity)
+    }
   }
 }

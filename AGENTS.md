@@ -85,14 +85,24 @@ The `Action` enum (modules/core/src/main/scala/currexx/core/common/action/Action
 - `ProcessMarketData` - Process fetched data through signal detection
 - `ProcessSignals` - Handle detected signals and update market state
 - `ProcessMarketStateUpdate` - Evaluate trading rules against new state
-- `ProcessTradeOrderPlacement` - Execute trade orders through broker
-- `StorePendingOrder` - Store an order refused while the market was closed, with the account, trades, candle and configuration revision it was requested for
-- `RetryPendingOrder` - Send a stored pending order again after a delay, until it fills, expires or receives another broker refusal
+- `ProcessTradeOrderPlacement` - Apply the broker result and clear the matching pending order in one state write. If a flip closed but could not enter, the same write stores only its remaining entry.
+- `StorePendingOrder` - Store a market-closed order or an unconfirmed automated close with its account, trade IDs, signal candle and configuration revision. An exit also keeps its original reference quote.
+- `RetryPendingOrder` - Recheck the account, trade IDs and signal validity before retrying. Only the exit can outlive the signal or use the reference quote when the price feed is unavailable.
 - `DiscardPendingOrder` - Remove a stored pending order that will not be sent again
 - `ResumePendingOrders` - Dispatch `ResumePendingOrder` for every stored pending order at startup
-- `ResumePendingOrder` - Restart the retries of one stored pending order
+- `ResumePendingOrder` - Check the broker for a possible entry fill before expiring the entry and resuming only a guarded exit. Never resubmit an uncertain entry.
 
-The `ActionDispatcher` queues actions and the `ActionProcessor` handles them asynchronously. This serves as the main method of communication between services. Services do not talk with each other directly, instead they dispatch actions.
+The `ActionDispatcher` queues actions and the `ActionProcessor` handles them asynchronously. Services communicate by dispatching actions, not by calling each other directly.
+
+`DELETE /trade/orders` queues `CloseOpenOrders` or `CloseAllOpenOrders`. A 204 confirms queuing, not execution. Log actions with `logName`, not their full payloads.
+
+`TradeService` owns the per-user, per-pair mutex. `ActionProcessor` uses `withPairLock` before reading or updating market state. Manual orders, direct closes and profit checks lock internally; do not wrap them again.
+
+Oanda broker reads retry once in the HTTP client. Ordinary broker outages get up to five action retries, with the delay outside the lock. A failed account or position read does not discard a pending exit.
+
+Oanda checks uncertain entries by the original client order ID after 5 seconds and twice more at 30-second intervals. If those checks are inconclusive, automated entries also check the broker position. Never repeat the POST. Retry an uncertain automated close only for the remaining original trades; unidentified or hedged positions require manual attention.
+
+Keep the persisted `reason` field for older readers. `GET /market/state` exposes only the pending action and request time.
 
 ## Trading Strategy System
 

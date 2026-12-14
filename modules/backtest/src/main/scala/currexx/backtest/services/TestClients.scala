@@ -1,12 +1,13 @@
 package currexx.backtest.services
 
-import cats.Monad
+import cats.{Monad, MonadThrow}
 import cats.data.NonEmptyList
 import cats.effect.{Concurrent, Ref}
 import cats.syntax.flatMap.*
 import cats.syntax.functor.*
 import currexx.clients.broker.{BrokerClient, BrokerParameters}
 import currexx.clients.data.MarketDataClient
+import currexx.domain.errors.AppError
 import currexx.domain.market.{
   CandleCount,
   CurrencyPair,
@@ -20,11 +21,14 @@ import currexx.domain.market.{
 }
 import kirill5k.common.cats.Clock
 
+import java.time.Instant
+
 final class TestBrokerClient[F[_]](
     clock: Clock[F],
     positions: Ref[F, Map[CurrencyPair, OpenedTradeOrder]],
-    marketOpen: Ref[F, Boolean]
-)(using F: Monad[F])
+    marketOpen: Ref[F, Boolean],
+    tradeSequence: Ref[F, Long]
+)(using F: MonadThrow[F])
     extends BrokerClient[F]:
   override def find(parameters: BrokerParameters, cps: NonEmptyList[CurrencyPair]): F[List[OpenedTradeOrder]] =
     positions.get.map(opened => cps.toList.flatMap(opened.get))
@@ -34,29 +38,51 @@ final class TestBrokerClient[F[_]](
       position: TradeOrder.Position
   ): F[List[OrderExecution]] = F.pure(Nil)
 
-  override def submit(parameters: BrokerParameters, order: TradeOrder): F[OrderPlacementResult] =
-    marketOpen.get.flatMap(open => if open then fill(order) else refuse(order))
+  override def submit(parameters: BrokerParameters, order: TradeOrder): F[OrderPlacementResult] = order match
+    case exit: TradeOrder.Exit   => close(exit, None)
+    case enter: TradeOrder.Enter =>
+      marketOpen.get.flatMap {
+        case false => F.pure(OrderPlacementResult.MarketClosed())
+        case true  =>
+          for
+            time <- clock.now
+            // A replacement can open at the same simulated instant as the trade it replaces.
+            id <- tradeSequence.updateAndGet(_ + 1L)
+            ids      = List(id.toString)
+            position = OpenedTradeOrder(enter.currencyPair, enter.position, enter.price, enter.price, enter.volume, BigDecimal(0), ids)
+            _ <- positions.update(_.updated(enter.currencyPair, position))
+          yield filled(enter, time, position)
+      }
 
-  // A closed market fills nothing. As at a live broker, an exit is still told when there is no position for it to close.
-  private def refuse(order: TradeOrder): F[OrderPlacementResult] =
-    positions.get.map { opened =>
-      if order.isEnter || opened.contains(order.currencyPair) then OrderPlacementResult.MarketClosed
-      else OrderPlacementResult.NoPosition
+  override def closeIfUnchanged(
+      parameters: BrokerParameters,
+      order: TradeOrder.Exit,
+      tradeIds: NonEmptyList[String]
+  ): F[OrderPlacementResult] = close(order, Some(tradeIds.toList.toSet))
+
+  private def close(order: TradeOrder.Exit, allowed: Option[Set[String]]): F[OrderPlacementResult] =
+    def canClose(position: OpenedTradeOrder): Boolean = allowed.forall { ids =>
+      position.tradeIds.nonEmpty && !ids.exists(_.isBlank) && position.tradeIds.forall(ids.contains)
     }
 
-  // Orders fill instantly at their requested price, and an entry replaces any position held in its currency pair
-  private def fill(order: TradeOrder): F[OrderPlacementResult] =
     for
+      open   <- marketOpen.get
       time   <- clock.now
-      volume <- positions.modify { opened =>
-        order match
-          case enter: TradeOrder.Enter =>
-            val position = OpenedTradeOrder(enter.currencyPair, enter.position, enter.price, enter.price, enter.volume, BigDecimal(0))
-            (opened.updated(enter.currencyPair, position), enter.volume)
-          case exit: TradeOrder.Exit =>
-            (opened - exit.currencyPair, opened.get(exit.currencyPair).fold(BigDecimal(0))(_.volume))
+      result <- positions.modify[Either[AppError, OrderPlacementResult]] { opened =>
+        opened.get(order.currencyPair) match
+          case None                                  => (opened, Right(OrderPlacementResult.NoPosition))
+          case Some(position) if !canClose(position) =>
+            (opened, Left(AppError.OrderPlacementBlocked(order.currencyPair, "position trades have changed or are unknown")))
+          case Some(position) if !open => (opened, Right(OrderPlacementResult.MarketClosed(position.tradeIds)))
+          case Some(position)          => (opened - order.currencyPair, Right(filled(order, time, position)))
       }
-    yield OrderPlacementResult.filled(OrderExecution(order.price, time, volume, orderId = "", transactionId = "", tradeIds = Nil))
+      placement <- F.fromEither(result)
+    yield placement
+
+  private def filled(order: TradeOrder, time: Instant, position: OpenedTradeOrder): OrderPlacementResult =
+    OrderPlacementResult.filled(
+      OrderExecution(order.price, time, position.volume, orderId = "", transactionId = "", tradeIds = position.tradeIds)
+    )
 
 final class TestMarketDataClient[F[_]](
     private val priceRef: Ref[F, Option[MarketTimeSeriesData]]
@@ -76,11 +102,12 @@ final class TestClients[F[_]](
 object TestClients {
   def make[F[_]: Concurrent](clock: Clock[F]): F[TestClients[F]] =
     for
-      price      <- Ref.of[F, Option[MarketTimeSeriesData]](None)
-      positions  <- Ref.of[F, Map[CurrencyPair, OpenedTradeOrder]](Map.empty)
-      marketOpen <- Ref.of[F, Boolean](true)
+      price         <- Ref.of[F, Option[MarketTimeSeriesData]](None)
+      positions     <- Ref.of[F, Map[CurrencyPair, OpenedTradeOrder]](Map.empty)
+      marketOpen    <- Ref.of[F, Boolean](true)
+      tradeSequence <- Ref.of[F, Long](0L)
     yield TestClients[F](
-      TestBrokerClient[F](clock, positions, marketOpen),
+      TestBrokerClient[F](clock, positions, marketOpen, tradeSequence),
       TestMarketDataClient[F](price)
     )
 }

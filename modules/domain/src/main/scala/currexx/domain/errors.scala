@@ -1,5 +1,6 @@
 package currexx.domain
 
+import cats.data.NonEmptyList
 import currexx.domain.market.CurrencyPair
 import currexx.domain.session.SessionId
 import currexx.domain.user.UserEmail
@@ -24,6 +25,15 @@ object errors {
 
     final case class ClientFailure(client: String, error: String) extends AppError:
       override val message: String = s"Error sending a request to $client: $error"
+
+    // The caller can retry after rechecking the order's preconditions.
+    final case class BrokerUnavailable(message: String) extends AppError
+
+    // The broker may have accepted the order. Submitting it again could duplicate a trade.
+    final case class OrderOutcomeUnknown(message: String) extends AppError
+
+    // The close may have filled. Only the remaining trades from this position may be closed on a retry.
+    final case class CloseOutcomeUnknown(tradeIds: NonEmptyList[String], message: String) extends AppError
 
     final case class NotEnoughDataPoints(source: String, returnedCount: Int) extends BadData:
       override val message: String = s"$source response returned only $returnedCount data points"

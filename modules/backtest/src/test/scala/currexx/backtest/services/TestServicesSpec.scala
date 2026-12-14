@@ -219,6 +219,28 @@ class TestServicesSpec extends IOWordSpec {
       }
     }
 
+    "reproduce the same trade IDs when replaying an entry and a flip after reset" in {
+      val flipping = settingsWith(List(longAbove, shortBelow))
+      val data     = List(
+        bar("2026-01-02T10:00:00Z", close = 1.1, interval = Interval.H1),
+        bar("2026-01-02T11:00:00Z", close = 0.9, interval = Interval.H1),
+        bar("2026-01-02T12:00:00Z", interval = Interval.H1)
+      )
+
+      def replay(services: TestServices[IO]): IO[List[String]] =
+        run(services, data, SignalDetector.pure) >> services.getAllOrders.map(_.flatMap(_.executions).flatMap(_.tradeIds))
+
+      (for
+        services <- TestServices.make[IO](flipping)
+        original <- replay(services)
+        _        <- services.reset(flipping)
+        repeated <- replay(services)
+      yield {
+        original mustBe List("1", "1", "2")
+        repeated mustBe original
+      }).asserting(identity)
+    }
+
     "leave accounting empty when there is only a priming candle" in {
       val result = for
         services <- TestServices.make[IO](settings)

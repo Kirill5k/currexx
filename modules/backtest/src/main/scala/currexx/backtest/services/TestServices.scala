@@ -71,23 +71,23 @@ final class TestServices[F[_]] private (
       _ <- collectPendingActions { case Action.ProcessMarketStateUpdate(uid, cp) =>
         marketService.getState(uid, cp).flatMap(tradeService.processMarketStateUpdate)
       }
-      _ <- collectPendingActions {
-        case Action.ProcessTradeOrderPlacement(top, settles) => marketService.processTradeOrderPlacement(top, settles)
-        // Only a closed market leaves an order unplaced here: with the market open every order fills
-        case Action.StorePendingOrder(uid, cp, order) => marketService.storePendingOrder(uid, cp, order)
-      }
+      _ <- applyOrderActions
     yield ()
+
+  private def applyOrderActions: F[Unit] = collectPendingActions {
+    case Action.ProcessTradeOrderPlacement(top, pendingOrderId, remainingEntry) =>
+      marketService.processTradeOrderPlacement(top, pendingOrderId, remainingEntry)
+    case Action.StorePendingOrder(uid, cp, order)         => marketService.storePendingOrder(uid, cp, order)
+    case Action.DiscardPendingOrder(uid, cp, requestedAt) => marketService.discardPendingOrder(uid, cp, requestedAt)
+  }
 
   // Stands in for the retries of the live application, whose next attempt after the reopen is the one that goes through
   private def sendPendingOrder(cp: CurrencyPair): F[Unit] =
     for
       userId <- appState.userIdRef.get
       state  <- marketService.getState(userId, cp)
-      _      <- state.pendingOrder.traverse_(order => tradeService.retryPendingOrder(state, order.requestedAt, attempt = 1))
-      _      <- collectPendingActions {
-        case Action.ProcessTradeOrderPlacement(top, settles)    => marketService.processTradeOrderPlacement(top, settles)
-        case Action.DiscardPendingOrder(uid, pair, requestedAt) => marketService.discardPendingOrder(uid, pair, requestedAt)
-      }
+      _      <- state.pendingOrder.traverse_(order => tradeService.retryPendingOrder(state, order.requestedAt))
+      _      <- applyOrderActions
     yield ()
 
   def getOrderStats(riskSettings: RiskSettings = RiskSettings()): F[OrderStats] =
@@ -130,7 +130,7 @@ object TestServices:
       )
 
       clients = TestClients[F](
-        TestBrokerClient[F](clock, appState.brokerPositionsRef, appState.marketOpenRef),
+        TestBrokerClient[F](clock, appState.brokerPositionsRef, appState.marketOpenRef, appState.tradeSequenceRef),
         TestMarketDataClient[F](appState.dataRef)
       )
 

@@ -1,15 +1,17 @@
 package currexx.core.trade
 
 import cats.effect.IO
+import currexx.core.MockActionDispatcher
 import currexx.core.auth.Authenticator
+import currexx.core.common.action.{Action, ActionDispatcher}
 import currexx.core.common.http.SearchParams
 import kirill5k.common.http4s.test.HttpRoutesWordSpec
 import currexx.core.fixtures.{Markets, Sessions, Trades, Users}
 import currexx.domain.errors.AppError
-import currexx.domain.market.{CurrencyPair, TradeOrder}
+import currexx.domain.market.TradeOrder
 import currexx.domain.user.UserId
 import org.http4s.implicits.*
-import org.http4s.{Method, Request, Status, Uri}
+import org.http4s.{Method, Request, Response, Status, Uri}
 
 import java.time.Instant
 
@@ -17,6 +19,9 @@ class TradeControllerSpec extends HttpRoutesWordSpec {
 
   "A TradeController" when {
     given Authenticator[IO] = _ => IO.pure(Sessions.sess)
+
+    def send(svc: TradeService[IO], req: Request[IO], dispatcher: ActionDispatcher[IO] = MockActionDispatcher[IO]): IO[Response[IO]] =
+      TradeController.make[IO](svc, dispatcher).flatMap(_.routes.orNotFound.run(req))
 
     "POST /trade/orders" should {
       val requestBody = """
@@ -36,7 +41,7 @@ class TradeControllerSpec extends HttpRoutesWordSpec {
         val req = Request[IO](Method.POST, uri"/trade/orders?closePendingOrders=false")
           .withAuthHeader()
           .withBody(requestBody)
-        val res = TradeController.make[IO](svc).flatMap(_.routes.orNotFound.run(req))
+        val res = send(svc, req)
 
         res mustHaveStatus (Status.Created, None)
         verify(svc).placeOrder(Users.uid, Trades.order.order, false)
@@ -69,7 +74,7 @@ class TradeControllerSpec extends HttpRoutesWordSpec {
           val req = Request[IO](Method.POST, uri"/trade/orders".withQueryParam("closePendingOrders", closePendingOrders))
             .withAuthHeader()
             .withBody(requestBody)
-          val res = TradeController.make[IO](svc).flatMap(_.routes.orNotFound.run(req))
+          val res = send(svc, req)
 
           res mustHaveStatus (Status.Conflict, Some(s"""{"message":"$message"}"""))
           verify(svc).placeOrder(Users.uid, Trades.order.order, closePendingOrders)
@@ -78,26 +83,29 @@ class TradeControllerSpec extends HttpRoutesWordSpec {
     }
 
     "DELETE /trade/orders" should {
-      "close all current positions" in {
-        val svc = mock[TradeService[IO]]
-        when(svc.closeOpenOrders(any[UserId])).thenReturn(IO.unit)
+      List(
+        (uri"/trade/orders", Action.CloseAllOpenOrders(Users.uid)),
+        (uri"/trade/orders?currencyPair=GBPEUR", Action.CloseOpenOrders(Users.uid, Markets.gbpeur))
+      ).foreach { (uri, action) =>
+        s"queue ${action.productPrefix} for the authenticated user" in {
+          val svc        = mock[TradeService[IO]]
+          val dispatcher = MockActionDispatcher[IO]
+          val req        = Request[IO](Method.DELETE, uri).withAuthHeader()
 
-        val req = Request[IO](Method.DELETE, uri"/trade/orders").withAuthHeader()
-        val res = TradeController.make[IO](svc).flatMap(_.routes.orNotFound.run(req))
-
-        res mustHaveStatus (Status.NoContent, None)
-        verify(svc).closeOpenOrders(Users.uid)
+          send(svc, req, dispatcher) mustHaveStatus (Status.NoContent, None)
+          verifyNoInteractions(svc)
+          dispatcher.submittedActions mustBe List(action)
+        }
       }
 
-      "close all for passed currency pair" in {
-        val svc = mock[TradeService[IO]]
-        when(svc.closeOpenOrders(any[UserId], any[CurrencyPair])).thenReturn(IO.unit)
+      "report a failure to queue the close" in {
+        val svc        = mock[TradeService[IO]]
+        val dispatcher = mock[ActionDispatcher[IO]]
+        when(dispatcher.dispatch(Action.CloseAllOpenOrders(Users.uid))).thenRaiseError(new RuntimeException("Queue unavailable"))
+        val req = Request[IO](Method.DELETE, uri"/trade/orders").withAuthHeader()
 
-        val req = Request[IO](Method.DELETE, uri"/trade/orders?currencyPair=GBPEUR").withAuthHeader()
-        val res = TradeController.make[IO](svc).flatMap(_.routes.orNotFound.run(req))
-
-        res mustHaveStatus (Status.NoContent, None)
-        verify(svc).closeOpenOrders(Users.uid, Markets.gbpeur)
+        send(svc, req, dispatcher) mustHaveStatus (Status.InternalServerError, Some("""{"message":"Queue unavailable"}"""))
+        verifyNoInteractions(svc)
       }
     }
 
@@ -107,7 +115,7 @@ class TradeControllerSpec extends HttpRoutesWordSpec {
         when(svc.getAllOrders(any[UserId], any[SearchParams])).thenReturnIO(List(Trades.order.copy(executions = List(Trades.execution))))
 
         val req = Request[IO](Method.GET, uri"/trade/orders?from=2020-01-01&currencyPair=GBP/EUR").withAuthHeader()
-        val res = TradeController.make[IO](svc).flatMap(_.routes.orNotFound.run(req))
+        val res = send(svc, req)
 
         val responseBody =
           s"""[
@@ -149,7 +157,7 @@ class TradeControllerSpec extends HttpRoutesWordSpec {
       "reject reversed dates before calling the service" in {
         val svc = mock[TradeService[IO]]
         val req = Request[IO](Method.GET, uri"/trade/orders?from=2020-12-31&to=2020-01-01").withAuthHeader()
-        val res = TradeController.make[IO](svc).flatMap(_.routes.orNotFound.run(req))
+        val res = send(svc, req)
 
         res mustHaveStatus (Status.UnprocessableContent, Some("""{"message":"Date 'from' must be before date 'to'"}"""))
         verifyNoInteractions(svc)
@@ -170,7 +178,7 @@ class TradeControllerSpec extends HttpRoutesWordSpec {
           val svc = mock[TradeService[IO]]
           when(svc.getAllOrders(any[UserId], any[SearchParams])).thenReturnIO(Nil)
           val req = Request[IO](Method.GET, uri).withAuthHeader()
-          val res = TradeController.make[IO](svc).flatMap(_.routes.orNotFound.run(req))
+          val res = send(svc, req)
 
           res mustHaveStatus (Status.Ok, Some("[]"))
           verify(svc).getAllOrders(Users.uid, expected)
@@ -215,7 +223,7 @@ class TradeControllerSpec extends HttpRoutesWordSpec {
         when(svc.getOrderStatistics(any[UserId], any[SearchParams])).thenReturnIO(stats)
 
         val req = Request[IO](Method.GET, uri"/trade/orders/stats?from=2020-01-01&to=2020-12-31&currencyPair=GBPEUR").withAuthHeader()
-        val res = TradeController.make[IO](svc).flatMap(_.routes.orNotFound.run(req))
+        val res = send(svc, req)
 
         val responseBody =
           """{
@@ -283,7 +291,7 @@ class TradeControllerSpec extends HttpRoutesWordSpec {
         when(svc.getOrderStatistics(any[UserId], any[SearchParams])).thenReturnIO(stats)
 
         val req = Request[IO](Method.GET, uri"/trade/orders/stats").withAuthHeader()
-        val res = TradeController.make[IO](svc).flatMap(_.routes.orNotFound.run(req))
+        val res = send(svc, req)
 
         val responseBody =
           """{
@@ -312,7 +320,7 @@ class TradeControllerSpec extends HttpRoutesWordSpec {
         val svc = mock[TradeService[IO]]
 
         val req = Request[IO](Method.GET, uri"/trade/orders/stats?from=2020-12-31&to=2020-01-01").withAuthHeader()
-        val res = TradeController.make[IO](svc).flatMap(_.routes.orNotFound.run(req))
+        val res = send(svc, req)
 
         val responseBody = """{"message":"Date 'from' must be before date 'to'"}"""
         res mustHaveStatus (Status.UnprocessableContent, Some(responseBody))

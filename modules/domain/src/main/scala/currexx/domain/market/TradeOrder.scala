@@ -76,15 +76,15 @@ enum OrderPlacementResult:
   case FilledWithoutExecution(brokerOrderId: Option[String])
   case Pending(ref: OrderRef)
   case Cancelled(reason: String)
-  // The broker refused the order only because the market is closed, so nothing was filled and the same order can be sent again
-  case MarketClosed
+  // The broker filled nothing. For exits, only a complete set of trade IDs can identify the position on a retry.
+  case MarketClosed(tradeIds: List[String] = Nil)
   case NoPosition
 
   def status: OrderPlacementStatus = this match
     case Filled(_) | FilledWithoutExecution(_) => OrderPlacementStatus.Success
     case Pending(_)                            => OrderPlacementStatus.Pending
     case Cancelled(reason)                     => OrderPlacementStatus.Cancelled(reason)
-    case MarketClosed                          => OrderPlacementStatus.MarketClosed
+    case MarketClosed(_)                       => OrderPlacementStatus.MarketClosed
     case NoPosition                            => OrderPlacementStatus.NoPosition
 
   def executions: List[OrderExecution] = this match

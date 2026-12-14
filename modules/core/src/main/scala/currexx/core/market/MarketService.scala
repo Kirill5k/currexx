@@ -25,8 +25,11 @@ trait MarketService[F[_]]:
   def clearState(uid: UserId, closePendingOrders: Boolean): F[Unit]
   def clearState(uid: UserId, cp: CurrencyPair, closePendingOrders: Boolean): F[Unit]
   def processSignals(uid: UserId, cp: CurrencyPair, batch: SignalBatch): F[Unit]
-  // `settles` names the pending order that the placement was made for, when a retry made it
-  def processTradeOrderPlacement(top: TradeOrderPlacement, settles: Option[Instant]): F[Unit]
+  def processTradeOrderPlacement(
+      top: TradeOrderPlacement,
+      pendingOrderId: Option[Instant],
+      remainingEntry: Option[PendingOrder] = None
+  ): F[Unit]
   def reconcileEntryPrice(state: MarketState, brokerPosition: BrokerPosition): F[MarketState]
   def storePendingOrder(uid: UserId, cp: CurrencyPair, order: PendingOrder): F[Unit]
   def discardPendingOrder(uid: UserId, cp: CurrencyPair, requestedAt: Instant): F[Unit]
@@ -53,43 +56,64 @@ final private class LiveMarketService[F[_]](
   override def clearState(uid: UserId, cp: CurrencyPair, closePendingOrders: Boolean): F[Unit] =
     stateRepo.delete(uid, cp) >> F.whenA(closePendingOrders)(dispatcher.dispatch(Action.CloseOpenOrders(uid, cp)))
 
-  // The write that applies a placement also removes the pending order that the placement was made for, so no retry can
-  // read the new position together with the order it settled. Any other pending order stays: it was requested for
-  // something that this placement does not confirm.
-  override def processTradeOrderPlacement(top: TradeOrderPlacement, settles: Option[Instant]): F[Unit] =
-    modifyState(top.userId, top.order.currencyPair) { state =>
+  // A retry must never see the new position together with the order that the placement settled.
+  override def processTradeOrderPlacement(
+      top: TradeOrderPlacement,
+      pendingOrderId: Option[Instant],
+      remainingEntry: Option[PendingOrder]
+  ): F[Unit] =
+    val entry = remainingEntry.filterNot(order => top.order.isEnter || order.hasExit).map { order =>
+      order.copy(requestedAt = pendingOrderId.getOrElse(order.requestedAt), tradeIds = Nil, referencePrice = None)
+    }
+    updateAndRetry(top.userId, top.order.currencyPair) { state =>
       val position = top.order match
-        case _: TradeOrder.Exit      => None
         case enter: TradeOrder.Enter => positionAfterEntry(state.currentPosition, enter, top)
-      val pending = state.pendingOrder.filterNot(order => settles.contains(order.requestedAt))
-      Option.when(position != state.currentPosition || pending != state.pendingOrder)(
-        state.copy(currentPosition = position, pendingOrder = pending)
-      )
-    }.void
+        case _: TradeOrder.Exit      =>
+          // A delayed close cannot clear a new position, including a flip whose target side is already open.
+          state.currentPosition.filter(p => p.openedAt.isAfter(top.time) || entry.exists(_.entrySide.contains(p.position)))
 
-  // The entry leg is stored only while the state still has the candle and the configuration that signalled it: the
-  // request may arrive after the state has moved on. A request that the held order already covers keeps the retries
-  // of that order running. Any other request replaces the held order: its `requestedAt` differs, which stops the
-  // retries of the order it replaced. A held order with the same `requestedAt` is the request itself, stored by an
-  // attempt that failed after its write: its retries were not started then, so they are started now.
-  override def storePendingOrder(uid: UserId, cp: CurrencyPair, order: PendingOrder): F[Unit] = {
-    // The retries find their order by `requestedAt`, so they must carry it exactly as the database keeps it
-    val requested = order.copy(requestedAt = order.requestedAt.truncatedTo(ChronoUnit.MILLIS))
-    modifyStateWithResult(uid, cp) { state =>
-      val stored = requested.validFor(state.lastTimeStateCandle, state.configRevision) match
-        case None => Left("the candle or the configuration that signalled it is no longer current")
-        case Some(held) if state.pendingOrder.exists(other => other.requestedAt != held.requestedAt && other.covers(held)) =>
-          Left("it is already pending")
-        case Some(held) => Right(held)
-      F.pure(Some(stored.fold(_ => state, held => state.copy(pendingOrder = Some(held))) -> stored))
-    }.flatMap(_.traverse_ {
-      case (_, Right(held)) =>
-        logger.warn(s"${held.action.print} on $uid/$cp is pending and will be sent again: ${held.reason}") >>
+      val pending = state.pendingOrder.filterNot { held =>
+        pendingOrderId.contains(held.requestedAt) && held.account == top.broker.account && entry.forall { next =>
+          // A candle update may have reduced the original flip to a close. A replay may find only its entry.
+          val reduced = !held.hasEntry && next.validFor(state.lastTimeStateCandle, state.configRevision).isEmpty
+          held.hasExit && (held.entrySide == next.entrySide || reduced)
+        }
+      }
+      val stillHeld = pendingOrderId.forall(id => state.pendingOrder.exists(_.requestedAt == id))
+      state.copy(currentPosition = position, pendingOrder = pending) -> entry.filter(_ => position.isEmpty && stillHeld)
+    }
+
+  override def storePendingOrder(uid: UserId, cp: CurrencyPair, order: PendingOrder): F[Unit] =
+    if order.hasUnidentifiedExit then
+      logger.warn(s"${order.action.print} on $uid/$cp is not stored: no outstanding trades identified for the exit")
+    else updateAndRetry(uid, cp)(state => state -> Some(order))
+
+  // Recheck the request on each optimistic attempt, but only dispatch after the write succeeds.
+  private def updateAndRetry(uid: UserId, cp: CurrencyPair)(
+      transition: MarketState => (MarketState, Option[PendingOrder])
+  ): F[Unit] =
+    modifyStateWithResult(uid, cp) { current =>
+      val (state, requested) = transition(current)
+      val stored             = requested.map { order =>
+        // Retries must carry the same millisecond timestamp the database keeps.
+        val request = order.copy(requestedAt = order.requestedAt.truncatedTo(ChronoUnit.MILLIS))
+        request.validFor(state.lastTimeStateCandle, state.configRevision) match
+          case None => Left("the candle or the configuration that signalled it is no longer current")
+          // A previous attempt may have saved this exact order but failed to dispatch its first retry.
+          case Some(next) if state.pendingOrder.contains(next)                                    => Right(next)
+          case Some(next) if state.pendingOrder.exists(!_.requestedAt.isBefore(next.requestedAt)) =>
+            Left("a different order is pending at the same time or later")
+          case Some(next) if state.pendingOrder.exists(_.covers(next)) => Left("it is already pending")
+          case Some(next)                                              => Right(next)
+      }
+      val pending = stored.flatMap(_.toOption).orElse(state.pendingOrder)
+      F.pure(Some(state.copy(pendingOrder = pending) -> stored))
+    }.flatMap(_.flatMap(_._2).traverse_ {
+      case Right(held) =>
+        logger.warn(s"${held.action.print} on $uid/$cp is pending and will be retried: ${held.reason}") >>
           dispatcher.dispatch(Action.RetryPendingOrder(uid, cp, held.requestedAt, 1))
-      case (_, Left(why)) =>
-        logger.info(s"${requested.action.print} on $uid/$cp was not confirmed (${requested.reason}) and is not stored: $why")
+      case Left(why) => logger.info(s"order on $uid/$cp is not stored: $why")
     })
-  }
 
   override def discardPendingOrder(uid: UserId, cp: CurrencyPair, requestedAt: Instant): F[Unit] =
     modifyState(uid, cp) { state =>
@@ -111,8 +135,8 @@ final private class LiveMarketService[F[_]](
       }
     yield ()
 
-  // The restart may have taken any amount of time, so only the exit is sent again: an entry is valid only while its
-  // candle is the latest one. An order stored since the restart has retries of its own and is left alone.
+  // ActionProcessor has already checked for fills at the broker. After a restart the entry candle may be stale,
+  // so only the exit is sent again. An order stored since the restart has retries of its own and is left alone.
   override def resumePendingOrder(uid: UserId, cp: CurrencyPair, requestedAt: Instant): F[Unit] =
     modifyState(uid, cp) { state =>
       state.pendingOrder

@@ -191,7 +191,7 @@ class ProfileTransitionSpec extends AnyWordSpec with Matchers with OptionValues:
   }
 
   "A pending order in the profile transition" should {
-    def pending(action: TradeAction): PendingOrder = PendingOrder(action, time.plusSeconds(60), "market is closed", Trades.account)
+    def pending(action: TradeAction): PendingOrder = PendingOrder(action, time.plusSeconds(60), Trades.account, List("43"))
     val entries                                    = List(TradeAction.OpenLong, TradeAction.OpenShort)
     val flips                                      = List(TradeAction.FlipToLong, TradeAction.FlipToShort)
     // The candle the state has already applied, so nothing about the candle itself is new

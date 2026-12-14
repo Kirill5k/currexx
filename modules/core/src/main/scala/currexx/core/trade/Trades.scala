@@ -28,7 +28,6 @@ object Trades:
       settingsRepo    <- TradeSettingsRepository.make[F](database)
       orderRepo       <- TradeOrderRepository.make[F](database)
       orderStatusRepo <- OrderStatusRepository.make[F](database)
-      svc             <- TradeService
-        .make[F](settingsRepo, orderRepo, orderStatusRepo, clients.broker, clients.marketData, dispatcher, runtime)
-      ctrl <- TradeController.make[F](svc)
+      svc  <- TradeService.make[F](settingsRepo, orderRepo, orderStatusRepo, clients.broker, clients.marketData, dispatcher, runtime)
+      ctrl <- TradeController.make[F](svc, dispatcher)
     yield Trades[F](svc, ctrl)

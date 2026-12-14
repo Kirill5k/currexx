@@ -33,22 +33,28 @@ object Application extends IOApp.Simple:
         config <- AppConfig.load[IO]
         _      <- Resources.make[IO](config).use { res =>
           for
-            _               <- logger.info(s"starting currexx-core ${sys.env.getOrElse("VERSION", "")}")
-            dispatcher      <- ActionDispatcher.make[IO]
-            _               <- dispatcher.dispatch(Action.RescheduleAllMonitors)
-            _               <- dispatcher.dispatch(Action.ResumePendingOrders)
-            clients         <- Clients.make[IO](config.clients, res.fs2Backend) <* logger.info("created clients")
-            health          <- Health.make[IO] <* logger.info("created health")
-            auth            <- Auth.make(config.auth, res.mongo, dispatcher) <* logger.info("created auth")
-            settings        <- Settings.make(res.mongo) <* logger.info("created settings")
-            signals         <- Signals.make(res.mongo, dispatcher, settings.runtime) <* logger.info("created signals")
-            monitors        <- Monitors.make(res.mongo, dispatcher) <* logger.info("created monitors")
-            markets         <- Markets.make(res.mongo, dispatcher, settings.runtime) <* logger.info("created markets")
-            trades          <- Trades.make(res.mongo, clients, dispatcher, settings.runtime) <* logger.info("created trades")
-            http            <- Http.make[IO](health, auth, signals, monitors, markets, trades, settings)
-            _               <- logger.info("creating processors")
-            actionProcessor <- ActionProcessor
-              .make[IO](dispatcher, monitors.service, signals.service, markets.service, trades.service, settings.service)
+            _          <- logger.info(s"starting currexx-core ${sys.env.getOrElse("VERSION", "")}")
+            dispatcher <- ActionDispatcher.make[IO]
+            _          <- dispatcher.dispatch(Action.RescheduleAllMonitors)
+            _          <- dispatcher.dispatch(Action.ResumePendingOrders)
+            clients    <- Clients.make[IO](config.clients, res.fs2Backend) <* logger.info("created clients")
+            health     <- Health.make[IO] <* logger.info("created health")
+            auth       <- Auth.make(config.auth, res.mongo, dispatcher) <* logger.info("created auth")
+            settings   <- Settings.make(res.mongo) <* logger.info("created settings")
+            signals    <- Signals.make(res.mongo, dispatcher, settings.runtime) <* logger.info("created signals")
+            monitors   <- Monitors.make(res.mongo, dispatcher) <* logger.info("created monitors")
+            markets    <- Markets.make(res.mongo, dispatcher, settings.runtime) <* logger.info("created markets")
+            trades     <- Trades.make(res.mongo, clients, dispatcher, settings.runtime) <* logger.info("created trades")
+            http       <- Http.make[IO](health, auth, signals, monitors, markets, trades, settings)
+            _          <- logger.info("creating processors")
+            actionProcessor = ActionProcessor[IO](
+              dispatcher,
+              monitors.service,
+              signals.service,
+              markets.service,
+              trades.service,
+              settings.service
+            )
             logProcessor <- LogEventProcessor.make[IO](res.mongo, clients.messenger)
             _            <- logger.info(s"starting http server on port ${config.server.port}")
             _            <- Stream(

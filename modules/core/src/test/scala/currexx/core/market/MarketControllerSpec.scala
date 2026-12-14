@@ -3,7 +3,8 @@ package currexx.core.market
 import cats.effect.IO
 import kirill5k.common.http4s.test.HttpRoutesWordSpec
 import currexx.core.auth.Authenticator
-import currexx.core.fixtures.{Markets, Sessions, Users}
+import currexx.core.fixtures.{Markets, Sessions, Trades, Users}
+import currexx.core.trade.{PendingOrder, TradeAction}
 import currexx.domain.market.CurrencyPair
 import currexx.domain.user.UserId
 import org.http4s.implicits.*
@@ -60,9 +61,13 @@ class MarketControllerSpec extends HttpRoutesWordSpec {
     }
 
     "GET /market/state" should {
-      "return state of traded currencies" in {
-        val svc = mock[MarketService[IO]]
-        when(svc.getState(any[UserId])).thenReturn(IO.pure(List(Markets.state)))
+      "return only the pending action and request time for each pair, or null when absent" in {
+        val svc         = mock[MarketService[IO]]
+        val requestedAt = Markets.ts.plusSeconds(30)
+        val pending     = PendingOrder(TradeAction.ClosePosition, requestedAt, Trades.account, List("43"))
+        val gbpeur      = Markets.state.copy(pendingOrder = Some(pending))
+        val gbpusd      = MarketState.initial(Users.uid, Markets.gbpusd, Markets.ts)
+        when(svc.getState(any[UserId])).thenReturn(IO.pure(List(gbpeur, gbpusd)))
 
         val req = Request[IO](Method.GET, uri"/market/state").withAuthHeader()
         val res = MarketController.make[IO](svc).flatMap(_.routes.orNotFound.run(req))
@@ -76,6 +81,10 @@ class MarketControllerSpec extends HttpRoutesWordSpec {
              |      "openedAt": "${Markets.ts}",
              |      "openPrice" : null
              |    },
+             |    "pendingOrder": {
+             |      "action": "close-position",
+             |      "requestedAt": "$requestedAt"
+             |    },
              |    "profile" : {
              |      "readings": {
              |        "trend": {
@@ -83,6 +92,13 @@ class MarketControllerSpec extends HttpRoutesWordSpec {
              |        }
              |      }
              |    },
+             |    "lastUpdatedAt": "${Markets.ts}",
+             |    "createdAt": "${Markets.ts}"
+             |  },
+             |  "GBPUSD": {
+             |    "currentPosition": null,
+             |    "pendingOrder": null,
+             |    "profile": { "readings": {} },
              |    "lastUpdatedAt": "${Markets.ts}",
              |    "createdAt": "${Markets.ts}"
              |  }

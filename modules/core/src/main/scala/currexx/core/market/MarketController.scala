@@ -4,6 +4,7 @@ import cats.syntax.applicative.*
 import cats.effect.Async
 import currexx.core.auth.Authenticator
 import currexx.core.common.http.{Controller, TapirCodecs, TapirJson, TapirSchema}
+import currexx.core.trade.TradeAction
 import currexx.domain.market.CurrencyPair
 import currexx.domain.signal.IndicatorId
 import io.circe.Codec
@@ -52,8 +53,14 @@ object MarketController extends TapirSchema with TapirJson with TapirCodecs {
   given Schema[Map[IndicatorId, Reading]] =
     Schema.schemaForMap[IndicatorId, Reading](_.value)
 
+  final case class PendingOrderView(action: TradeAction, requestedAt: Instant) derives Codec.AsObject
+
+  given Schema[PendingOrderView] =
+    Schema.derived[PendingOrderView].description("Order awaiting retry or confirmation from the broker")
+
   final case class MarketStateView(
       currentPosition: Option[PositionState],
+      pendingOrder: Option[PendingOrderView],
       profile: MarketProfile,
       lastUpdatedAt: Instant,
       createdAt: Instant
@@ -63,6 +70,7 @@ object MarketController extends TapirSchema with TapirJson with TapirCodecs {
     def from(ms: MarketState): MarketStateView =
       MarketStateView(
         currentPosition = ms.currentPosition,
+        pendingOrder = ms.pendingOrder.map(order => PendingOrderView(order.action, order.requestedAt)),
         profile = ms.profile,
         lastUpdatedAt = ms.lastUpdatedAt,
         createdAt = ms.createdAt
@@ -74,7 +82,7 @@ object MarketController extends TapirSchema with TapirJson with TapirCodecs {
   val getMarketStateEndpoint = Controller.securedEndpoint.get
     .in(statePath)
     .out(jsonBody[Map[String, MarketStateView]])
-    .description("Retrieve latest state of traded currencies")
+    .description("Retrieve the latest state of each currency pair. pendingOrder contains the action and request time, or null if absent.")
 
   val clearMarketStateEndpoint = Controller.securedEndpoint.delete
     .in(statePath)

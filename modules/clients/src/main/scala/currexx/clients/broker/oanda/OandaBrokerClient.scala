@@ -11,7 +11,6 @@ import currexx.clients.Fs2HttpClient
 import currexx.clients.broker.BrokerParameters
 import currexx.domain.errors.AppError
 import currexx.domain.market.{CurrencyPair, OpenedTradeOrder, OrderExecution, OrderPlacementResult, OrderRef, TradeOrder}
-import io.circe.{Json, JsonObject}
 import kirill5k.common.cats.Clock
 import org.typelevel.log4cats.Logger
 import sttp.capabilities.fs2.Fs2Streams
@@ -25,6 +24,7 @@ import scala.concurrent.duration.*
 
 private[clients] trait OandaBrokerClient[F[_]] extends Fs2HttpClient[F]:
   def submit(params: BrokerParameters.Oanda, order: TradeOrder): F[OrderPlacementResult]
+  def closeIfUnchanged(params: BrokerParameters.Oanda, order: TradeOrder.Exit, tradeIds: NonEmptyList[String]): F[OrderPlacementResult]
   def getCurrentOrders(params: BrokerParameters.Oanda, cps: NonEmptyList[CurrencyPair]): F[List[OpenedTradeOrder]]
   def findEntryExecutions(params: BrokerParameters.Oanda, cp: CurrencyPair, position: TradeOrder.Position): F[List[OrderExecution]]
 
@@ -46,27 +46,48 @@ final private class LiveOandaBrokerClient[F[_]](
         accountId <- getAccountId(params)
         result    <- openPosition(accountId, params, enter)
       yield result
-    case exit: TradeOrder.Exit =>
-      for
-        accountId <- getAccountId(params)
-        position  <- getPosition(accountId, params, exit.currencyPair.toInstrument)
-        result    <- F.ifM(F.pure(position.exists(_.isOpen)))(
-          closePosition(accountId, params, position.get),
-          F.pure(OrderPlacementResult.NoPosition)
-        )
-      yield result
+    case exit: TradeOrder.Exit => submitExit(params, exit, None)
+
+  override def closeIfUnchanged(
+      params: BrokerParameters.Oanda,
+      order: TradeOrder.Exit,
+      tradeIds: NonEmptyList[String]
+  ): F[OrderPlacementResult] =
+    submitExit(params, order, Some(tradeIds))
+
+  private def submitExit(
+      params: BrokerParameters.Oanda,
+      order: TradeOrder.Exit,
+      allowed: Option[NonEmptyList[String]]
+  ): F[OrderPlacementResult] =
+    for
+      accountId <- getAccountId(params)
+      position  <- getPosition(accountId, params, order.currencyPair)
+      result    <- position.filter(_.isOpen) match
+        case None          => F.pure(OrderPlacementResult.NoPosition)
+        case Some(current) =>
+          allowed.fold(F.unit)(checkPosition(order.currencyPair, current, _)) >>
+            closePosition(accountId, params, current, guarded = allowed.isDefined)
+    yield result
+
+  private def checkPosition(cp: CurrencyPair, current: Position, allowed: NonEmptyList[String]): F[Unit] =
+    current.retryableTradeIds match
+      case Some(ids) if !allowed.exists(_.isBlank) =>
+        F.raiseUnless(ids.forall(allowed.toList.toSet))(AppError.OrderPlacementBlocked(cp, "The position contains new trades"))
+      case _ if current.isHedged => F.raiseError(hedgedPosition(cp))
+      case _                     => F.raiseError(AppError.OrderPlacementBlocked(cp, "Cannot identify all trades in the position"))
+
+  private def hedgedPosition(cp: CurrencyPair): AppError.OrderPlacementBlocked =
+    AppError.OrderPlacementBlocked(cp, "Both sides are open, hedging is not supported")
 
   override def getCurrentOrders(params: BrokerParameters.Oanda, cps: NonEmptyList[CurrencyPair]): F[List[OpenedTradeOrder]] =
     for
       accountId <- getAccountId(params)
       positions <- getPositions(accountId, params)
-      instruments = cps.toList.map(_.toInstrument).toSet
+      instruments = cps.toList.map(cp => cp.toInstrument -> cp).toMap
       requested   = positions.filter(p => instruments.contains(p.instrument))
-      hedged      = requested.filter(_.isHedged).map(_.instrument)
       // An opened order describes a single side, so reporting either side of a hedged position would misstate it
-      _ <- F.whenA(hedged.nonEmpty)(
-        clientFailure[Unit](s"get-positions for ${hedged.mkString(", ")} has both sides open, hedging is not supported")
-      )
+      _ <- requested.find(_.isHedged).fold(F.unit)(p => F.raiseError[Unit](hedgedPosition(instruments(p.instrument))))
     yield requested.flatMap(_.toOpenedTradeOrder)
 
   // Oanda derives a trade's ID from the ID of the fill transaction that opened it.
@@ -78,7 +99,7 @@ final private class LiveOandaBrokerClient[F[_]](
   ): F[List[OrderExecution]] =
     for
       accountId <- getAccountId(params)
-      current   <- getPosition(accountId, params, cp.toInstrument)
+      current   <- getPosition(accountId, params, cp)
       tradeIds = current.flatMap(_.side(position).tradeIDs).getOrElse(Nil)
       fills <- tradeIds.traverse(getFillTransaction(accountId, params, _))
       openedAll = fills.map(_.tradeOpened.map(_.tradeID)) == tradeIds.map(Some(_))
@@ -86,46 +107,49 @@ final private class LiveOandaBrokerClient[F[_]](
     yield if openedAll then fills.map(_.toExecution) else Nil
 
   private def getPositions(accountId: String, params: BrokerParameters.Oanda): F[List[Position]] =
-    dispatch {
+    dispatchRead("get-positions") {
       basicRequest
         .get(uri"${config.baseUri(params.demo)}/v3/accounts/$accountId/positions")
         .auth
         .bearer(params.apiKey)
         .response(asJson[PositionsResponse])
-    }.flatMap { r =>
-      r.body match
-        case Right(res) => F.pure(res.positions)
-        case Left(err)  => handleError("get-positions", err)
-    }
+    }.map(_.positions)
 
   private def getPosition(
       accountId: String,
       params: BrokerParameters.Oanda,
-      instrument: String
+      cp: CurrencyPair
   ): F[Option[Position]] =
-    dispatch {
+    val instrument = cp.toInstrument
+    dispatchRead("get-position") {
       basicRequest
         .get(uri"${config.baseUri(params.demo)}/v3/accounts/$accountId/positions/$instrument")
         .auth
         .bearer(params.apiKey)
-        .response(asJson[PositionResponse])
-    }.flatMap { r =>
-      r.body match
-        case Right(res) =>
-          F.pure(Some(res.position))
-        case Left(_) if r.code == StatusCode.NotFound =>
-          logger.warn(s"$name-client/get-position-404: No position for $accountId / $instrument") >>
-            F.pure(None)
-        case Left(err) =>
-          handleError("get-position", err)
+        .response(asJson[PositionResponse].mapWithMetadata { (body, meta) =>
+          if meta.code == StatusCode.NotFound then Right(None) else body.map(res => Some(res.position))
+        })
+    }.flatTap { position =>
+      F.raiseWhen(position.exists(_.instrument != instrument))(AppError.OrderPlacementBlocked(cp, "Broker returned a different instrument"))
     }
 
   private def closePosition(
       accountId: String,
       params: BrokerParameters.Oanda,
-      position: Position
+      position: Position,
+      guarded: Boolean
   ): F[OrderPlacementResult] = {
-    val request = position.toClosePositionRequest
+    val request  = position.toClosePositionRequest
+    val tradeIds = position.retryableTradeIds
+
+    def unconfirmed(reason: String): F[OrderPlacementResult] =
+      val message = s"close-position for ${position.instrument} $reason"
+      if guarded then unavailable("close-position", s"${position.instrument} $reason")
+      else
+        tradeIds match
+          case Some(ids) => F.raiseError(AppError.CloseOutcomeUnknown(ids, s"$name $message"))
+          case None      => F.raiseError(AppError.ClientFailure(name, message))
+
     dispatch {
       basicRequest
         .put(uri"${config.baseUri(params.demo)}/v3/accounts/$accountId/positions/${position.instrument}/close")
@@ -133,40 +157,17 @@ final private class LiveOandaBrokerClient[F[_]](
         .bearer(params.apiKey)
         .body(asJson(request))
         .response(asJson[ClosePositionResponse])
-    }.flatMap { r =>
-      r.body match
-        // The caller owns market-closed retries and checks the current state before each attempt.
-        case Right(res) if res.isMarketHalted => F.pure(OrderPlacementResult.MarketClosed)
-        case Right(res)                       => closeOutcome(position.instrument, request, res)
-        case Left(err)                        => handleError("close-position", err)
+    }.attempt.flatMap {
+      case Left(error)                                      => unconfirmed(s"outcome unknown: ${error.getMessage}")
+      case Right(r) if r.code == StatusCode.TooManyRequests => unavailable("close-position", "HTTP 429")
+      case Right(r) if isAmbiguous(r.code)                  => unconfirmed(s"returned HTTP ${r.code}")
+      case Right(r)                                         =>
+        r.body match
+          case Right(res)                  => res.toResult(request, tradeIds.fold(List.empty[String])(_.toList)).fold(unconfirmed, F.pure)
+          case Left(_) if r.code.isSuccess => unconfirmed("returned an unparseable response")
+          case Left(err)                   => handleError("close-position", err)
     }
   }
-
-  private def closeOutcome(
-      instrument: String,
-      request: ClosePositionRequest,
-      res: ClosePositionResponse
-  ): F[OrderPlacementResult] =
-    val missingFills = res.missingFills(request)
-    res.fills match
-      case _ if res.cancellations.nonEmpty =>
-        F.pure(OrderPlacementResult.Cancelled(res.cancellations.map(_.reason).mkString("; ")))
-      case _ if missingFills.nonEmpty =>
-        clientFailure(s"close-position for $instrument missing fill confirmation for ${missingFills.mkString(", ")}")
-      case fill :: rest => decodeFills(NonEmptyList(fill, rest))
-      case Nil          => clientFailure(s"close-position for $instrument returned no fills")
-
-  private def clientFailure[A](message: String): F[A] =
-    logger.error(s"$name-client/$message") >> F.raiseError(AppError.ClientFailure(name, message))
-
-  // The fills' presence already confirms the close, so fills that cannot be decoded only lose their execution details
-  private def decodeFills(fills: NonEmptyList[JsonObject]): F[OrderPlacementResult] =
-    fills.traverse(Json.fromJsonObject(_).as[OrderFillTransaction]) match
-      case Right(transactions) => F.pure(OrderPlacementResult.Filled(transactions.map(_.toExecution)))
-      case Left(error)         =>
-        val body = fills.map(Json.fromJsonObject(_).noSpaces).toList.mkString("\n")
-        logger.error(s"$name-client/json-parsing: filled with an unparseable order fill: ${error.getMessage}\n$body") >>
-          F.pure(OrderPlacementResult.FilledWithoutExecution(fills.toList.flatMap(_("orderID").flatMap(_.asString)).headOption))
 
   private def openPosition(
       accountId: String,
@@ -189,13 +190,10 @@ final private class LiveOandaBrokerClient[F[_]](
         case Left(error) => lookUpOrder(error.getClass.getSimpleName.toLowerCase)
         case Right(r)    =>
           (r.code, r.body) match
-            case (StatusCode.Created, Right(res)) => F.pure(res.toResult(clientOrderId))
-            case (StatusCode.Created, Left(err))  => lookUpOrder(s"unparseable: $err")
-            case (StatusCode.Forbidden, _)        =>
-              logger.warn(s"$name-client/open-position: Rate limited, retrying in 30s") >>
-                clock.sleep(30.seconds) >> openPosition(accountId, params, position)
-            case (status, _) if status.isServerError => lookUpOrder(status.code.toString)
-            case (status, body)                      =>
+            case (StatusCode.Created, Right(res))                       => F.pure(res.toResult(clientOrderId))
+            case (StatusCode.TooManyRequests, _)                        => unavailable("open-position", "HTTP 429")
+            case (status, _) if status.isSuccess || isAmbiguous(status) => lookUpOrder(status.code.toString)
+            case (status, body)                                         =>
               logger.error(s"$name-client/open-position-${status.code}\n${body.fold(identity, _ => "")}") >>
                 F.raiseError(AppError.ClientFailure(name, s"Open position returned ${status.code}"))
       }
@@ -203,27 +201,25 @@ final private class LiveOandaBrokerClient[F[_]](
 
   // Resubmitting after a lost response could open a duplicate position, so the order is looked up by its client id instead
   private def findOrderOutcome(accountId: String, params: BrokerParameters.Oanda, clientOrderId: String): F[OrderPlacementResult] =
-    clock.sleep(5.seconds) >> getOrder(accountId, params, clientOrderId).flatMap {
-      case None =>
-        F.raiseError(AppError.ClientFailure(name, s"Open position order $clientOrderId was not created"))
-      case Some(order) if order.state == "FILLED"    => getOrderExecution(accountId, params, order)
-      case Some(order) if order.state == "CANCELLED" => F.pure(OrderPlacementResult.Cancelled(s"Order ${order.id} was cancelled"))
-      case Some(order)                               => F.pure(OrderPlacementResult.Pending(OrderRef(clientOrderId, Some(order.id))))
-    }
+    val request = basicRequest
+      .get(uri"${config.baseUri(params.demo)}/v3/accounts/$accountId/orders/${s"@$clientOrderId"}")
+      .auth
+      .bearer(params.apiKey)
+      .response(asJson[OrderResponse])
 
-  private def getOrder(accountId: String, params: BrokerParameters.Oanda, clientOrderId: String): F[Option[Order]] =
-    dispatch {
-      basicRequest
-        .get(uri"${config.baseUri(params.demo)}/v3/accounts/$accountId/orders/${s"@$clientOrderId"}")
-        .auth
-        .bearer(params.apiKey)
-        .response(asJson[OrderResponse])
-    }.flatMap { r =>
-      r.body match
-        case Right(res)                               => F.pure(Some(res.order))
-        case Left(_) if r.code == StatusCode.NotFound => F.pure(None)
-        case Left(err)                                => handleError("get-order", err)
-    }
+    // Use one GET per check, without nesting the general HTTP retry schedule inside this one.
+    def lookUp(retriesLeft: Int): F[OrderPlacementResult] =
+      request.send[F](backend).flatMap(r => F.fromEither(r.body.map(_.order))).attempt.flatMap {
+        case Right(order @ Order(_, "FILLED", _))         => getOrderExecution(accountId, params, order)
+        case Right(Order(id, "CANCELLED", _))             => F.pure(OrderPlacementResult.Cancelled(s"Order $id was cancelled"))
+        case Right(Order(id, "PENDING" | "TRIGGERED", _)) => F.pure(OrderPlacementResult.Pending(OrderRef(clientOrderId, Some(id))))
+        case _ if retriesLeft > 0                         => clock.sleep(30.seconds) >> lookUp(retriesLeft - 1)
+        case failure                                      =>
+          val reason = failure.fold(_.getMessage, order => s"unexpected order state ${order.state}")
+          F.raiseError(AppError.OrderOutcomeUnknown(s"Could not verify order $clientOrderId: $reason"))
+      }
+
+    clock.sleep(5.seconds) >> lookUp(retriesLeft = 2)
 
   // The order is confirmed as filled, so failing to fetch its execution details must not discard the fill
   private def getOrderExecution(
@@ -262,18 +258,30 @@ final private class LiveOandaBrokerClient[F[_]](
     }
 
   private def getAccountId(params: BrokerParameters.Oanda): F[String] =
-    dispatch {
+    dispatchRead("get-account") {
       basicRequest
         .get(uri"${config.baseUri(params.demo)}/v3/accounts")
         .auth
         .bearer(params.apiKey)
         .response(asJson[AccountsResponse])
-    }.flatMap { r =>
-      r.body match
-        case Right(res) if res.accounts.exists(_.id == params.accountId) => F.pure(params.accountId)
-        case Right(_)  => F.raiseError(AppError.ClientFailure(name, s"Account id ${params.accountId} does not exist"))
-        case Left(err) => handleError(s"get-account-${params.accountId}", err)
+    }.flatMap { res =>
+      if res.accounts.exists(_.id == params.accountId) then F.pure(params.accountId)
+      else unavailable("get-account", s"Account ${params.accountId} is not listed for this API key")
     }
+
+  // A failed account or position read is safe to retry, including the flat-position check before an entry.
+  private def dispatchRead[T](endpoint: String)(request: Request[Either[ResponseException[String], T]]): F[T] =
+    dispatch(request).handleErrorWith(error => unavailable(endpoint, error.getMessage)).flatMap { response =>
+      response.body match
+        case Right(result)                       => F.pure(result)
+        case Left(_) if !response.code.isSuccess => unavailable(endpoint, s"HTTP ${response.code}")
+        case Left(error)                         => unavailable(endpoint, s"Invalid response: ${error.getMessage}")
+    }
+
+  private def isAmbiguous(status: StatusCode): Boolean = status.isServerError || status == StatusCode.RequestTimeout
+
+  private def unavailable[A](endpoint: String, reason: String): F[A] =
+    F.raiseError(AppError.BrokerUnavailable(s"$name $endpoint: $reason"))
 
   private def handleError[A](endpoint: String, error: ResponseException[String]): F[A] =
     error match
@@ -300,7 +308,8 @@ object OandaBrokerClient {
   def make[F[_]: {Async, Logger, Clock}](
       config: OandaBrokerConfig,
       backend: WebSocketStreamBackend[F, Fs2Streams[F]],
-      maxRetries: Int = 6
+      // Broker reads can hold pair locks. Further retries belong to the processor, outside those locks.
+      maxRetries: Int = 1
   ): F[OandaBrokerClient[F]] =
     LiveOandaBrokerClient(backend, config, maxRetries).pure[F]
 }

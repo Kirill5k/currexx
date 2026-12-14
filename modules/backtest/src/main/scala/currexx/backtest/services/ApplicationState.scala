@@ -65,7 +65,8 @@ final class ApplicationState[F[_]](
     val dispatcherQueue: Queue[F, Action],
     val userIdRef: Ref[F, UserId],
     val brokerPositionsRef: Ref[F, Map[CurrencyPair, OpenedTradeOrder]],
-    val marketOpenRef: Ref[F, Boolean]
+    val marketOpenRef: Ref[F, Boolean],
+    val tradeSequenceRef: Ref[F, Long]
 )(using F: MonadThrow[F]) {
 
   // The simulator clock includes a fetch delay; accounting uses the open at which the order actually filled.
@@ -113,6 +114,7 @@ final class ApplicationState[F[_]](
       _ <- userIdRef.set(newSettings.userId)
       _ <- brokerPositionsRef.set(Map.empty)
       _ <- marketOpenRef.set(true)
+      _ <- tradeSequenceRef.set(0L)
     yield ()
 }
 
@@ -134,6 +136,7 @@ object ApplicationState {
       userIdRef        <- Ref.of[F, UserId](settings.userId)
       brokerPositions  <- Ref.of[F, Map[CurrencyPair, OpenedTradeOrder]](Map.empty)
       marketOpenRef    <- Ref.of[F, Boolean](true)
+      tradeSequenceRef <- Ref.of[F, Long](0L)
     yield ApplicationState[F](
       marketStateRef = marketStateRef,
       configurationRef = configurationRef,
@@ -146,6 +149,7 @@ object ApplicationState {
       dispatcherQueue = dispatcherQueue,
       userIdRef = userIdRef,
       brokerPositionsRef = brokerPositions,
-      marketOpenRef = marketOpenRef
+      marketOpenRef = marketOpenRef,
+      tradeSequenceRef = tradeSequenceRef
     )
 }

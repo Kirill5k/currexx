@@ -60,7 +60,7 @@ class OandaBrokerClientSpec extends Sttp4WordSpec {
         "market-closed",
         "orderCancelTransaction",
         """{"type":"ORDER_CANCEL","reason":"MARKET_HALTED"}""",
-        OrderPlacementResult.MarketClosed
+        OrderPlacementResult.MarketClosed()
       )
     ).foreach { case (description, outcomeField, outcome, expectedStatus) =>
       s"report a $description entry when create and outcome transactions omit request IDs" in {
@@ -136,16 +136,14 @@ class OandaBrokerClientSpec extends Sttp4WordSpec {
       submitExit(100000, -100000, response).asserting(_ mustBe OrderPlacementResult.FilledWithoutExecution(Some("201")))
     }
 
-    List(
-      ("an empty fill", """"longOrderFillTransaction":{}""", None),
-      ("a fill with only an order ID", """"longOrderFillTransaction":{"orderID":"201"}""", Some("201"))
-    ).foreach { case (description, transactions, orderId) =>
-      s"return a fill without execution details for a close with $description" in {
-        val response = s"""{"lastTransactionID":"1",$transactions}"""
+    "keep an identified fill without execution details" in
+      submitExit(100000, 0, """{"lastTransactionID":"1","longOrderFillTransaction":{"orderID":"201"}}""")
+        .asserting(_ mustBe OrderPlacementResult.FilledWithoutExecution(Some("201")))
 
-        submitExit(100000, 0, response).asserting(_ mustBe OrderPlacementResult.FilledWithoutExecution(orderId))
-      }
-    }
+    "neither confirm nor retry an unidentified close with an empty fill" in
+      submitExit(100000, 0, """{"lastTransactionID":"1","longOrderFillTransaction":{}}""").attempt.asserting(
+        _.left.value mustBe a[AppError.ClientFailure]
+      )
 
     List(
       (
@@ -188,7 +186,7 @@ class OandaBrokerClientSpec extends Sttp4WordSpec {
         "market-halt cancellation",
         "longOrderCancelTransaction",
         Json.obj("reason" -> Json.fromString("MARKET_HALTED")),
-        OrderPlacementResult.MarketClosed
+        OrderPlacementResult.MarketClosed()
       )
     ).foreach { case (description, field, requiredFields, expectedStatus) =>
       s"ignore unused $description metadata with unexpected shapes" in {
@@ -208,7 +206,7 @@ class OandaBrokerClientSpec extends Sttp4WordSpec {
     }
 
     "return market closed when the only cancellation of a close is a market halt" in
-      submitExit(0, -100000, closeResponse("shortOrderCancelTransaction")).asserting(_ mustBe OrderPlacementResult.MarketClosed)
+      submitExit(0, -100000, closeResponse("shortOrderCancelTransaction")).asserting(_ mustBe OrderPlacementResult.MarketClosed())
 
     // A halt next to a fill or to another reason is not a plain closure: part of the position may have changed
     List(
@@ -276,11 +274,8 @@ class OandaBrokerClientSpec extends Sttp4WordSpec {
       ("a nonstring cancellation reason", """{"lastTransactionID":"1","longOrderCancelTransaction":{"reason":1}}"""),
       ("an invalid cancellation transaction", """{"lastTransactionID":"1","shortOrderCancelTransaction":[]}""")
     ).foreach { case (description, response) =>
-      s"preserve JSON parsing failures for close responses with $description" in
-        submitExit(100000, 0, response).attempt.asserting {
-          case Left(AppError.JsonParsingFailure(original, _)) => original mustBe response
-          case result                                         => fail(s"Expected a JSON parsing failure, received $result")
-        }
+      s"never retry an unidentified close after $description" in
+        submitExit(100000, 0, response).attempt.asserting(_.left.value mustBe a[AppError.ClientFailure])
     }
 
     "propagate HTTP errors when closing a position" in
@@ -294,10 +289,8 @@ class OandaBrokerClientSpec extends Sttp4WordSpec {
       ("malformed unrealizedPL", (side: JsonObject) => side.add("unrealizedPL", Json.fromString("invalid")))
     ).foreach { case (description, adjustSide) =>
       s"reject a position with $description without sending a close" in
-        submitExit(100000, 0, closeResponse("longOrderFillTransaction"), adjustSide = adjustSide, expectClose = false).attempt.asserting {
-          case Left(AppError.JsonParsingFailure(_, _)) => succeed
-          case result                                  => fail(s"Expected a JSON parsing failure, received $result")
-        }
+        submitExit(100000, 0, closeResponse("longOrderFillTransaction"), adjustSide = adjustSide, expectClose = false).attempt
+          .asserting(_.left.value mustBe a[AppError.BrokerUnavailable])
     }
 
     "return no-position status when no position exists" in {
@@ -393,7 +386,7 @@ class OandaBrokerClientSpec extends Sttp4WordSpec {
 
     "fail to retrieve current orders when a requested position is open on both sides" in
       currentOrdersWithHedgedEurUsd(NonEmptyList.of(eurUsdPair, gbpUsdPair))
-        .assertThrows(AppError.ClientFailure("oanda", "get-positions for EUR_USD has both sides open, hedging is not supported"))
+        .assertThrows(AppError.OrderPlacementBlocked(eurUsdPair, "Both sides are open, hedging is not supported"))
 
     "ignore a position open on both sides when it is not requested" in
       currentOrdersWithHedgedEurUsd(NonEmptyList.of(gbpUsdPair)).asserting(_.map(_.currencyPair) mustBe List(gbpUsdPair))
@@ -431,6 +424,19 @@ class OandaBrokerClientSpec extends Sttp4WordSpec {
           }
     }
 
+    "recover the execution on the last lookup after two read timeouts without submitting again" in {
+      val lookups          = AtomicReference(0)
+      def response: String =
+        if lookups.getAndUpdate(_ + 1) < 2 then throw new SocketTimeoutException("Lookup timed out")
+        else filledOrderResponse
+
+      submitEnterWithUnknownOutcome(EntrySubmission.TimedOut, response).asserting { case (result, submissions) =>
+        result mustBe Right(OrderPlacementResult.filled(lookedUpEntryExecution))
+        submissions must have size 1
+        lookups.get mustBe 3
+      }
+    }
+
     List("PENDING", "TRIGGERED").foreach { state =>
       s"return a pending entry referencing the order when an entry order with unknown outcome is $state" in
         submitEnterWithUnknownOutcome(EntrySubmission.ServerError, s"""{"order":{"id":"42","state":"$state"},"lastTransactionID":"43"}""")
@@ -461,18 +467,28 @@ class OandaBrokerClientSpec extends Sttp4WordSpec {
           }
     }
 
-    "fail without resubmitting when an entry order with unknown outcome cannot be looked up" in
-      submitEnterWithUnknownOutcome(EntrySubmission.TimedOut, "Unauthorized", StatusCode.Unauthorized)
+    List(
+      ("unauthorized", StatusCode.Unauthorized, "Unauthorized"),
+      ("rate limited", StatusCode.TooManyRequests, "Slow down"),
+      ("unavailable", StatusCode.ServiceUnavailable, "Server error"),
+      ("unparseable", StatusCode.Ok, "invalid json"),
+      ("not found", StatusCode.NotFound, """{"errorMessage":"Order not found"}""")
+    ).foreach { case (description, status, response) =>
+      s"leave the entry outcome unknown without resubmitting when lookup is $description" in
+        submitEnterWithUnknownOutcome(EntrySubmission.TimedOut, response, status).asserting {
+          case (Left(AppError.OrderOutcomeUnknown(message)), List(submission)) =>
+            val clientOrderId = """"clientExtensions":\{"id":"([^"]+)"""".r.findFirstMatchIn(submission).get.group(1)
+            message must include(clientOrderId)
+          case result => fail(s"Expected an unknown outcome after one submission, received $result")
+        }
+    }
+
+    "leave the entry outcome unknown when the lookup itself times out" in
+      submitEnterWithUnknownOutcome(EntrySubmission.ServerError, throw new SocketTimeoutException("Lookup timed out"))
         .asserting { case (result, submissions) =>
-          result mustBe Left(AppError.ClientFailure("oanda", "get-order returned 401: Unauthorized"))
+          result.left.value mustBe a[AppError.OrderOutcomeUnknown]
           submissions must have size 1
         }
-
-    "fail without resubmitting when an entry order with unknown outcome was not created" in
-      submitEnterWithUnknownOutcome(EntrySubmission.TimedOut, """{"errorMessage":"Order not found"}""", StatusCode.NotFound).asserting {
-        case (Left(AppError.ClientFailure("oanda", message)), List(_)) => message must endWith("was not created")
-        case result                                                    => fail(s"Expected a client failure, received $result")
-      }
 
     "find the fills of every trade open on the requested side" in
       findEntryExecutions(TradeOrder.Position.Buy, tradeIds = List("40", "43")).asserting { case (executions, requestedTransactions) =>
@@ -493,7 +509,7 @@ class OandaBrokerClientSpec extends Sttp4WordSpec {
       findEntryExecutions(TradeOrder.Position.Buy, tradeIds = List("40", "43"), unavailableTradeIds = Set("43"))
         .assertThrows(AppError.ClientFailure("oanda", "get-transaction returned 401: Unauthorized"))
 
-    "handle JSON parsing errors" in {
+    "treat an invalid account response as a failed precheck" in {
       val testingBackend = fs2BackendStub
         .whenRequestMatchesPartial {
           case r if r.isGet && r.isGoingTo("api-fxpractice.oanda.com/v3/accounts") =>
@@ -506,12 +522,7 @@ class OandaBrokerClientSpec extends Sttp4WordSpec {
         orders <- client.getCurrentOrders(params, NonEmptyList.of(eurUsdPair))
       yield orders
 
-      result.assertThrows(
-        AppError.JsonParsingFailure(
-          "invalid json",
-          "oanda client returned ParsingFailure: expected json value got 'invali...' (line 1, column 1)"
-        )
-      )
+      result.attempt.asserting(_.left.value mustBe a[AppError.BrokerUnavailable])
     }
 
     "use live API URL when demo is false" in {
@@ -540,7 +551,7 @@ class OandaBrokerClientSpec extends Sttp4WordSpec {
       }
     }
 
-    "handle invalid account id" in {
+    "allow a later key to recover when the configured account is not visible" in {
       val testingBackend = fs2BackendStub
         .whenRequestMatchesPartial {
           case r if r.isGet && r.isGoingTo("api-fxpractice.oanda.com/v3/accounts") =>
@@ -556,15 +567,14 @@ class OandaBrokerClientSpec extends Sttp4WordSpec {
         )
       yield ()
 
-      result.assertThrows(AppError.ClientFailure("oanda", s"Account id 123 does not exist"))
+      result.assertThrows(AppError.BrokerUnavailable("oanda get-account: Account 123 is not listed for this API key"))
     }
 
-    "retry on server errors and eventually succeed" in {
+    "retry a transient 401 on the account GET and eventually succeed" in {
       val testingBackend = fs2BackendStub
         .whenRequestMatches(_.hasPath("/v3/accounts"))
         .thenRespondCyclic(
-          ResponseStub.adjust("Server error", StatusCode.InternalServerError),
-          ResponseStub.adjust("Server error", StatusCode.InternalServerError),
+          ResponseStub.adjust("Unauthorized", StatusCode.Unauthorized),
           ResponseStub.adjust(readJson("oanda/accounts-success-response.json"))
         )
         .whenRequestMatches(_.hasPath("/v3/accounts/123-456-789/positions"))
@@ -580,17 +590,40 @@ class OandaBrokerClientSpec extends Sttp4WordSpec {
       }
     }
 
-    "retry on server errors and fail after max retries" in {
-      val testingBackend = fs2BackendStub
-        .whenRequestMatches(_.hasPath("/v3/accounts"))
-        .thenRespondCyclic(ResponseStub.adjust("Server error", StatusCode.ServiceUnavailable))
+    List("another 503" -> false, "a timeout" -> true).foreach { (failure, timeoutOnRetry) =>
+      s"stop after one broker GET retry when a 503 is followed by $failure" in {
+        val reads          = AtomicReference(0)
+        val testingBackend = fs2BackendStub.whenRequestMatchesPartial {
+          case r if r.isGet && r.hasPath("/v3/accounts") =>
+            if reads.getAndUpdate(_ + 1) > 0 && timeoutOnRetry then throw new SocketTimeoutException("Read timed out")
+            ResponseStub.adjust("Server error", StatusCode.ServiceUnavailable)
+        }
 
-      val result = for
-        client <- OandaBrokerClient.make[IO](config, testingBackend, maxRetries = 2)
-        orders <- client.getCurrentOrders(params, NonEmptyList.of(eurUsdPair))
-      yield orders
+        OandaBrokerClient
+          .make[IO](config, testingBackend)
+          .flatMap(_.getCurrentOrders(params, NonEmptyList.one(eurUsdPair)))
+          .attempt
+          .asserting { result =>
+            result.left.value mustBe a[AppError.BrokerUnavailable]
+            reads.get mustBe 2
+          }
+      }
+    }
 
-      result.assertThrows(AppError.ClientFailure("oanda", "get-account-123-456-789 returned 503: Server error"))
+    List(StatusCode.TooManyRequests, StatusCode.Unauthorized, StatusCode.Forbidden, StatusCode.NotFound, StatusCode.Ok).foreach { status =>
+      s"treat a failed positions list check (HTTP $status) as transient" in {
+        val testingBackend = fs2BackendStub
+          .whenRequestMatches(_.hasPath("/v3/accounts"))
+          .thenRespond(ResponseStub.adjust(readJson("oanda/accounts-success-response.json")))
+          .whenRequestMatches(_.hasPath("/v3/accounts/123-456-789/positions"))
+          .thenRespond(ResponseStub.adjust("No positions available", status))
+
+        OandaBrokerClient
+          .make[IO](config, testingBackend, maxRetries = 0)
+          .flatMap(_.getCurrentOrders(params, NonEmptyList.one(eurUsdPair)))
+          .attempt
+          .asserting(_.left.value mustBe a[AppError.BrokerUnavailable])
+      }
     }
   }
 
@@ -610,7 +643,7 @@ class OandaBrokerClientSpec extends Sttp4WordSpec {
 
   private def submitEnterWithUnknownOutcome(
       submission: EntrySubmission,
-      orderResponse: String,
+      orderResponse: => String,
       orderResponseStatus: StatusCode = StatusCode.Ok,
       transactionResponse: (String, StatusCode) = (fillTransactionResponse, StatusCode.Ok)
   ): IO[(Either[Throwable, OrderPlacementResult], List[String])] = {

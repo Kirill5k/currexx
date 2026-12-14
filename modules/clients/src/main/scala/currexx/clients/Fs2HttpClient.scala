@@ -45,21 +45,19 @@ trait Fs2HttpClient[F[_]] {
       F: Temporal[F],
       logger: Logger[F]
   ): F[Response[T]] =
-    request
-      .send[F](backend)
-      .flatMap { response =>
-        if ((response.code.code >= 500 || additionalRetryableStatusCodes.contains(response.code)) && attempt < maxRetries) {
-          val message = s"$name-client/http-error-${response.code.code}-attempt-$attempt: ${response.body}"
-          logger.debug(message) *> F.sleep(calculateBackoffDelay(attempt)) *> dispatchWithRetry(request, attempt + 1)
-        } else F.pure(response)
-      }
-      .handleErrorWith { error =>
-        if (attempt < maxRetries) {
-          val cause   = Option(error.getCause).getOrElse(error)
-          val message = s"$name-client/${cause.getClass.getSimpleName.toLowerCase}-$attempt: ${cause.getMessage}\n$error"
-          logger.warn(message) *> F.sleep(calculateBackoffDelay(attempt)) *> dispatchWithRetry(request, attempt + 1)
-        } else F.raiseError(error)
-      }
+    // Catch only this send. A failure from a later attempt has already consumed its retry budget.
+    request.send[F](backend).attempt.flatMap {
+      case Right(response)
+          if attempt < maxRetries && (response.code.isServerError || additionalRetryableStatusCodes.contains(response.code)) =>
+        val message = s"$name-client/http-error-${response.code.code}-attempt-$attempt: ${response.body}"
+        logger.debug(message) *> F.sleep(calculateBackoffDelay(attempt)) *> dispatchWithRetry(request, attempt + 1)
+      case Right(response)                     => F.pure(response)
+      case Left(error) if attempt < maxRetries =>
+        val cause   = Option(error.getCause).getOrElse(error)
+        val message = s"$name-client/${cause.getClass.getSimpleName.toLowerCase}-$attempt: ${cause.getMessage}\n$error"
+        logger.warn(message) *> F.sleep(calculateBackoffDelay(attempt)) *> dispatchWithRetry(request, attempt + 1)
+      case Left(error) => F.raiseError(error)
+    }
 
   extension (S: Stream.type)
     def logError[F[_]](message: String)(using logger: Logger[F]): Stream[F, Nothing] =

@@ -1,8 +1,9 @@
 package currexx.clients.broker.oanda
 
+import cats.data.NonEmptyList
 import currexx.clients.broker.oanda.OandaBrokerClient.LotSize
 import currexx.domain.market.{CurrencyPair, OpenedTradeOrder, OrderExecution, OrderPlacementResult, OrderRef, TradeOrder}
-import io.circe.{Codec, JsonObject}
+import io.circe.{Codec, Json}
 
 import java.time.Instant
 
@@ -13,23 +14,35 @@ final private[oanda] case class ClosePositionRequest(
 
 final private[oanda] case class OpenPositionRequest(order: OpenPositionOrder) derives Codec.AsObject
 
-// Close outcomes depend on fill presence and cancellation reasons, not transaction metadata.
+// Check for definitive cancellations before decoding fills, including when only one side was cancelled.
 final private[oanda] case class ClosePositionResponse(
-    lastTransactionID: String,
-    longOrderFillTransaction: Option[JsonObject],
+    longOrderFillTransaction: Option[Json],
     longOrderCancelTransaction: Option[CloseOrderCancelTransaction],
-    shortOrderFillTransaction: Option[JsonObject],
+    shortOrderFillTransaction: Option[Json],
     shortOrderCancelTransaction: Option[CloseOrderCancelTransaction]
 ) derives Codec.AsObject:
-  def fills: List[JsonObject]                          = List(longOrderFillTransaction, shortOrderFillTransaction).flatten
-  def cancellations: List[CloseOrderCancelTransaction] = List(longOrderCancelTransaction, shortOrderCancelTransaction).flatten
-  def isMarketHalted: Boolean                          =
-    fills.isEmpty && cancellations.nonEmpty && cancellations.forall(_.reason == "MARKET_HALTED")
-
-  def missingFills(request: ClosePositionRequest): List[String] = List(
-    Option.when(request.longUnits == "ALL" && longOrderFillTransaction.isEmpty)("long"),
-    Option.when(request.shortUnits == "ALL" && shortOrderFillTransaction.isEmpty)("short")
-  ).flatten
+  def toResult(request: ClosePositionRequest, tradeIds: List[String]): Either[String, OrderPlacementResult] =
+    val fills         = List(longOrderFillTransaction, shortOrderFillTransaction).flatten
+    val cancellations = List(longOrderCancelTransaction, shortOrderCancelTransaction).flatten.map(_.reason)
+    val missing       = List(
+      Option.when(request.longUnits == "ALL" && longOrderFillTransaction.isEmpty)("long"),
+      Option.when(request.shortUnits == "ALL" && shortOrderFillTransaction.isEmpty)("short")
+    ).flatten
+    if fills.isEmpty && cancellations.nonEmpty && cancellations.forall(_ == "MARKET_HALTED") then
+      Right(OrderPlacementResult.MarketClosed(tradeIds))
+    else if cancellations.nonEmpty then Right(OrderPlacementResult.Cancelled(cancellations.mkString("; ")))
+    else if missing.nonEmpty then Left(s"missing fill confirmation for ${missing.mkString(", ")}")
+    else
+      NonEmptyList.fromList(fills).toRight("returned no fills").flatMap { transactions =>
+        transactions.traverse(_.as[OrderFillTransaction]) match
+          case Right(decoded) => Right(OrderPlacementResult.Filled(decoded.map(_.toExecution)))
+          case Left(error)    =>
+            // Identified fill transactions confirm the close even when execution details are missing.
+            transactions
+              .traverse(_.hcursor.get[String]("orderID").toOption.filterNot(_.isBlank))
+              .map(ids => OrderPlacementResult.FilledWithoutExecution(Some(ids.head)))
+              .toRight(s"invalid fill: ${error.getMessage}")
+      }
 
 final private[oanda] case class CloseOrderCancelTransaction(reason: String) derives Codec.AsObject
 
@@ -45,7 +58,7 @@ final private[oanda] case class OpenPositionResponse(
 
   def toResult(clientOrderId: String): OrderPlacementResult =
     (orderCancelTransaction, orderFillTransaction) match
-      case _ if isMarketHalted => OrderPlacementResult.MarketClosed
+      case _ if isMarketHalted => OrderPlacementResult.MarketClosed()
       case (Some(cancel), _)   => OrderPlacementResult.Cancelled(cancel.reason)
       case (None, Some(fill))  => OrderPlacementResult.filled(fill.toExecution)
       case (None, None)        => OrderPlacementResult.Pending(OrderRef(clientOrderId, Some(orderCreateTransaction.id)))
@@ -143,6 +156,13 @@ final private[oanda] case class Position(
   def side(position: TradeOrder.Position): PositionSide = position match
     case TradeOrder.Position.Buy  => long
     case TradeOrder.Position.Sell => short
+
+  // A guarded ALL close can target only one fully identified side, never a hedged position.
+  lazy val retryableTradeIds: Option[NonEmptyList[String]] =
+    List(long, short).filter(_.units != 0) match
+      case List(open) => open.tradeIDs.flatMap(NonEmptyList.fromList).filterNot(_.exists(_.isBlank))
+      case _          => None
+
   def toClosePositionRequest: ClosePositionRequest =
     ClosePositionRequest(
       longUnits = if (long.units == 0) "NONE" else "ALL",

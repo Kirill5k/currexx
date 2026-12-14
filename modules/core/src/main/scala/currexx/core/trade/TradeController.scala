@@ -2,10 +2,10 @@ package currexx.core.trade
 
 import cats.syntax.applicative.*
 import cats.effect.Async
-import cats.effect.syntax.spawn.*
 import cats.syntax.flatMap.*
 import currexx.clients.broker.BrokerParameters
 import currexx.core.auth.Authenticator
+import currexx.core.common.action.{Action, ActionDispatcher}
 import currexx.core.common.http.{Controller, TapirCodecs, TapirJson, TapirSchema}
 import currexx.domain.market.{CurrencyPair, OrderExecution, TradeOrder}
 import io.circe.Codec
@@ -17,7 +17,8 @@ import sttp.tapir.server.http4s.Http4sServerInterpreter
 import java.time.Instant
 
 final private class TradeController[F[_]](
-    private val service: TradeService[F]
+    private val service: TradeService[F],
+    private val dispatcher: ActionDispatcher[F]
 )(using
     F: Async[F]
 ) extends Controller[F] {
@@ -26,11 +27,11 @@ final private class TradeController[F[_]](
   private def closeCurrentPositions(using auth: Authenticator[F]) =
     closeCurrentPositionsEndpoint.withAuthenticatedSession
       .serverLogic { session => maybeCp =>
-        val process = maybeCp match
-          case Some(cp) => service.closeOpenOrders(session.userId, cp)
-          case None     => service.closeOpenOrders(session.userId)
+        val action = maybeCp match
+          case Some(cp) => Action.CloseOpenOrders(session.userId, cp)
+          case None     => Action.CloseAllOpenOrders(session.userId)
 
-        process.start.voidResponse
+        dispatcher.dispatch(action).voidResponse
       }
 
   private def getTradeOrders(using auth: Authenticator[F]) =
@@ -111,8 +112,8 @@ object TradeController extends TapirSchema with TapirJson with TapirCodecs {
     .in(ordersPath)
     .in(query[Option[CurrencyPair]]("currencyPair"))
     .out(statusCode(StatusCode.NoContent))
-    .description("Close all current positions")
+    .description("Queue a close for one currency pair or all current positions. A 204 confirms queuing, not execution.")
 
-  def make[F[_]: Async](service: TradeService[F]): F[Controller[F]] =
-    TradeController[F](service).pure[F]
+  def make[F[_]: Async](service: TradeService[F], dispatcher: ActionDispatcher[F]): F[Controller[F]] =
+    TradeController[F](service, dispatcher).pure[F]
 }
