@@ -3,7 +3,7 @@ package currexx.core.common.action
 import cats.data.NonEmptyList
 import currexx.core.signal.SignalBatch
 import currexx.core.monitor.MonitorId
-import currexx.core.trade.{PendingOrder, TradeOrderPlacement}
+import currexx.core.trade.{PendingOrder, PendingSettlement, TradeOrderPlacement}
 import currexx.domain.market.{CandleCount, CurrencyPair, Interval, MarketTimeSeriesData}
 import currexx.domain.monitor.Limits
 import currexx.domain.user.UserId
@@ -20,18 +20,12 @@ enum Action:
   case ProcessSignals(uid: UserId, currencyPair: CurrencyPair, batch: SignalBatch)
   case ProcessMarketStateUpdate(uid: UserId, currencyPair: CurrencyPair)
   // A partially completed flip applies its exit and stores only the remaining entry in the same write.
-  case ProcessTradeOrderPlacement(
-      order: TradeOrderPlacement,
-      pendingOrderId: Option[Instant] = None,
-      remainingEntry: Option[PendingOrder] = None
-  )
+  case ProcessTradeOrderPlacement(order: TradeOrderPlacement, settlement: PendingSettlement = PendingSettlement.Direct)
   case CloseOpenOrders(uid: UserId, currencyPair: CurrencyPair)
   case CloseAllOpenOrders(uid: UserId)
   case StorePendingOrder(uid: UserId, currencyPair: CurrencyPair, order: PendingOrder)
   // `requestedAt` names the stored order these retries belong to; they stop once the state holds another order or none
   case RetryPendingOrder(uid: UserId, currencyPair: CurrencyPair, requestedAt: Instant, attempt: Int)
-  // Removes a stored order that will not be sent again and that no placement settles
-  case DiscardPendingOrder(uid: UserId, currencyPair: CurrencyPair, requestedAt: Instant)
   // Dispatches ResumePendingOrder for every order that was stored when the application stopped
   case ResumePendingOrders
   case ResumePendingOrder(uid: UserId, currencyPair: CurrencyPair, requestedAt: Instant)
@@ -51,12 +45,11 @@ enum Action:
       case ProcessMarketData(uid, data)                => pair(uid, data.currencyPair)
       case ProcessSignals(uid, cp, _)                  => pair(uid, cp)
       case ProcessMarketStateUpdate(uid, cp)           => pair(uid, cp)
-      case ProcessTradeOrderPlacement(top, _, _)       => pair(top.userId, top.order.currencyPair)
+      case ProcessTradeOrderPlacement(top, _)          => pair(top.userId, top.order.currencyPair)
       case CloseOpenOrders(uid, cp)                    => pair(uid, cp)
       case CloseAllOpenOrders(uid)                     => s"$productPrefix($uid)"
       case StorePendingOrder(uid, cp, _)               => pair(uid, cp)
       case RetryPendingOrder(uid, cp, _, _)            => pair(uid, cp)
-      case DiscardPendingOrder(uid, cp, _)             => pair(uid, cp)
       case ResumePendingOrder(uid, cp, _)              => pair(uid, cp)
       case SetupNewUser(uid)                           => s"$productPrefix($uid)"
       case Retried(action, _)                          => action.logName

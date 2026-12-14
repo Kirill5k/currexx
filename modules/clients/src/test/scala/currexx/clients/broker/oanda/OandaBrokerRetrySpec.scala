@@ -278,11 +278,11 @@ class OandaBrokerRetrySpec extends Sttp4WordSpec {
     val filled  = StatusCode.Ok       -> """{"order":{"id":"42","state":"FILLED"}}"""
 
     List(
-      ("a missing order", List(missing, filled), List(5.seconds, 30.seconds)),
+      ("a missing order", List(missing, filled), List(5.seconds, 15.seconds)),
       (
         "an HTTP error and an invalid response",
         List(StatusCode.ServiceUnavailable -> "Unavailable", StatusCode.Ok -> "invalid", filled),
-        List(5.seconds, 30.seconds, 30.seconds)
+        List(5.seconds, 15.seconds, 15.seconds)
       )
     ).foreach { case (description, lookups, sleeps) =>
       s"recover a delayed fill by the submitted client ID after $description" in
@@ -301,7 +301,7 @@ class OandaBrokerRetrySpec extends Sttp4WordSpec {
           trace.result.left.value mustBe a[AppError.OrderOutcomeUnknown]
           trace.submissions must have size 1
           trace.events mustBe List("submit", "sleep", "lookup", "sleep", "lookup", "sleep", "lookup")
-          trace.sleeps mustBe List(5.seconds, 30.seconds, 30.seconds)
+          trace.sleeps mustBe List(5.seconds, 15.seconds, 15.seconds)
         }
     }
   }

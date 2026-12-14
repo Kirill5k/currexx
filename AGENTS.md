@@ -87,10 +87,9 @@ The `Action` enum (modules/core/src/main/scala/currexx/core/common/action/Action
 - `ProcessMarketStateUpdate` - Evaluate trading rules against new state
 - `ProcessTradeOrderPlacement` - Apply the broker result and clear the matching pending order in one state write. If a flip closed but could not enter, the same write stores only its remaining entry.
 - `StorePendingOrder` - Store a market-closed order or an unconfirmed automated close with its account, trade IDs, signal candle and configuration revision. An exit also keeps its original reference quote.
-- `RetryPendingOrder` - Recheck the account, trade IDs and signal validity before retrying. Only the exit can outlive the signal or use the reference quote when the price feed is unavailable.
-- `DiscardPendingOrder` - Remove a stored pending order that will not be sent again
+- `RetryPendingOrder` - Recheck the account, trade IDs and signal validity before retrying, discarding directly under the pair lock when no longer valid. Pure closes use their original reference quote without calling market-data feeds; flips fetch a fresh quote only after the close succeeds.
 - `ResumePendingOrders` - Dispatch `ResumePendingOrder` for every stored pending order at startup
-- `ResumePendingOrder` - Check the broker for a possible entry fill before expiring the entry and resuming only a guarded exit. Never resubmit an uncertain entry.
+- `ResumePendingOrder` - Check the broker for a possible entry fill (or an already-recorded flip exit) before expiring the entry and resuming only a guarded exit. Never resubmit an uncertain entry.
 
 The `ActionDispatcher` queues actions and the `ActionProcessor` handles them asynchronously. Services communicate by dispatching actions, not by calling each other directly.
 
@@ -100,9 +99,9 @@ The `ActionDispatcher` queues actions and the `ActionProcessor` handles them asy
 
 Oanda broker reads retry once in the HTTP client. Ordinary broker outages get up to five action retries, with the delay outside the lock. A failed account or position read does not discard a pending exit.
 
-Oanda checks uncertain entries by the original client order ID after 5 seconds and twice more at 30-second intervals. If those checks are inconclusive, automated entries also check the broker position. Never repeat the POST. Retry an uncertain automated close only for the remaining original trades; unidentified or hedged positions require manual attention.
+Oanda checks uncertain entries by the original client order ID after 5 seconds and twice more at 15-second intervals. If those checks are inconclusive, automated entries also check the broker position. Never repeat the POST. Retry an uncertain automated close only for the remaining original trades; unidentified or hedged positions require manual attention.
 
-Keep the persisted `reason` field for older readers. `GET /market/state` exposes only the pending action and request time.
+`GET /market/state` exposes only the pending action and request time.
 
 ## Trading Strategy System
 

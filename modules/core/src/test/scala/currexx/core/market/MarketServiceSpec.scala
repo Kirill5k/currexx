@@ -1,6 +1,7 @@
 package currexx.core.market
 
 import cats.MonadThrow
+import cats.data.NonEmptyList
 import cats.effect.{IO, Ref}
 import cats.syntax.foldable.*
 import currexx.core.MockActionDispatcher
@@ -11,7 +12,7 @@ import currexx.core.market.db.MarketStateRepository
 import currexx.core.signal.SignalBatch
 import currexx.core.settings.{StrategyConfiguration, StrategyRuntime}
 import currexx.core.settings.db.SettingsRepository
-import currexx.core.trade.{BrokerPosition, PendingOrder, TradeAction, TradeOrderPlacement}
+import currexx.core.trade.{BrokerPosition, EntrySignal, ExitGuard, PendingOrder, PendingSettlement, TradeAction, TradeOrderPlacement}
 import currexx.domain.market.{CurrencyPair, Interval, OrderExecution, TradeOrder}
 import currexx.domain.signal.{Condition, Direction, ValueRole}
 import currexx.domain.user.UserId
@@ -31,10 +32,17 @@ class MarketServiceSpec extends IOWordSpec {
   private val candleTime  = Markets.ts.minusSeconds(3600)
   // The state as the rules saw it when they signalled the pending order
   private val signalling = Markets.state.copy(lastTimeStateCandle = Some(candleTime), configRevision = Some(3L))
+  private val exitGuard  = ExitGuard(NonEmptyList.one("43"), BigDecimal("1.29"))
 
-  private def pending(action: TradeAction): PendingOrder =
-    val order = PendingOrder(action, requestedAt, Trades.account, candleTime = Some(candleTime), configRevision = Some(3L))
-    if order.hasExit then order.copy(tradeIds = List("43")) else order
+  private def entrySignal(side: TradeOrder.Position): EntrySignal =
+    EntrySignal(side, Some(candleTime), Some(3L))
+
+  private def pending(action: TradeAction): PendingOrder = action match
+    case TradeAction.ClosePosition => PendingOrder.Close(requestedAt, Trades.account, exitGuard)
+    case TradeAction.OpenLong      => PendingOrder.Open(requestedAt, Trades.account, entrySignal(TradeOrder.Position.Buy))
+    case TradeAction.OpenShort     => PendingOrder.Open(requestedAt, Trades.account, entrySignal(TradeOrder.Position.Sell))
+    case TradeAction.FlipToLong    => PendingOrder.Flip(requestedAt, Trades.account, exitGuard, entrySignal(TradeOrder.Position.Buy))
+    case TradeAction.FlipToShort   => PendingOrder.Flip(requestedAt, Trades.account, exitGuard, entrySignal(TradeOrder.Position.Sell))
 
   "A MarketService" when {
     "clearState" should {
@@ -122,7 +130,7 @@ class MarketServiceSpec extends IOWordSpec {
 
         val result = for
           svc <- MarketService.make[IO](stateRepo, disp, Processing.fixed)
-          _   <- svc.processTradeOrderPlacement(Trades.order.copy(executions = executions, brokerPosition = brokerPosition), None)
+          _   <- svc.processTradeOrderPlacement(Trades.order.copy(executions = executions, brokerPosition = brokerPosition))
         yield ()
         result.map { _ =>
           verify(stateRepo).find(Users.uid, Markets.gbpeur)
@@ -202,7 +210,7 @@ class MarketServiceSpec extends IOWordSpec {
 
         val result = for
           svc <- MarketService.make[IO](stateRepo, disp, Processing.fixed)
-          _   <- svc.processTradeOrderPlacement(exit, None)
+          _   <- svc.processTradeOrderPlacement(exit)
         yield ()
 
         result.asserting { _ =>
@@ -217,7 +225,7 @@ class MarketServiceSpec extends IOWordSpec {
 
         val result = for
           svc <- MarketService.make[IO](stateRepo, disp, Processing.fixed)
-          _   <- svc.processTradeOrderPlacement(exit, None)
+          _   <- svc.processTradeOrderPlacement(exit)
         yield ()
 
         result.asserting { _ =>
@@ -244,7 +252,7 @@ class MarketServiceSpec extends IOWordSpec {
 
           val result = for
             svc <- MarketService.make[IO](stateRepo, disp, Processing.fixed)
-            _   <- svc.processTradeOrderPlacement(placement, Some(requestedAt))
+            _   <- svc.processTradeOrderPlacement(placement, PendingSettlement.Settled(requestedAt))
           yield ()
 
           result.asserting { _ =>
@@ -256,12 +264,12 @@ class MarketServiceSpec extends IOWordSpec {
       }
 
       // A placement that is delivered late must not remove an exit that was requested after it was made
-      List[(String, TradeOrderPlacement, Option[java.time.Instant], Option[PositionState])](
-        ("an entry that was not made for it", filled, None, bought),
-        ("an entry that was made for another pending order", filled, Some(requestedAt.minusSeconds(60)), bought),
-        ("an exit that was not made for it", exit, None, None),
-        ("an exit that was made for another pending order", exit, Some(requestedAt.minusSeconds(60)), None)
-      ).foreach { case (description, placement, pendingOrderId, expected) =>
+      List[(String, TradeOrderPlacement, PendingSettlement, Option[PositionState])](
+        ("an entry that was not made for it", filled, PendingSettlement.Direct, bought),
+        ("an entry that was made for another pending order", filled, PendingSettlement.Settled(requestedAt.minusSeconds(60)), bought),
+        ("an exit that was not made for it", exit, PendingSettlement.Direct, None),
+        ("an exit that was made for another pending order", exit, PendingSettlement.Settled(requestedAt.minusSeconds(60)), None)
+      ).foreach { case (description, placement, settlement, expected) =>
         s"keep the pending order when applying $description" in {
           val (stateRepo, disp) = mocks
           val state = Markets.state.copy(currentPosition = shortAt("1.10"), pendingOrder = Some(pending(TradeAction.ClosePosition)))
@@ -270,7 +278,7 @@ class MarketServiceSpec extends IOWordSpec {
 
           val result = for
             svc <- MarketService.make[IO](stateRepo, disp, Processing.fixed)
-            _   <- svc.processTradeOrderPlacement(placement, pendingOrderId)
+            _   <- svc.processTradeOrderPlacement(placement, settlement)
           yield ()
 
           result.asserting { _ =>
@@ -290,7 +298,7 @@ class MarketServiceSpec extends IOWordSpec {
 
         val result = for
           svc <- MarketService.make[IO](stateRepo, disp, Processing.fixed)
-          _   <- svc.processTradeOrderPlacement(exit, None)
+          _   <- svc.processTradeOrderPlacement(exit)
         yield ()
 
         result.asserting { _ =>
@@ -302,12 +310,12 @@ class MarketServiceSpec extends IOWordSpec {
     }
 
     "processTradeOrderPlacement with a remaining entry" should {
-      val exit     = Trades.order.copy(order = TradeOrder.Exit(Markets.gbpeur, BigDecimal("1.30")), time = Markets.ts)
-      val close    = pending(TradeAction.ClosePosition).copy(referencePrice = Some(BigDecimal("1.29")))
-      val flip     = close.copy(action = TradeAction.FlipToShort)
-      val entry    = pending(TradeAction.OpenShort).copy(reason = "broker unavailable")
-      val flipping = signalling.copy(pendingOrder = Some(flip))
-      val retryId  = Some(requestedAt)
+      val exit                      = Trades.order.copy(order = TradeOrder.Exit(Markets.gbpeur, BigDecimal("1.30")), time = Markets.ts)
+      val close: PendingOrder.Close = PendingOrder.Close(requestedAt, Trades.account, exitGuard)
+      val flip: PendingOrder.Flip   = PendingOrder.Flip(requestedAt, Trades.account, exitGuard, entrySignal(TradeOrder.Position.Sell))
+      val entry: PendingOrder.Open  = PendingOrder.Open(requestedAt, Trades.account, entrySignal(TradeOrder.Position.Sell))
+      val flipping                  = signalling.copy(pendingOrder = Some(flip))
+      val retryId                   = Some(requestedAt)
 
       List(("a fresh flip", signalling, None), ("a retried flip", flipping, retryId)).foreach { (description, state, id) =>
         s"record the close and keep only the remaining entry of $description in one write" in {
@@ -317,7 +325,7 @@ class MarketServiceSpec extends IOWordSpec {
 
           (for
             svc <- MarketService.make[IO](stateRepo, disp, Processing.fixed)
-            _   <- svc.processTradeOrderPlacement(exit, id, Some(entry.copy(tradeIds = flip.tradeIds)))
+            _   <- svc.processTradeOrderPlacement(exit, PendingSettlement.PartialFlip(id, entry))
           yield ()).asserting { _ =>
             verify(stateRepo).save(state.copy(currentPosition = None, pendingOrder = Some(entry)))
             verify(stateRepo, times(1)).save(any[MarketState])
@@ -327,13 +335,14 @@ class MarketServiceSpec extends IOWordSpec {
       }
 
       "restart retries without rewriting the entry when a fresh flip is replayed" in {
-        val (stateRepo, disp) = mocks
-        val held              = signalling.copy(currentPosition = None, pendingOrder = Some(entry))
+        val (stateRepo, disp)           = mocks
+        val held                        = signalling.copy(currentPosition = None, pendingOrder = Some(entry))
+        val replayed: PendingOrder.Open = entry.copy(requestedAt = requestedAt.plusNanos(1))
         when(stateRepo.find(Users.uid, Markets.gbpeur)).thenReturnSome(held)
 
         (for
           svc <- MarketService.make[IO](stateRepo, disp, Processing.fixed)
-          _   <- svc.processTradeOrderPlacement(exit, None, Some(entry.copy(requestedAt = requestedAt.plusNanos(1))))
+          _   <- svc.processTradeOrderPlacement(exit, PendingSettlement.PartialFlip(None, replayed))
         yield ()).asserting { _ =>
           verify(stateRepo).find(Users.uid, Markets.gbpeur)
           verifyNoMoreInteractions(stateRepo)
@@ -363,7 +372,7 @@ class MarketServiceSpec extends IOWordSpec {
 
           (for
             svc <- MarketService.make[IO](stateRepo, disp, Processing.fixed)
-            _   <- svc.processTradeOrderPlacement(exit, id, Some(entry))
+            _   <- svc.processTradeOrderPlacement(exit, PendingSettlement.PartialFlip(id, entry))
           yield ()).asserting { _ =>
             verify(stateRepo).save(state.copy(currentPosition = None, pendingOrder = expected))
             verify(stateRepo, times(1)).save(any[MarketState])
@@ -382,7 +391,7 @@ class MarketServiceSpec extends IOWordSpec {
 
           (for
             svc <- MarketService.make[IO](stateRepo, disp, Processing.fixed)
-            _   <- svc.processTradeOrderPlacement(exit, None, Some(entry))
+            _   <- svc.processTradeOrderPlacement(exit, PendingSettlement.PartialFlip(None, entry))
           yield ()).asserting { _ =>
             verify(stateRepo).find(Users.uid, Markets.gbpeur)
             verifyNoMoreInteractions(stateRepo)
@@ -400,7 +409,7 @@ class MarketServiceSpec extends IOWordSpec {
 
         (for
           svc <- MarketService.make[IO](stateRepo, disp, Processing.fixed)
-          _   <- svc.processTradeOrderPlacement(exit, retryId, Some(entry))
+          _   <- svc.processTradeOrderPlacement(exit, PendingSettlement.PartialFlip(retryId, entry))
         yield ()).asserting { _ =>
           verify(stateRepo).save(before.copy(currentPosition = None, pendingOrder = Some(entry)))
           verify(stateRepo).save(latest.copy(currentPosition = None, pendingOrder = None))
@@ -410,18 +419,6 @@ class MarketServiceSpec extends IOWordSpec {
     }
 
     "storePendingOrder" should {
-      "refuse exits and flips that identify no trades" in {
-        val (stateRepo, disp) = mocks
-        val actions           = List(TradeAction.ClosePosition, TradeAction.FlipToLong, TradeAction.FlipToShort)
-        (for
-          svc <- MarketService.make[IO](stateRepo, disp, Processing.fixed)
-          _   <- actions.traverse_(action => svc.storePendingOrder(Users.uid, Markets.gbpeur, pending(action).copy(tradeIds = Nil)))
-        yield ()).asserting { _ =>
-          verifyNoInteractions(stateRepo)
-          disp.submittedActions mustBe empty
-        }
-      }
-
       "store the order on the state and start its retries" in {
         val (stateRepo, disp) = mocks
         when(stateRepo.find(any[UserId], any[CurrencyPair])).thenReturnSome(Markets.state)
@@ -457,8 +454,8 @@ class MarketServiceSpec extends IOWordSpec {
 
       "name the order in its retries by the time the database keeps, which has no more than milliseconds" in {
         val (stateRepo, disp) = mocks
-        val precise           = pending(TradeAction.ClosePosition).copy(requestedAt = requestedAt.plusNanos(123456789))
-        val stored            = precise.copy(requestedAt = requestedAt.plusMillis(123))
+        val precise           = pending(TradeAction.ClosePosition).at(requestedAt.plusNanos(123456789))
+        val stored            = precise.at(requestedAt.plusMillis(123))
         when(stateRepo.find(any[UserId], any[CurrencyPair])).thenReturnSome(Markets.state)
         when(stateRepo.save(any[MarketState])).thenReturnIO(true)
 
@@ -476,7 +473,7 @@ class MarketServiceSpec extends IOWordSpec {
       "leave an order that already covers the request, and its retries, as they are" in {
         val (stateRepo, disp) = mocks
         val held              = Markets.state.copy(pendingOrder = Some(pending(TradeAction.ClosePosition)))
-        val repeated          = pending(TradeAction.ClosePosition).copy(requestedAt = requestedAt.plusSeconds(300))
+        val repeated          = pending(TradeAction.ClosePosition).at(requestedAt.plusSeconds(300))
         when(stateRepo.find(any[UserId], any[CurrencyPair])).thenReturnSome(held)
 
         val result = for
@@ -491,14 +488,14 @@ class MarketServiceSpec extends IOWordSpec {
         }
       }
 
-      val close = pending(TradeAction.ClosePosition)
-      val flip  = pending(TradeAction.FlipToShort)
-      val entry = pending(TradeAction.OpenShort)
+      val close: PendingOrder.Close = PendingOrder.Close(requestedAt, Trades.account, exitGuard)
+      val flip                      = pending(TradeAction.FlipToShort)
+      val entry                     = pending(TradeAction.OpenShort)
 
       List(
-        "a delayed flip requested before the close" -> flip.copy(requestedAt = requestedAt.minusMillis(1)),
-        "a flip requested in the same millisecond"  -> flip.copy(requestedAt = requestedAt.plusNanos(1)),
-        "a close for other trades at the same time" -> close.copy(tradeIds = List("51"))
+        "a delayed flip requested before the close" -> flip.at(requestedAt.minusMillis(1)),
+        "a flip requested in the same millisecond"  -> flip.at(requestedAt.plusNanos(1)),
+        "a close for other trades at the same time" -> close.copy(exit = exitGuard.copy(tradeIds = NonEmptyList.one("51")))
       ).foreach { (description, request) =>
         s"not replace a pending close with $description" in {
           val (stateRepo, disp) = mocks
@@ -534,18 +531,14 @@ class MarketServiceSpec extends IOWordSpec {
       }
 
       List[(String, PendingOrder, PendingOrder)](
-        ("for another action", pending(TradeAction.OpenLong), pending(TradeAction.ClosePosition)),
-        ("for other trades", pending(TradeAction.ClosePosition), pending(TradeAction.ClosePosition).copy(tradeIds = List("51"))),
-        (
-          "on another account",
-          pending(TradeAction.ClosePosition),
-          pending(TradeAction.ClosePosition).copy(account = Trades.account.copy(id = "another"))
-        )
+        ("for another action", pending(TradeAction.OpenLong), close),
+        ("for other trades", close, close.copy(exit = exitGuard.copy(tradeIds = NonEmptyList.one("51")))),
+        ("on another account", close, close.copy(account = Trades.account.copy(id = "another")))
       ).foreach { case (description, heldOrder, requested) =>
         s"replace an order $description and start the retries of the new one" in {
           val (stateRepo, disp) = mocks
           val held              = signalling.copy(pendingOrder = Some(heldOrder))
-          val replacement       = requested.copy(requestedAt = requestedAt.plusSeconds(300))
+          val replacement       = requested.at(requestedAt.plusSeconds(300))
           when(stateRepo.find(any[UserId], any[CurrencyPair])).thenReturnSome(held)
           when(stateRepo.save(any[MarketState])).thenReturnIO(true)
 
@@ -638,7 +631,7 @@ class MarketServiceSpec extends IOWordSpec {
       }
 
       List[(String, Option[PendingOrder])](
-        ("holds another order", Some(pending(TradeAction.ClosePosition).copy(requestedAt = requestedAt.plusSeconds(300)))),
+        ("holds another order", Some(pending(TradeAction.ClosePosition).at(requestedAt.plusSeconds(300)))),
         ("holds no order", None)
       ).foreach { case (description, held) =>
         s"change nothing when the state $description" in {
@@ -663,7 +656,7 @@ class MarketServiceSpec extends IOWordSpec {
       "dispatch a resume of its own for every stored order, so that each can fail and be repeated alone" in {
         val (stateRepo, disp) = mocks
         val closing           = Markets.state.copy(pendingOrder = Some(pending(TradeAction.ClosePosition)))
-        val later             = pending(TradeAction.FlipToShort).copy(requestedAt = requestedAt.plusSeconds(60))
+        val later             = pending(TradeAction.FlipToShort).at(requestedAt.plusSeconds(60))
         val flipping          = Markets.state.copy(currencyPair = Markets.gbpusd, pendingOrder = Some(later))
         val entering          = Markets.state.copy(userId = Users.uid2, pendingOrder = Some(pending(TradeAction.OpenLong)))
         when(stateRepo.findAllWithPendingOrder).thenReturnIO(List(closing, flipping, entering))
@@ -740,7 +733,7 @@ class MarketServiceSpec extends IOWordSpec {
       List[(String, Option[PendingOrder])](
         (
           "an order stored since the restart, which has retries of its own",
-          Some(pending(TradeAction.FlipToShort).copy(requestedAt = Markets.ts))
+          Some(pending(TradeAction.FlipToShort).at(Markets.ts))
         ),
         ("no order, the listed one having been settled", None)
       ).foreach { case (description, held) =>

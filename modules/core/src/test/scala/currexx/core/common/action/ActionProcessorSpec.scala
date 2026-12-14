@@ -11,10 +11,10 @@ import currexx.core.fixtures.{Markets, Signals, Trades, Users}
 import currexx.core.market.MarketService
 import currexx.core.monitor.MonitorService
 import currexx.core.signal.SignalService
-import currexx.core.trade.{BrokerPosition, PendingOrder, RetryResult, TradeAction, TradeService}
+import currexx.core.trade.{BrokerPosition, EntrySignal, ExitGuard, PendingOrder, PendingSettlement, RetryResult, TradeService}
 import currexx.core.settings.SettingsService
 import currexx.domain.errors.AppError
-import currexx.domain.market.{CandleCount, CurrencyPair, Interval}
+import currexx.domain.market.{CandleCount, CurrencyPair, Interval, TradeOrder}
 import currexx.domain.signal.Direction
 import currexx.domain.user.UserId
 import kirill5k.common.cats.test.IOWordSpec
@@ -29,7 +29,9 @@ class ActionProcessorSpec extends IOWordSpec {
   given Logger[IO] = Slf4jLogger.getLogger[IO]
 
   private val requestedAt  = Instant.parse("2026-01-02T22:01:40Z")
-  private val pendingClose = PendingOrder(TradeAction.ClosePosition, requestedAt, Trades.account, List("43"))
+  private val exitGuard    = ExitGuard(NonEmptyList.one("43"), BigDecimal("1.23"))
+  private val pendingClose = PendingOrder.Close(requestedAt, Trades.account, exitGuard)
+  private val pendingEntry = PendingOrder.Open(requestedAt, Trades.account, EntrySignal(TradeOrder.Position.Buy))
   private val pendingState = Markets.state.copy(pendingOrder = Some(pendingClose))
 
   "An ActionProcessor" should {
@@ -131,32 +133,18 @@ class ActionProcessorSpec extends IOWordSpec {
     "apply a placement together with the pending order that it settles" in {
       val (monsvc, sigsvc, marksvc, tradesvc, settvc) = mocks
       val dispatcher                                  = MockActionDispatcher[IO]
-      when(marksvc.processTradeOrderPlacement(Trades.order, None, None)).thenReturnUnit
-      when(marksvc.processTradeOrderPlacement(Trades.order, Some(requestedAt), None)).thenReturnUnit
+      val settled                                     = PendingSettlement.Settled(requestedAt)
+      when(marksvc.processTradeOrderPlacement(Trades.order, PendingSettlement.Direct)).thenReturnUnit
+      when(marksvc.processTradeOrderPlacement(Trades.order, settled)).thenReturnUnit
       (for
         _         <- dispatcher.dispatch(Action.ProcessTradeOrderPlacement(Trades.order))
-        _         <- dispatcher.dispatch(Action.ProcessTradeOrderPlacement(Trades.order, Some(requestedAt)))
+        _         <- dispatcher.dispatch(Action.ProcessTradeOrderPlacement(Trades.order, settled))
         processor <- makeProcessor(dispatcher, monsvc, sigsvc, marksvc, tradesvc, settvc)
         _         <- processor.run.compile.drain
       yield ()).asserting { _ =>
-        verify(marksvc).processTradeOrderPlacement(Trades.order, None, None)
-        verify(marksvc).processTradeOrderPlacement(Trades.order, Some(requestedAt), None)
+        verify(marksvc).processTradeOrderPlacement(Trades.order, PendingSettlement.Direct)
+        verify(marksvc).processTradeOrderPlacement(Trades.order, settled)
         verifyPairLock(tradesvc, count = 2)
-        succeed
-      }
-    }
-
-    "discard a pending order that will not be sent again" in {
-      val (monsvc, sigsvc, marksvc, tradesvc, settvc) = mocks
-      val dispatcher                                  = MockActionDispatcher[IO]
-      when(marksvc.discardPendingOrder(Users.uid, Markets.gbpeur, requestedAt)).thenReturnUnit
-      (for
-        _         <- dispatcher.dispatch(Action.DiscardPendingOrder(Users.uid, Markets.gbpeur, requestedAt))
-        processor <- makeProcessor(dispatcher, monsvc, sigsvc, marksvc, tradesvc, settvc)
-        _         <- processor.run.compile.drain
-      yield ()).asserting { _ =>
-        verify(marksvc).discardPendingOrder(Users.uid, Markets.gbpeur, requestedAt)
-        verifyPairLock(tradesvc)
         succeed
       }
     }
@@ -185,67 +173,80 @@ class ActionProcessorSpec extends IOWordSpec {
     "skip expiry when the entry was already filled and its placement is being recovered" in {
       val (monsvc, sigsvc, marksvc, tradesvc, settvc) = mocks
       val dispatcher                                  = MockActionDispatcher[IO]
-      val entry                                       = pendingClose.copy(action = TradeAction.OpenLong, tradeIds = Nil)
-      val state                                       = pendingState.copy(currentPosition = None, pendingOrder = Some(entry))
+      val state                                       = pendingState.copy(currentPosition = None, pendingOrder = Some(pendingEntry))
       when(marksvc.getState(Users.uid, Markets.gbpeur)).thenReturnIO(state)
-      when(tradesvc.recoverPendingEntry(state, entry)).thenReturnIO(true)
+      when(tradesvc.recoverPendingEntry(state, pendingEntry)).thenReturnIO(true)
       (for
         _         <- dispatcher.dispatch(Action.ResumePendingOrder(Users.uid, Markets.gbpeur, requestedAt))
         processor <- makeProcessor(dispatcher, monsvc, sigsvc, marksvc, tradesvc, settvc)
         _         <- processor.run.compile.drain
       yield ()).asserting { _ =>
-        verify(tradesvc).recoverPendingEntry(state, entry)
+        verify(tradesvc).recoverPendingEntry(state, pendingEntry)
         verify(marksvc, never).resumePendingOrder(Users.uid, Markets.gbpeur, requestedAt)
         dispatcher.submittedActions must have size 1
       }
     }
 
     val resumeEntry = Action.ResumePendingOrder(Users.uid, Markets.gbpeur, requestedAt)
-    List[(String, Throwable, Action)](
-      ("retry only the lookup on a temporary outage", AppError.BrokerUnavailable("503"), Action.Retried(resumeEntry, 1)),
-      ("retain an order while authorization is unavailable", AppError.AccessDenied("401"), Action.Retried(resumeEntry, 1)),
-      (
-        "stop when the broker position is unsafe",
-        AppError.OrderPlacementBlocked(Markets.gbpeur, "hedged position"),
-        Action.DiscardPendingOrder(Users.uid, Markets.gbpeur, requestedAt)
-      )
-    ).foreach { (description, error, expected) =>
+    List[(String, Throwable)](
+      ("retry only the lookup on a temporary outage", AppError.BrokerUnavailable("503")),
+      ("retain an order while authorization is unavailable", AppError.AccessDenied("401"))
+    ).foreach { (description, error) =>
       s"$description during restart reconciliation" in {
         val (monsvc, sigsvc, marksvc, tradesvc, settvc) = mocks
         val dispatcher                                  = MockActionDispatcher[IO]
-        val entry                                       = pendingClose.copy(action = TradeAction.OpenLong, tradeIds = Nil)
-        val state                                       = pendingState.copy(currentPosition = None, pendingOrder = Some(entry))
+        val state                                       = pendingState.copy(currentPosition = None, pendingOrder = Some(pendingEntry))
         when(marksvc.getState(Users.uid, Markets.gbpeur)).thenReturnIO(state)
-        when(tradesvc.recoverPendingEntry(state, entry)).thenReturn(IO.raiseError(error))
+        when(tradesvc.recoverPendingEntry(state, pendingEntry)).thenReturn(IO.raiseError(error))
         (for
           _         <- dispatcher.dispatch(resumeEntry)
           processor <- makeProcessor(dispatcher, monsvc, sigsvc, marksvc, tradesvc, settvc)
           _         <- processor.run.compile.drain
         yield ()).asserting { _ =>
-          verify(tradesvc).recoverPendingEntry(state, entry)
+          verify(tradesvc).recoverPendingEntry(state, pendingEntry)
           verify(marksvc, never).resumePendingOrder(Users.uid, Markets.gbpeur, requestedAt)
-          dispatcher.submittedActions.toList mustBe List(resumeEntry, expected)
+          dispatcher.submittedActions.toList mustBe List(resumeEntry, Action.Retried(resumeEntry, 1))
         }
       }
     }
 
+    "discard directly under the pair lock when the broker position is unsafe during restart reconciliation" in {
+      val (monsvc, sigsvc, marksvc, tradesvc, settvc) = mocks
+      val dispatcher                                  = MockActionDispatcher[IO]
+      val flip  = PendingOrder.Flip(requestedAt, Trades.account, exitGuard, EntrySignal(TradeOrder.Position.Sell))
+      val state = pendingState.copy(pendingOrder = Some(flip))
+      when(marksvc.getState(Users.uid, Markets.gbpeur)).thenReturnIO(state)
+      when(tradesvc.recoverPendingEntry(state, flip))
+        .thenReturn(IO.raiseError(AppError.OrderPlacementBlocked(Markets.gbpeur, "hedged position")))
+      when(marksvc.discardPendingOrder(Users.uid, Markets.gbpeur, requestedAt)).thenReturnUnit
+      (for
+        _         <- dispatcher.dispatch(resumeEntry)
+        processor <- makeProcessor(dispatcher, monsvc, sigsvc, marksvc, tradesvc, settvc)
+        _         <- processor.run.compile.drain
+      yield ()).asserting { _ =>
+        verify(tradesvc).recoverPendingEntry(state, flip)
+        verify(marksvc).discardPendingOrder(Users.uid, Markets.gbpeur, requestedAt)
+        verify(marksvc, never).resumePendingOrder(Users.uid, Markets.gbpeur, requestedAt)
+        dispatcher.submittedActions.toList mustBe List(resumeEntry)
+      }
+    }
+
     List[(String, Throwable)](
-      "an unexpected error" -> new RuntimeException("database is unreachable"),
-      "a domain error"      -> AppError.MissingMarketState(Markets.gbpeur)
+      "an unexpected error"    -> new RuntimeException("database is unreachable"),
+      "a broker outage"        -> AppError.BrokerUnavailable("503"),
+      "an access denied error" -> AppError.AccessDenied("401")
     ).foreach { (description, error) =>
       s"repeat an action that keeps a pending order for as long as it fails with $description" in {
         val (monsvc, sigsvc, marksvc, tradesvc, settvc) = mocks
         val dispatcher                                  = MockActionDispatcher[IO]
         val store                                       = Action.StorePendingOrder(Users.uid, Markets.gbpeur, pendingClose)
-        val settle                                      = Action.ProcessTradeOrderPlacement(Trades.order, Some(requestedAt))
-        val discard                                     = Action.DiscardPendingOrder(Users.uid, Markets.gbpeur, requestedAt)
+        val settled                                     = PendingSettlement.Settled(requestedAt)
+        val settle                                      = Action.ProcessTradeOrderPlacement(Trades.order, settled)
         val resume                                      = Action.ResumePendingOrder(Users.uid, Markets.gbpeur, requestedAt)
         // Past the five attempts that any other action is given, and past the point where the delay stops growing
-        val failing =
-          List(store, Action.Retried(settle, 5), Action.Retried(discard, 8), Action.Retried(resume, 40), Action.ResumePendingOrders)
+        val failing = List(store, Action.Retried(settle, 5), Action.Retried(resume, 40), Action.ResumePendingOrders)
         when(marksvc.storePendingOrder(Users.uid, Markets.gbpeur, pendingClose)).thenReturn(IO.raiseError(error))
-        when(marksvc.processTradeOrderPlacement(Trades.order, Some(requestedAt), None)).thenReturn(IO.raiseError(error))
-        when(marksvc.discardPendingOrder(Users.uid, Markets.gbpeur, requestedAt)).thenReturn(IO.raiseError(error))
+        when(marksvc.processTradeOrderPlacement(Trades.order, settled)).thenReturn(IO.raiseError(error))
         when(marksvc.getState(Users.uid, Markets.gbpeur)).thenReturnIO(pendingState)
         when(tradesvc.recoverPendingEntry(pendingState, pendingClose)).thenReturnIO(false)
         when(marksvc.resumePendingOrder(Users.uid, Markets.gbpeur, requestedAt)).thenReturn(IO.raiseError(error))
@@ -260,14 +261,37 @@ class ActionProcessorSpec extends IOWordSpec {
           _        <- processor.run.compile.drain
           recorded <- events.get
         yield recorded).asserting { recorded =>
-          recorded.sorted mustBe List("sleep 256s", "sleep 300s", "sleep 32s")
+          recorded.sorted mustBe List("sleep 300s", "sleep 32s")
           dispatcher.submittedActions.toSet mustBe failing.toSet ++ Set(
             Action.Retried(store, 1),
             Action.Retried(settle, 6),
-            Action.Retried(discard, 9),
             Action.Retried(resume, 41),
             Action.Retried(Action.ResumePendingOrders, 1)
           )
+        }
+      }
+    }
+
+    List[(String, AppError)](
+      "missing settings"   -> AppError.NotSetup("Trade"),
+      "missing state"      -> AppError.MissingMarketState(Markets.gbpeur),
+      "a client rejection" -> AppError.ClientFailure("oanda", "bad request")
+    ).foreach { (description, error) =>
+      s"not retry an action that keeps a pending order forever on permanent $description" in {
+        val (monsvc, sigsvc, marksvc, tradesvc, settvc) = mocks
+        val dispatcher                                  = MockActionDispatcher[IO]
+        val store                                       = Action.StorePendingOrder(Users.uid, Markets.gbpeur, pendingClose)
+        val resume                                      = Action.ResumePendingOrder(Users.uid, Markets.gbpeur, requestedAt)
+        when(marksvc.storePendingOrder(Users.uid, Markets.gbpeur, pendingClose)).thenReturn(IO.raiseError(error))
+        when(marksvc.getState(Users.uid, Markets.gbpeur)).thenReturnIO(pendingState)
+        when(tradesvc.recoverPendingEntry(pendingState, pendingClose)).thenReturn(IO.raiseError(error))
+        (for
+          _         <- dispatcher.dispatch(store)
+          _         <- dispatcher.dispatch(resume)
+          processor <- makeProcessor(dispatcher, monsvc, sigsvc, marksvc, tradesvc, settvc)
+          _         <- processor.run.compile.drain
+        yield ()).asserting { _ =>
+          dispatcher.submittedActions.toList mustBe List(store, resume)
         }
       }
     }
@@ -369,14 +393,11 @@ class ActionProcessorSpec extends IOWordSpec {
 
     val retry     = Action.RetryPendingOrder(Users.uid, Markets.gbpeur, requestedAt, 4)
     val next      = Action.RetryPendingOrder(Users.uid, Markets.gbpeur, requestedAt, 5)
-    val discard   = Action.DiscardPendingOrder(Users.uid, Markets.gbpeur, requestedAt)
     val reconcile = Action.ResumePendingOrder(Users.uid, Markets.gbpeur, requestedAt)
     List[(String, IO[RetryResult], Action)](
       ("retry a closed market", IO.pure(RetryResult.MarketClosed), next),
       ("retry a transient database error", IO.raiseError(new RuntimeException("settings could not be read")), next),
       ("retry a rate limit", IO.raiseError(AppError.BrokerUnavailable("429")), next),
-      ("discard a permanent broker rejection", IO.raiseError(AppError.ClientFailure("oanda", "Open position returned 400")), discard),
-      ("discard a replaced position", IO.raiseError(AppError.OrderPlacementBlocked(Markets.gbpeur, "changed")), discard),
       ("retain the pending order while settings are missing", IO.raiseError(AppError.NotSetup("Trade")), next),
       ("retain an exit during price feed authorization failures", IO.raiseError(AppError.AccessDenied("401")), next),
       ("reconcile an uncertain entry without resubmitting", IO.raiseError(AppError.OrderOutcomeUnknown("no confirmation")), reconcile)
@@ -398,6 +419,34 @@ class ActionProcessorSpec extends IOWordSpec {
         yield recorded).asserting { recorded =>
           recorded mustBe List("sleep 240s")
           dispatcher.submittedActions.toList mustBe List(retry, expected)
+        }
+      }
+    }
+
+    List[(String, IO[RetryResult])](
+      ("discard when retry reports Discard", IO.pure(RetryResult.Discard)),
+      ("discard a permanent broker rejection", IO.raiseError(AppError.ClientFailure("oanda", "Open position returned 400"))),
+      ("discard a replaced position", IO.raiseError(AppError.OrderPlacementBlocked(Markets.gbpeur, "changed")))
+    ).foreach { (description, result) =>
+      s"$description directly under the pair lock" in {
+        val (monsvc, sigsvc, marksvc, tradesvc, settvc) = mocks
+        val dispatcher                                  = MockActionDispatcher[IO]
+        when(marksvc.getState(Users.uid, Markets.gbpeur)).thenReturnIO(pendingState)
+        when(tradesvc.retryPendingOrder(pendingState, requestedAt)).thenReturn(result)
+        when(marksvc.discardPendingOrder(Users.uid, Markets.gbpeur, requestedAt)).thenReturnUnit
+        (for
+          events    <- Ref.of[IO, List[String]](Nil)
+          _         <- dispatcher.dispatch(retry)
+          processor <- makeProcessor(dispatcher, monsvc, sigsvc, marksvc, tradesvc, settvc)(using
+            recordingSleeps(events),
+            summon[Logger[IO]]
+          )
+          _        <- processor.run.compile.drain
+          recorded <- events.get
+        yield recorded).asserting { recorded =>
+          recorded mustBe List("sleep 240s")
+          verify(marksvc).discardPendingOrder(Users.uid, Markets.gbpeur, requestedAt)
+          dispatcher.submittedActions.toList mustBe List(retry)
         }
       }
     }
@@ -477,17 +526,18 @@ class ActionProcessorSpec extends IOWordSpec {
     "retry an unsaved flip transition even when it started without a pending order" in {
       val (monsvc, sigsvc, marksvc, tradesvc, settvc) = mocks
       val dispatcher                                  = MockActionDispatcher[IO]
-      val exit      = Trades.order.copy(order = currexx.domain.market.TradeOrder.Exit(Markets.gbpeur, Markets.priceRange.close))
-      val remaining = Some(pendingClose.copy(action = TradeAction.OpenShort, tradeIds = Nil))
-      val partial   = Action.ProcessTradeOrderPlacement(exit, None, remaining)
-      when(marksvc.processTradeOrderPlacement(exit, None, remaining)).thenReturn(IO.raiseError(new RuntimeException("db unavailable")))
+      val exit                                        = Trades.order.copy(order = TradeOrder.Exit(Markets.gbpeur, Markets.priceRange.close))
+      val remaining: PendingOrder.Open = PendingOrder.Open(requestedAt, Trades.account, EntrySignal(TradeOrder.Position.Sell))
+      val settlement                   = PendingSettlement.PartialFlip(None, remaining)
+      val partial                      = Action.ProcessTradeOrderPlacement(exit, settlement)
+      when(marksvc.processTradeOrderPlacement(exit, settlement)).thenReturn(IO.raiseError(new RuntimeException("db unavailable")))
       (for
         events    <- Ref.of[IO, List[String]](Nil)
         _         <- dispatcher.dispatch(Action.Retried(partial, 5))
         processor <- makeProcessor(dispatcher, monsvc, sigsvc, marksvc, tradesvc, settvc)(using recordingSleeps(events), summon[Logger[IO]])
         _         <- processor.run.compile.drain
       yield ()).asserting { _ =>
-        verify(marksvc).processTradeOrderPlacement(exit, None, remaining)
+        verify(marksvc).processTradeOrderPlacement(exit, settlement)
         dispatcher.submittedActions.toList mustBe List(Action.Retried(partial, 5), Action.Retried(partial, 6))
       }
     }
@@ -496,7 +546,7 @@ class ActionProcessorSpec extends IOWordSpec {
       val (monsvc, sigsvc, marksvc, tradesvc, settvc) = mocks
       val dispatcher                                  = MockActionDispatcher[IO]
       val placement                                   = Action.ProcessTradeOrderPlacement(Trades.order)
-      when(marksvc.processTradeOrderPlacement(Trades.order, None, None))
+      when(marksvc.processTradeOrderPlacement(Trades.order, PendingSettlement.Direct))
         .thenReturn(IO.raiseError(new RuntimeException("database is unreachable")))
       (for
         events    <- Ref.of[IO, List[String]](Nil)

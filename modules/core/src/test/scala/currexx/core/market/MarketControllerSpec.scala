@@ -1,10 +1,11 @@
 package currexx.core.market
 
+import cats.data.NonEmptyList
 import cats.effect.IO
 import kirill5k.common.http4s.test.HttpRoutesWordSpec
 import currexx.core.auth.Authenticator
 import currexx.core.fixtures.{Markets, Sessions, Trades, Users}
-import currexx.core.trade.{PendingOrder, TradeAction}
+import currexx.core.trade.{ExitGuard, PendingOrder}
 import currexx.domain.market.CurrencyPair
 import currexx.domain.user.UserId
 import org.http4s.implicits.*
@@ -64,7 +65,7 @@ class MarketControllerSpec extends HttpRoutesWordSpec {
       "return only the pending action and request time for each pair, or null when absent" in {
         val svc         = mock[MarketService[IO]]
         val requestedAt = Markets.ts.plusSeconds(30)
-        val pending     = PendingOrder(TradeAction.ClosePosition, requestedAt, Trades.account, List("43"))
+        val pending     = PendingOrder.Close(requestedAt, Trades.account, ExitGuard(NonEmptyList.one("43"), BigDecimal("1.23")))
         val gbpeur      = Markets.state.copy(pendingOrder = Some(pending))
         val gbpusd      = MarketState.initial(Users.uid, Markets.gbpusd, Markets.ts)
         when(svc.getState(any[UserId])).thenReturn(IO.pure(List(gbpeur, gbpusd)))

@@ -48,5 +48,40 @@ class MarketDataClientSpec extends Sttp4WordSpec {
         fallbackCalls.get mustBe 1
       }
     }
+
+    "fall back to Oanda when TwelveData times out on latestPrice" in {
+      val fallbackCalls = AtomicInteger(0)
+      val oandaQuote    =
+        """{
+          |  "instrument": "EUR_USD",
+          |  "granularity": "M1",
+          |  "candles": [{
+          |    "complete": false,
+          |    "volume": 10,
+          |    "time": "2026-01-19T13:00:00Z",
+          |    "mid": {"o": "1.18222", "h": "1.18241", "l": "1.18134", "c": "1.18168"}
+          |  }]
+          |}""".stripMargin
+      val backend = fs2BackendStub
+        .whenRequestMatches(_.isGoingTo("twelve-data.com/time_series"))
+        .thenRespondF(IO.never)
+        .whenRequestMatches(_.isGoingTo("oanda.com/v3/instruments/EUR_USD/candles"))
+        .thenRespondF(IO {
+          fallbackCalls.incrementAndGet()
+          ResponseStub.adjust(oandaQuote)
+        })
+
+      val result = for
+        oanda      <- OandaDataClient.make[IO](OandaDataConfig("http://oanda.com", "api-key"), backend)
+        twelveData <- TwelveDataClient.make[IO](TwelveDataConfig("http://twelve-data.com", "api-key"), backend, 100.millis)
+        client     <- MarketDataClient.make[IO](twelveData, oanda, primaryQuoteTimeout = 50.millis)
+        price      <- client.latestPrice(CurrencyPair(EUR, USD))
+      yield price
+
+      result.timeout(2.seconds).asserting { price =>
+        price.close mustBe BigDecimal("1.18168")
+        fallbackCalls.get mustBe 1
+      }
+    }
   }
 }

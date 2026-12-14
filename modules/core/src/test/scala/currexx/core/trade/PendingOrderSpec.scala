@@ -1,7 +1,8 @@
 package currexx.core.trade
 
+import cats.data.NonEmptyList
 import currexx.clients.broker.{Broker, BrokerAccount}
-import io.circe.Codec
+import currexx.domain.market.TradeOrder
 import io.circe.parser.decode
 import io.circe.syntax.*
 import org.scalatest.matchers.must.Matchers
@@ -14,19 +15,25 @@ class PendingOrderSpec extends AnyWordSpec with Matchers {
   private val requestedAt = Instant.parse("2026-01-02T22:01:40Z")
   private val candleTime  = Instant.parse("2026-01-02T21:00:00Z")
   private val account     = BrokerAccount(Broker.Oanda, "account", demo = true)
+  private val exitGuard   = ExitGuard(NonEmptyList.of("7", "9"), BigDecimal("1.23456"))
 
-  private def pending(action: TradeAction): PendingOrder =
-    PendingOrder(action, requestedAt, account, List("7", "9"), Some(candleTime), Some(3L))
+  private def entrySignal(side: TradeOrder.Position): EntrySignal =
+    EntrySignal(side, Some(candleTime), Some(3L))
 
-  final private case class LegacyOrder(
-      action: TradeAction,
-      requestedAt: Instant,
-      reason: String,
-      account: BrokerAccount,
-      tradeIds: List[String],
-      candleTime: Option[Instant],
-      configRevision: Option[Long]
-  ) derives Codec.AsObject
+  private def pending(action: TradeAction): PendingOrder = action match
+    case TradeAction.ClosePosition => PendingOrder.Close(requestedAt, account, exitGuard)
+    case TradeAction.OpenLong      => PendingOrder.Open(requestedAt, account, entrySignal(TradeOrder.Position.Buy))
+    case TradeAction.OpenShort     => PendingOrder.Open(requestedAt, account, entrySignal(TradeOrder.Position.Sell))
+    case TradeAction.FlipToLong    => PendingOrder.Flip(requestedAt, account, exitGuard, entrySignal(TradeOrder.Position.Buy))
+    case TradeAction.FlipToShort   => PendingOrder.Flip(requestedAt, account, exitGuard, entrySignal(TradeOrder.Position.Sell))
+
+  "An ExitGuard" should {
+    "require a non-empty list of non-blank trade IDs" in {
+      ExitGuard.from(Nil, BigDecimal("1.2")) mustBe None
+      ExitGuard.from(List("7", " "), BigDecimal("1.2")) mustBe None
+      ExitGuard.from(List("7", "9"), BigDecimal("1.2")) mustBe Some(ExitGuard(NonEmptyList.of("7", "9"), BigDecimal("1.2")))
+    }
+  }
 
   "A PendingOrder" should {
     "have an exit to confirm when it closes or flips a position" in {
@@ -35,18 +42,14 @@ class PendingOrderSpec extends AnyWordSpec with Matchers {
     }
 
     "have an entry unless it only closes a position" in {
-      TradeAction.values.filterNot(pending(_).hasEntry).toList mustBe List(TradeAction.ClosePosition)
+      TradeAction.values.filterNot(pending(_).entrySide.isDefined).toList mustBe List(TradeAction.ClosePosition)
     }
 
-    "require a complete list of nonblank trade IDs only for exits" in {
-      pending(TradeAction.ClosePosition).copy(tradeIds = Nil).hasUnidentifiedExit mustBe true
-      pending(TradeAction.FlipToShort).copy(tradeIds = List("7", " ")).hasUnidentifiedExit mustBe true
-      pending(TradeAction.FlipToLong).hasUnidentifiedExit mustBe false
-      pending(TradeAction.OpenLong).copy(tradeIds = Nil).hasUnidentifiedExit mustBe false
-    }
+    "derive its TradeAction from its case and side" in
+      TradeAction.values.foreach(action => pending(action).action mustBe action)
 
     "be reduced to its exit, or to nothing, when its entry is removed" in {
-      val close = Some(pending(TradeAction.ClosePosition))
+      val close = Some(PendingOrder.Close(requestedAt, account, exitGuard))
       pending(TradeAction.ClosePosition).withoutEntry mustBe close
       pending(TradeAction.FlipToLong).withoutEntry mustBe close
       pending(TradeAction.FlipToShort).withoutEntry mustBe close
@@ -55,13 +58,13 @@ class PendingOrderSpec extends AnyWordSpec with Matchers {
     }
 
     "retain the exit's reference price when the entry expires" in {
-      val flip = pending(TradeAction.FlipToShort).copy(referencePrice = Some(BigDecimal("1.23456")))
-      flip.validFor(Some(candleTime.plusSeconds(3600)), Some(3L)) mustBe Some(flip.copy(action = TradeAction.ClosePosition))
+      val flip = PendingOrder.Flip(requestedAt, account, exitGuard, entrySignal(TradeOrder.Position.Sell))
+      flip.validFor(Some(candleTime.plusSeconds(3600)), Some(3L)) mustBe Some(PendingOrder.Close(requestedAt, account, exitGuard))
     }
 
     "keep its entry only under the candle and the configuration that signalled it" in {
       val newerCandle = Some(candleTime.plusSeconds(3600))
-      val close       = Some(pending(TradeAction.ClosePosition))
+      val close       = Some(PendingOrder.Close(requestedAt, account, exitGuard))
 
       List(TradeAction.OpenLong, TradeAction.OpenShort).foreach { action =>
         pending(action).validFor(Some(candleTime), Some(3L)) mustBe Some(pending(action))
@@ -77,48 +80,39 @@ class PendingOrderSpec extends AnyWordSpec with Matchers {
     }
 
     "keep its exit under any candle and configuration" in {
-      pending(TradeAction.ClosePosition).validFor(Some(candleTime.plusSeconds(3600)), Some(4L)) mustBe Some(
-        pending(TradeAction.ClosePosition)
-      )
-      pending(TradeAction.ClosePosition).validFor(None, None) mustBe Some(pending(TradeAction.ClosePosition))
+      val close = PendingOrder.Close(requestedAt, account, exitGuard)
+      close.validFor(Some(candleTime.plusSeconds(3600)), Some(4L)) mustBe Some(close)
+      close.validFor(None, None) mustBe Some(close)
     }
 
     "cover a later request for the same action on the same account and trades" in {
-      val held = pending(TradeAction.ClosePosition)
+      val held: PendingOrder.Close = PendingOrder.Close(requestedAt, account, exitGuard)
 
-      held.covers(held.copy(requestedAt = requestedAt.plusSeconds(60), candleTime = None)) mustBe true
-      held.covers(held.copy(reason = "MARKET_HALTED", referencePrice = Some(BigDecimal("1.23456")))) mustBe true
-      held.covers(held.copy(tradeIds = List("9", "7"))) mustBe true
-      held.covers(held.copy(action = TradeAction.FlipToLong)) mustBe false
+      held.covers(held.copy(requestedAt = requestedAt.plusSeconds(60))) mustBe true
+      held.covers(held.copy(exit = exitGuard.copy(referencePrice = BigDecimal("1.5")))) mustBe true
+      held.covers(held.copy(exit = exitGuard.copy(tradeIds = NonEmptyList.of("9", "7")))) mustBe true
+      held.covers(pending(TradeAction.FlipToLong)) mustBe false
       held.covers(held.copy(account = account.copy(id = "another"))) mustBe false
       held.covers(held.copy(account = account.copy(demo = false))) mustBe false
-      held.covers(held.copy(tradeIds = List("7", "9", "11"))) mustBe false
-      held.covers(held.copy(tradeIds = Nil)) mustBe false
+      held.covers(held.copy(exit = exitGuard.copy(tradeIds = NonEmptyList.of("7", "9", "11")))) mustBe false
+
+      val openLong: PendingOrder.Open = PendingOrder.Open(requestedAt, account, entrySignal(TradeOrder.Position.Buy))
+      openLong.covers(openLong.copy(requestedAt = requestedAt.plusSeconds(60), entry = EntrySignal(TradeOrder.Position.Buy))) mustBe true
+      openLong.covers(PendingOrder.Open(requestedAt, account, entrySignal(TradeOrder.Position.Sell))) mustBe false
+      openLong.covers(openLong.copy(account = account.copy(id = "another"))) mustBe false
     }
 
-    "survive a JSON round trip" in {
-      TradeAction.values.foreach(action => decode[PendingOrder](pending(action).asJson.noSpaces) mustBe Right(pending(action)))
-      val unbound = PendingOrder(TradeAction.ClosePosition, requestedAt, account)
-      decode[PendingOrder](unbound.asJson.noSpaces) mustBe Right(unbound)
-    }
-
-    "read the original order and preserve its reason when reducing a flip to an exit" in {
-      val legacy = LegacyOrder(TradeAction.FlipToShort, requestedAt, "MARKET_HALTED", account, List("7", "9"), Some(candleTime), Some(3L))
-      val order  = pending(TradeAction.FlipToShort).copy(reason = legacy.reason)
-      legacy.asJson.as[PendingOrder] mustBe Right(order)
-      order.withoutEntry.get.asJson.as[LegacyOrder] mustBe Right(legacy.copy(action = TradeAction.ClosePosition))
-    }
-
-    "default a missing reason and write all fields required by the original reader" in {
-      val order = pending(TradeAction.ClosePosition)
-      order.asJson.mapObject(_.remove("reason").remove("referencePrice")).as[PendingOrder] mustBe Right(order)
-
-      val priced = order.copy(referencePrice = Some(BigDecimal("1.23456")))
-      priced.asJson.as[PendingOrder] mustBe Right(priced)
-      priced.asJson.as[LegacyOrder] mustBe Right(
-        LegacyOrder(TradeAction.ClosePosition, requestedAt, "market is closed", account, List("7", "9"), Some(candleTime), Some(3L))
-      )
-    }
+    "survive a JSON round trip with a kind discriminator" in
+      TradeAction.values.foreach { action =>
+        val order        = pending(action)
+        val encoded      = order.asJson
+        val expectedKind = order match
+          case _: PendingOrder.Close => "close"
+          case _: PendingOrder.Open  => "open"
+          case _: PendingOrder.Flip  => "flip"
+        encoded.hcursor.get[String]("kind") mustBe Right(expectedKind)
+        decode[PendingOrder](encoded.noSpaces) mustBe Right(order)
+      }
 
     "be sent again after 30 seconds at first, then after twice as long each time, up to 5 minutes" in {
       (1 to 7).map(PendingOrder.retryDelay).toList mustBe

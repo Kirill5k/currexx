@@ -27,7 +27,8 @@ final class TestBrokerClient[F[_]](
     clock: Clock[F],
     positions: Ref[F, Map[CurrencyPair, OpenedTradeOrder]],
     marketOpen: Ref[F, Boolean],
-    tradeSequence: Ref[F, Long]
+    tradeSequence: Ref[F, Long],
+    priceRef: Option[Ref[F, Option[MarketTimeSeriesData]]] = None
 )(using F: MonadThrow[F])
     extends BrokerClient[F]:
   override def find(parameters: BrokerParameters, cps: NonEmptyList[CurrencyPair]): F[List[OpenedTradeOrder]] =
@@ -51,7 +52,7 @@ final class TestBrokerClient[F[_]](
             ids      = List(id.toString)
             position = OpenedTradeOrder(enter.currencyPair, enter.position, enter.price, enter.price, enter.volume, BigDecimal(0), ids)
             _ <- positions.update(_.updated(enter.currencyPair, position))
-          yield filled(enter, time, position)
+          yield filled(enter.price, time, position)
       }
 
   override def closeIfUnchanged(
@@ -66,22 +67,23 @@ final class TestBrokerClient[F[_]](
     }
 
     for
-      open   <- marketOpen.get
-      time   <- clock.now
-      result <- positions.modify[Either[AppError, OrderPlacementResult]] { opened =>
+      open      <- marketOpen.get
+      time      <- clock.now
+      fillPrice <- priceRef.fold(F.pure(order.price))(_.get.map(_.fold(order.price)(d => BigDecimal(d.prices.head.close))))
+      result    <- positions.modify[Either[AppError, OrderPlacementResult]] { opened =>
         opened.get(order.currencyPair) match
           case None                                  => (opened, Right(OrderPlacementResult.NoPosition))
           case Some(position) if !canClose(position) =>
             (opened, Left(AppError.OrderPlacementBlocked(order.currencyPair, "position trades have changed or are unknown")))
           case Some(position) if !open => (opened, Right(OrderPlacementResult.MarketClosed(position.tradeIds)))
-          case Some(position)          => (opened - order.currencyPair, Right(filled(order, time, position)))
+          case Some(position)          => (opened - order.currencyPair, Right(filled(fillPrice, time, position)))
       }
       placement <- F.fromEither(result)
     yield placement
 
-  private def filled(order: TradeOrder, time: Instant, position: OpenedTradeOrder): OrderPlacementResult =
+  private def filled(price: BigDecimal, time: Instant, position: OpenedTradeOrder): OrderPlacementResult =
     OrderPlacementResult.filled(
-      OrderExecution(order.price, time, position.volume, orderId = "", transactionId = "", tradeIds = position.tradeIds)
+      OrderExecution(price, time, position.volume, orderId = "", transactionId = "", tradeIds = position.tradeIds)
     )
 
 final class TestMarketDataClient[F[_]](

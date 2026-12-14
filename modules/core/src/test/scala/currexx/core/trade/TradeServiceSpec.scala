@@ -363,6 +363,7 @@ class TradeServiceSpec extends IOWordSpec {
           val order           = TradeOrder.Enter(TradeOrder.Position.Sell, Markets.gbpeur, 1.3, 0.1)
           val exitOrder       = TradeOrder.Exit(Markets.gbpeur, Markets.priceRange.close)
           val placedExitOrder = Trades.order.copy(time = now, order = exitOrder)
+          when(runtime.loadTradeSettings(Users.uid)).thenReturnIO(Settings.trade)
           when(orderRepo.findLatestBy(any[UserId], any[CurrencyPair])).thenReturnSome(Trades.order)
           when(dataClient.latestPrice(any[CurrencyPair])).thenReturnIO(Markets.priceRange)
           when(brokerClient.submit(any[BrokerParameters], any[TradeOrder])).thenReturn(IO.fromEither(closeResult))
@@ -385,16 +386,47 @@ class TradeServiceSpec extends IOWordSpec {
                 res mustBe Left(AppError.OrderPlacementBlocked(Markets.gbpeur, "prerequisite close is still pending"))
               case Left(error)  => res mustBe Left(error)
               case Right(other) => fail(s"Unexpected prerequisite-close status: $other")
+            verify(runtime).loadTradeSettings(Users.uid)
             verify(brokerClient).submit(Trades.broker, exitOrder)
             verifyNoMoreInteractions(brokerClient)
             closeResult match
               case Right(brokerResult) => verify(orderStatusRepo).save(placedExitOrder, brokerResult.status)
               case Left(_)             => verifyNoInteractions(orderStatusRepo)
             verify(orderRepo, never).save(any[TradeOrderPlacement])
-            verifyNoInteractions(runtime)
             // The caller is told, so nothing is stored to be sent again
             disp.submittedActions mustBe empty
           }
+        }
+      }
+
+      "use current broker credentials for a prerequisite close instead of stale credentials on the stored entry" in {
+        val (runtime, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
+        val rotated                                                               = BrokerParameters.Oanda("rotated-key", true, "account")
+        val order       = TradeOrder.Enter(TradeOrder.Position.Sell, Markets.gbpeur, 1.3, 0.1)
+        val exitOrder   = TradeOrder.Exit(Markets.gbpeur, Markets.priceRange.close)
+        val placedExit  = TradeOrderPlacement(Users.uid, exitOrder, rotated, now, List(exitExecution))
+        val placedOrder = TradeOrderPlacement(Users.uid, order, rotated, now, List(Trades.execution), Some(filledPosition))
+        when(runtime.loadTradeSettings(Users.uid)).thenReturnIO(Settings.trade.copy(broker = rotated))
+        when(orderRepo.findLatestBy(Users.uid, Markets.gbpeur)).thenReturnSome(Trades.order)
+        when(dataClient.latestPrice(Markets.gbpeur)).thenReturnIO(Markets.priceRange)
+        when(brokerClient.submit(rotated, exitOrder)).thenReturnIO(exitFill)
+        when(brokerClient.submit(rotated, order)).thenReturnIO(entryFill)
+        when(brokerClient.find(rotated, NonEmptyList.one(Markets.gbpeur))).thenReturnIO(List(Trades.openedOrder))
+        when(orderStatusRepo.save(any[TradeOrderPlacement], any[OrderPlacementStatus])).thenReturnUnit
+        when(orderRepo.save(any[TradeOrderPlacement])).thenReturnUnit
+
+        (for
+          svc <- makeService(orderRepo, orderStatusRepo, brokerClient, dataClient, disp, runtime)
+          _   <- svc.placeOrder(Users.uid, order, true)
+        yield ()).asserting { _ =>
+          verify(brokerClient).submit(rotated, exitOrder)
+          verify(brokerClient).submit(rotated, order)
+          verify(orderRepo).save(placedExit)
+          verify(orderRepo).save(placedOrder)
+          disp.submittedActions mustBe List(
+            Action.ProcessTradeOrderPlacement(placedExit),
+            Action.ProcessTradeOrderPlacement(placedOrder)
+          )
         }
       }
 
@@ -526,8 +558,10 @@ class TradeServiceSpec extends IOWordSpec {
         }
       }
 
-      "close existing order" in {
+      "close existing order with current broker credentials" in {
         val (runtime, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
+        val rotated                                                               = BrokerParameters.Oanda("rotated-key", true, "account")
+        when(runtime.loadTradeSettings(Users.uid)).thenReturnIO(Settings.trade.copy(broker = rotated))
         when(dataClient.latestPrice(any[CurrencyPair])).thenReturnIO(Markets.priceRange)
         when(orderRepo.findLatestBy(any[UserId], any[CurrencyPair])).thenReturnSome(Trades.order)
         when(brokerClient.submit(any[BrokerParameters], any[TradeOrder])).thenReturnIO(exitFill)
@@ -541,11 +575,11 @@ class TradeServiceSpec extends IOWordSpec {
 
         result.asserting { res =>
           val exitOrder   = TradeOrder.Exit(Markets.gbpeur, Markets.priceRange.close)
-          val placedOrder = TradeOrderPlacement(Users.uid, exitOrder, Trades.broker, now, List(exitExecution))
-          verifyNoInteractions(runtime)
+          val placedOrder = TradeOrderPlacement(Users.uid, exitOrder, rotated, now, List(exitExecution))
+          verify(runtime).loadTradeSettings(Users.uid)
           verify(dataClient).latestPrice(Markets.gbpeur)
           verify(orderRepo).findLatestBy(Users.uid, Markets.gbpeur)
-          verify(brokerClient).submit(Trades.broker, exitOrder)
+          verify(brokerClient).submit(rotated, exitOrder)
           verifyNoMoreInteractions(brokerClient)
           verify(orderStatusRepo).save(placedOrder, OrderPlacementStatus.Success)
           verify(orderRepo).save(placedOrder)
@@ -578,6 +612,7 @@ class TradeServiceSpec extends IOWordSpec {
         s"hold a refused close only if the market is closed and the broker returns trade IDs: $description" in {
           val (runtime, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
           val exitOrder = TradeOrder.Exit(Markets.gbpeur, Markets.priceRange.close)
+          when(runtime.loadTradeSettings(Users.uid)).thenReturnIO(Settings.trade)
           when(dataClient.latestPrice(any[CurrencyPair])).thenReturnIO(Markets.priceRange)
           when(orderRepo.findLatestBy(any[UserId], any[CurrencyPair])).thenReturnSome(Trades.order)
           when(brokerClient.submit(any[BrokerParameters], any[TradeOrder])).thenReturn(IO.fromEither(closeResult))
@@ -602,7 +637,7 @@ class TradeServiceSpec extends IOWordSpec {
                 Action.StorePendingOrder(
                   Users.uid,
                   Markets.gbpeur,
-                  PendingOrder(TradeAction.ClosePosition, now, Trades.account, heldTrades, referencePrice = Some(exitOrder.price))
+                  PendingOrder.Close(now, Trades.account, ExitGuard(guardedTrades, exitOrder.price))
                 )
               )
               .toList
@@ -612,6 +647,7 @@ class TradeServiceSpec extends IOWordSpec {
 
       "propagate a price lookup error without creating a pending close" in {
         val (runtime, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
+        when(runtime.loadTradeSettings(Users.uid)).thenReturnIO(Settings.trade)
         when(dataClient.latestPrice(any[CurrencyPair])).thenReturn(IO.raiseError(new RuntimeException("Prices unavailable")))
         when(orderRepo.findLatestBy(any[UserId], any[CurrencyPair])).thenReturnSome(Trades.order)
 
@@ -826,7 +862,7 @@ class TradeServiceSpec extends IOWordSpec {
                 Action.StorePendingOrder(
                   Users.uid,
                   Markets.gbpeur,
-                  PendingOrder(TradeAction.ClosePosition, now, Trades.account, heldTrades, referencePrice = Some(refusedExit.price))
+                  PendingOrder.Close(now, Trades.account, ExitGuard(guardedTrades, refusedExit.price))
                 )
               )
               .toList :+ Action.ProcessTradeOrderPlacement(placedExit)
@@ -847,16 +883,29 @@ class TradeServiceSpec extends IOWordSpec {
         .copy(previousProfile = Some(marketProfile))
 
       // What an action is stored as when the rules of `state` signalled it and the broker did not confirm it
-      def signalled(action: TradeAction, tradeIds: List[String] = Nil): PendingOrder =
-        PendingOrder(
-          action,
-          now,
-          Trades.account,
-          tradeIds,
-          state.lastTimeStateCandle,
-          state.configRevision,
-          referencePrice = Option.when(tradeIds.nonEmpty)(Markets.priceRange.close)
-        )
+      val signalledGuard = ExitGuard(guardedTrades, Markets.priceRange.close)
+
+      def signalledOpen(side: TradeOrder.Position): PendingOrder.Open =
+        PendingOrder.Open(now, Trades.account, EntrySignal(side, state.lastTimeStateCandle, state.configRevision))
+
+      def signalled(action: TradeAction): PendingOrder = action match
+        case TradeAction.ClosePosition => PendingOrder.Close(now, Trades.account, signalledGuard)
+        case TradeAction.OpenLong      => signalledOpen(TradeOrder.Position.Buy)
+        case TradeAction.OpenShort     => signalledOpen(TradeOrder.Position.Sell)
+        case TradeAction.FlipToLong    =>
+          PendingOrder.Flip(
+            now,
+            Trades.account,
+            signalledGuard,
+            EntrySignal(TradeOrder.Position.Buy, state.lastTimeStateCandle, state.configRevision)
+          )
+        case TradeAction.FlipToShort =>
+          PendingOrder.Flip(
+            now,
+            Trades.account,
+            signalledGuard,
+            EntrySignal(TradeOrder.Position.Sell, state.lastTimeStateCandle, state.configRevision)
+          )
 
       "not do anything when no rules are triggered" in {
         val (runtime, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
@@ -976,7 +1025,7 @@ class TradeServiceSpec extends IOWordSpec {
               verifyNoInteractions(orderRepo)
               disp.submittedActions mustBe Option
                 .when(closeResult == Right(marketClosedExit))(
-                  Action.StorePendingOrder(Users.uid, state.currencyPair, signalled(flipAction, heldTrades))
+                  Action.StorePendingOrder(Users.uid, state.currencyPair, signalled(flipAction))
                 )
                 .toList
             }
@@ -1122,7 +1171,7 @@ class TradeServiceSpec extends IOWordSpec {
               verify(orderStatusRepo).save(placedOpenOrder, OrderPlacementStatus.MarketClosed)
               verify(orderRepo, never).save(placedOpenOrder)
               disp.submittedActions mustBe List(
-                Action.ProcessTradeOrderPlacement(placedExitOrder, None, Some(signalled(openAction)))
+                Action.ProcessTradeOrderPlacement(placedExitOrder, PendingSettlement.PartialFlip(None, signalledOpen(targetPosition)))
               )
             }
           }
@@ -1268,7 +1317,7 @@ class TradeServiceSpec extends IOWordSpec {
             verifyNoInteractions(orderRepo)
             disp.submittedActions mustBe Option
               .when(closeResult == Right(marketClosedExit))(
-                Action.StorePendingOrder(Users.uid, state.currencyPair, signalled(TradeAction.ClosePosition, heldTrades))
+                Action.StorePendingOrder(Users.uid, state.currencyPair, signalled(TradeAction.ClosePosition))
               )
               .toList
           }
@@ -1294,8 +1343,7 @@ class TradeServiceSpec extends IOWordSpec {
           yield ()).asserting { _ =>
             verify(brokerClient).submit(Trades.broker, exit)
             verifyNoInteractions(orderRepo, orderStatusRepo)
-            val held = signalled(action, heldTrades).copy(reason = "close outcome unknown")
-            disp.submittedActions mustBe List(Action.StorePendingOrder(Users.uid, state.currencyPair, held))
+            disp.submittedActions mustBe List(Action.StorePendingOrder(Users.uid, state.currencyPair, signalled(action)))
           }
         }
       }
@@ -1412,7 +1460,7 @@ class TradeServiceSpec extends IOWordSpec {
           val (runtime, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
           val closeRule = Rule(TradeAction.ClosePosition, Rule.Condition.PositionIs(TradeOrder.Position.Buy))
           val openRule  = Rule(TradeAction.OpenLong, Rule.Condition.TrendIs(Direction.Upward))
-          val held      = signalled(pendingAction, heldTrades).copy(requestedAt = now.minusSeconds(60))
+          val held      = signalled(pendingAction).at(now.minusSeconds(60))
           when(runtime.loadTradeSettings(any[UserId]))
             .thenReturnIO(Settings.trade.copy(strategy = TradeStrategy(List(openRule), List(closeRule))))
 
@@ -1436,7 +1484,7 @@ class TradeServiceSpec extends IOWordSpec {
         val settings     = Settings.trade.copy(strategy = TradeStrategy(List(openLongRule), Nil))
         val order        = settings.trading.toOrder(TradeOrder.Position.Buy, state.currencyPair, Markets.priceRange.close)
         val placedOrder  = TradeOrderPlacement(Users.uid, order, Trades.broker, now, List(Trades.execution), Some(filledPosition))
-        val held         = signalled(TradeAction.OpenLong).copy(requestedAt = now.minusSeconds(60))
+        val held         = signalled(TradeAction.OpenLong).at(now.minusSeconds(60))
         when(runtime.loadTradeSettings(any[UserId])).thenReturnIO(settings)
         when(dataClient.latestPrice(any[CurrencyPair])).thenReturnIO(Markets.priceRange)
         when(brokerClient.find(any[BrokerParameters], any[NonEmptyList[CurrencyPair]]))
@@ -1458,7 +1506,13 @@ class TradeServiceSpec extends IOWordSpec {
     }
 
     "recoverPendingEntry" should {
-      val entry  = PendingOrder(TradeAction.OpenLong, now.minusSeconds(60), Trades.account)
+      val entry: PendingOrder.Open = PendingOrder.Open(now.minusSeconds(60), Trades.account, EntrySignal(TradeOrder.Position.Buy))
+      val flip: PendingOrder.Flip  = PendingOrder.Flip(
+        now.minusSeconds(60),
+        Trades.account,
+        ExitGuard(guardedTrades, Markets.priceRange.close),
+        EntrySignal(TradeOrder.Position.Buy)
+      )
       val state  = Markets.state.copy(currentPosition = None, pendingOrder = Some(entry))
       val pairs  = NonEmptyList.one(Markets.gbpeur)
       val saved  = Trades.order.copy(time = now, executions = List(Trades.execution))
@@ -1479,13 +1533,12 @@ class TradeServiceSpec extends IOWordSpec {
           verify(orders).findLatestBy(Users.uid, Markets.gbpeur)
           verifyNoMoreInteractions(broker, orders)
           verifyNoInteractions(statuses, data)
-          disp.submittedActions mustBe List(Action.ProcessTradeOrderPlacement(placed, Some(entry.requestedAt)))
+          disp.submittedActions mustBe List(Action.ProcessTradeOrderPlacement(placed, PendingSettlement.Settled(entry.requestedAt)))
         }
       }
 
       "reconstruct the missing entry of a filled flip from the broker" in {
         val (runtime, orders, statuses, broker, data, disp) = mocks
-        val flip                                            = entry.copy(action = TradeAction.FlipToLong, tradeIds = heldTrades)
         when(runtime.loadTradeSettings(Users.uid)).thenReturnIO(Settings.trade)
         when(broker.find(Trades.broker, pairs)).thenReturnIO(List(Trades.openedOrder))
         when(orders.findLatestBy(Users.uid, Markets.gbpeur)).thenReturnSome(saved.copy(time = entry.requestedAt.minusSeconds(1)))
@@ -1503,7 +1556,52 @@ class TradeServiceSpec extends IOWordSpec {
           verifyNoMoreInteractions(broker)
           verify(statuses).save(placed, OrderPlacementStatus.Success)
           verify(orders).save(placed)
-          disp.submittedActions mustBe List(Action.ProcessTradeOrderPlacement(placed, Some(flip.requestedAt)))
+          disp.submittedActions mustBe List(Action.ProcessTradeOrderPlacement(placed, PendingSettlement.Settled(flip.requestedAt)))
+        }
+      }
+
+      "replay an already recorded exit for a pending flip when the broker is flat" in {
+        val (runtime, orders, statuses, broker, data, disp) = mocks
+        val savedExit                                       = TradeOrderPlacement(
+          Users.uid,
+          TradeOrder.Exit(Markets.gbpeur, Markets.priceRange.close),
+          Trades.broker,
+          now,
+          List(exitExecution)
+        )
+        when(runtime.loadTradeSettings(Users.uid)).thenReturnIO(Settings.trade)
+        when(broker.find(Trades.broker, pairs)).thenReturnIO(Nil)
+        when(orders.findLatestBy(Users.uid, Markets.gbpeur)).thenReturnSome(savedExit)
+
+        (for
+          svc       <- makeService(orders, statuses, broker, data, disp, runtime)
+          recovered <- svc.recoverPendingEntry(state.copy(pendingOrder = Some(flip)), flip)
+        yield recovered).asserting { recovered =>
+          recovered mustBe true
+          verify(broker).find(Trades.broker, pairs)
+          verify(orders).findLatestBy(Users.uid, Markets.gbpeur)
+          verifyNoMoreInteractions(broker, orders)
+          verifyNoInteractions(statuses, data)
+          disp.submittedActions mustBe List(Action.ProcessTradeOrderPlacement(savedExit, PendingSettlement.Settled(flip.requestedAt)))
+        }
+      }
+
+      "return false for a pending flip when the broker is flat and no matching exit is on record" in {
+        val (runtime, orders, statuses, broker, data, disp) = mocks
+        when(runtime.loadTradeSettings(Users.uid)).thenReturnIO(Settings.trade)
+        when(broker.find(Trades.broker, pairs)).thenReturnIO(Nil)
+        when(orders.findLatestBy(Users.uid, Markets.gbpeur)).thenReturnSome(saved.copy(time = flip.requestedAt.minusSeconds(1)))
+
+        (for
+          svc       <- makeService(orders, statuses, broker, data, disp, runtime)
+          recovered <- svc.recoverPendingEntry(state.copy(pendingOrder = Some(flip)), flip)
+        yield recovered).asserting { recovered =>
+          recovered mustBe false
+          verify(broker).find(Trades.broker, pairs)
+          verify(orders).findLatestBy(Users.uid, Markets.gbpeur)
+          verifyNoMoreInteractions(broker, orders)
+          verifyNoInteractions(statuses, data)
+          disp.submittedActions mustBe empty
         }
       }
 
@@ -1552,49 +1650,95 @@ class TradeServiceSpec extends IOWordSpec {
         currentPosition = Markets.state.currentPosition.map(_.copy(openPrice = Some(BigDecimal(1.2))))
       )
       val exitOrder   = TradeOrder.Exit(state.currencyPair, Markets.priceRange.close)
-      val discard     = Action.DiscardPendingOrder(Users.uid, state.currencyPair, requestedAt)
+      val exitGuard   = ExitGuard(guardedTrades, exitOrder.price)
       val newerCandle = Some(Markets.ts.plusSeconds(3600))
 
+      def pendingOpen(side: TradeOrder.Position): PendingOrder.Open =
+        PendingOrder.Open(requestedAt, Trades.account, EntrySignal(side, state.lastTimeStateCandle, state.configRevision))
+
       // The order as the rules of `state` signalled it. Its exit is held for the trades of the position that was open then.
-      def pending(action: TradeAction): PendingOrder =
-        val order = PendingOrder(action, requestedAt, Trades.account, Nil, state.lastTimeStateCandle, state.configRevision)
-        if order.hasExit then order.copy(tradeIds = heldTrades) else order
+      def pending(action: TradeAction): PendingOrder = action match
+        case TradeAction.ClosePosition => PendingOrder.Close(requestedAt, Trades.account, exitGuard)
+        case TradeAction.OpenLong      => pendingOpen(TradeOrder.Position.Buy)
+        case TradeAction.OpenShort     => pendingOpen(TradeOrder.Position.Sell)
+        case TradeAction.FlipToLong    =>
+          PendingOrder.Flip(
+            requestedAt,
+            Trades.account,
+            exitGuard,
+            EntrySignal(TradeOrder.Position.Buy, state.lastTimeStateCandle, state.configRevision)
+          )
+        case TradeAction.FlipToShort =>
+          PendingOrder.Flip(
+            requestedAt,
+            Trades.account,
+            exitGuard,
+            EntrySignal(TradeOrder.Position.Sell, state.lastTimeStateCandle, state.configRevision)
+          )
 
       def holding(action: TradeAction): MarketState = state.copy(pendingOrder = Some(pending(action)))
 
       val pendingLong = holding(TradeAction.OpenLong).copy(currentPosition = None)
 
       // A placement made by a retry names the pending order that it was made for
-      def settling(placement: TradeOrderPlacement): Action = Action.ProcessTradeOrderPlacement(placement, Some(requestedAt))
+      def settling(placement: TradeOrderPlacement): Action =
+        Action.ProcessTradeOrderPlacement(placement, PendingSettlement.Settled(requestedAt))
 
-      List(TradeAction.ClosePosition, TradeAction.FlipToShort).foreach { action =>
-        s"send only a guarded close for $action if the price feed is unavailable" in {
-          val (runtime, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
-          val exit   = TradeOrder.Exit(state.currencyPair, BigDecimal("1.23"))
-          val held   = pending(action).copy(referencePrice = Some(exit.price))
-          val placed = TradeOrderPlacement(Users.uid, exit, settings.broker, now, exitFill.executions)
-          when(runtime.loadTradeSettings(Users.uid)).thenReturnIO(settings)
-          when(dataClient.latestPrice(state.currencyPair)).thenReturn(IO.raiseError(AppError.AccessDenied("feed unavailable")))
-          when(brokerClient.closeIfUnchanged(settings.broker, exit, guardedTrades)).thenReturnIO(exitFill)
-          when(orderStatusRepo.save(placed, OrderPlacementStatus.Success)).thenReturnUnit
-          when(orderRepo.save(placed)).thenReturnUnit
+      "send a guarded close using the original reference price without calling the price feed" in {
+        val (runtime, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
+        val exit                                                                  = TradeOrder.Exit(state.currencyPair, BigDecimal("1.23"))
+        val held   = PendingOrder.Close(requestedAt, Trades.account, ExitGuard(guardedTrades, exit.price))
+        val placed = TradeOrderPlacement(Users.uid, exit, settings.broker, now, exitFill.executions)
+        when(runtime.loadTradeSettings(Users.uid)).thenReturnIO(settings)
+        when(brokerClient.closeIfUnchanged(settings.broker, exit, guardedTrades)).thenReturnIO(exitFill)
+        when(orderStatusRepo.save(placed, OrderPlacementStatus.Success)).thenReturnUnit
+        when(orderRepo.save(placed)).thenReturnUnit
 
-          (for
-            svc    <- makeService(orderRepo, orderStatusRepo, brokerClient, dataClient, disp, runtime)
-            result <- svc.retryPendingOrder(state.copy(pendingOrder = Some(held)), requestedAt)
-          yield result).asserting { result =>
-            result mustBe RetryResult.Done
-            verify(brokerClient).closeIfUnchanged(settings.broker, exit, guardedTrades)
-            verifyNoMoreInteractions(brokerClient)
-            disp.submittedActions mustBe List(settling(placed))
-          }
+        (for
+          svc    <- makeService(orderRepo, orderStatusRepo, brokerClient, dataClient, disp, runtime)
+          result <- svc.retryPendingOrder(state.copy(pendingOrder = Some(held)), requestedAt)
+        yield result).asserting { result =>
+          result mustBe RetryResult.Done
+          verify(brokerClient).closeIfUnchanged(settings.broker, exit, guardedTrades)
+          verifyNoMoreInteractions(brokerClient)
+          verifyNoInteractions(dataClient)
+          disp.submittedActions mustBe List(settling(placed))
+        }
+      }
+
+      "send only a guarded close for a flip if the price feed is unavailable after the close" in {
+        val (runtime, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
+        val exit                                                                  = TradeOrder.Exit(state.currencyPair, BigDecimal("1.23"))
+        val held                                                                  = PendingOrder.Flip(
+          requestedAt,
+          Trades.account,
+          ExitGuard(guardedTrades, exit.price),
+          EntrySignal(TradeOrder.Position.Sell, state.lastTimeStateCandle, state.configRevision)
+        )
+        val placed = TradeOrderPlacement(Users.uid, exit, settings.broker, now, exitFill.executions)
+        when(runtime.loadTradeSettings(Users.uid)).thenReturnIO(settings)
+        when(brokerClient.find(settings.broker, NonEmptyList.one(state.currencyPair))).thenReturnIO(List(Trades.openedOrder))
+        when(dataClient.latestPrice(state.currencyPair)).thenReturn(IO.raiseError(AppError.AccessDenied("feed unavailable")))
+        when(brokerClient.closeIfUnchanged(settings.broker, exit, guardedTrades)).thenReturnIO(exitFill)
+        when(orderStatusRepo.save(placed, OrderPlacementStatus.Success)).thenReturnUnit
+        when(orderRepo.save(placed)).thenReturnUnit
+
+        (for
+          svc    <- makeService(orderRepo, orderStatusRepo, brokerClient, dataClient, disp, runtime)
+          result <- svc.retryPendingOrder(state.copy(pendingOrder = Some(held)), requestedAt)
+        yield result).asserting { result =>
+          result mustBe RetryResult.Done
+          verify(brokerClient).find(settings.broker, NonEmptyList.one(state.currencyPair))
+          verify(brokerClient).closeIfUnchanged(settings.broker, exit, guardedTrades)
+          verifyNoMoreInteractions(brokerClient)
+          disp.submittedActions mustBe List(settling(placed))
         }
       }
 
       List[(String, MarketState)](
         "no pending order"                            -> state,
         "an order that was requested at another time" ->
-          state.copy(pendingOrder = Some(pending(TradeAction.ClosePosition).copy(requestedAt = requestedAt.plusSeconds(1))))
+          state.copy(pendingOrder = Some(pending(TradeAction.ClosePosition).at(requestedAt.plusSeconds(1))))
       ).foreach { case (description, current) =>
         s"stop when the state holds $description" in {
           val (runtime, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
@@ -1617,7 +1761,6 @@ class TradeServiceSpec extends IOWordSpec {
           val (runtime, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
           val placedExit = TradeOrderPlacement(Users.uid, exitOrder, settings.broker, now, closeResult.executions)
           when(runtime.loadTradeSettings(any[UserId])).thenReturnIO(settings)
-          when(dataClient.latestPrice(any[CurrencyPair])).thenReturnIO(Markets.priceRange)
           when(brokerClient.closeIfUnchanged(settings.broker, exitOrder, guardedTrades)).thenReturnIO(closeResult)
           when(orderStatusRepo.save(any[TradeOrderPlacement], any[OrderPlacementStatus])).thenReturnUnit
           when(orderRepo.save(any[TradeOrderPlacement])).thenReturnUnit
@@ -1631,6 +1774,7 @@ class TradeServiceSpec extends IOWordSpec {
             res mustBe RetryResult.Done
             verify(brokerClient).closeIfUnchanged(settings.broker, exitOrder, guardedTrades)
             verifyNoMoreInteractions(brokerClient)
+            verifyNoInteractions(dataClient)
             verify(orderStatusRepo).save(placedExit, closeResult.status)
             if closeResult == exitFill then verify(orderRepo).save(placedExit) else verifyNoInteractions(orderRepo)
             // The write that applies the placement to the market state also removes the pending order that it names
@@ -1645,7 +1789,6 @@ class TradeServiceSpec extends IOWordSpec {
         s"handle a $description guarded close without scheduling another attempt" in {
           val (runtime, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
           when(runtime.loadTradeSettings(any[UserId])).thenReturnIO(settings)
-          when(dataClient.latestPrice(any[CurrencyPair])).thenReturnIO(Markets.priceRange)
           when(brokerClient.closeIfUnchanged(settings.broker, exitOrder, guardedTrades)).thenReturn(IO.fromEither(closeResult))
           when(orderStatusRepo.save(any[TradeOrderPlacement], any[OrderPlacementStatus])).thenReturnUnit
 
@@ -1657,7 +1800,7 @@ class TradeServiceSpec extends IOWordSpec {
           result.asserting { res =>
             verify(brokerClient).closeIfUnchanged(settings.broker, exitOrder, guardedTrades)
             verifyNoMoreInteractions(brokerClient)
-            verifyNoInteractions(orderRepo)
+            verifyNoInteractions(orderRepo, dataClient)
             closeResult match
               case Left(error) =>
                 res mustBe Left(error)
@@ -1668,9 +1811,9 @@ class TradeServiceSpec extends IOWordSpec {
                 verifyNoInteractions(orderStatusRepo)
                 disp.submittedActions mustBe empty
               case Right(refused) =>
-                res mustBe Right(RetryResult.Done)
+                res mustBe Right(RetryResult.Discard)
                 verify(orderStatusRepo).save(TradeOrderPlacement(Users.uid, exitOrder, settings.broker, now), refused.status)
-                disp.submittedActions mustBe List(discard)
+                disp.submittedActions mustBe empty
           }
         }
       }
@@ -1698,7 +1841,6 @@ class TradeServiceSpec extends IOWordSpec {
           val placedExit = TradeOrderPlacement(Users.uid, exitOrder, settings.broker, now, List(exitExecution))
           when(runtime.load(any[UserId])).thenReturn(IO.raiseError(AppError.FailedValidation("Invalid strategy")))
           when(runtime.loadTradeSettings(any[UserId])).thenReturnIO(settings)
-          when(dataClient.latestPrice(any[CurrencyPair])).thenReturnIO(Markets.priceRange)
           when(brokerClient.closeIfUnchanged(settings.broker, exitOrder, guardedTrades)).thenReturnIO(exitFill)
           when(orderStatusRepo.save(any[TradeOrderPlacement], any[OrderPlacementStatus])).thenReturnUnit
           when(orderRepo.save(any[TradeOrderPlacement])).thenReturnUnit
@@ -1712,25 +1854,8 @@ class TradeServiceSpec extends IOWordSpec {
             res mustBe RetryResult.Done
             verify(brokerClient).closeIfUnchanged(settings.broker, exitOrder, guardedTrades)
             verifyNoMoreInteractions(brokerClient)
+            verifyNoInteractions(dataClient)
             disp.submittedActions mustBe List(settling(placedExit))
-          }
-        }
-      }
-
-      List(TradeAction.ClosePosition, TradeAction.FlipToLong, TradeAction.FlipToShort).foreach { action =>
-        s"discard a legacy $action without trade IDs before contacting the broker" in {
-          val (runtime, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
-          val held                                                                  = pending(action).copy(tradeIds = Nil)
-
-          val result = for
-            svc <- makeService(orderRepo, orderStatusRepo, brokerClient, dataClient, disp, runtime)
-            res <- svc.retryPendingOrder(state.copy(pendingOrder = Some(held)), requestedAt)
-          yield res
-
-          result.asserting { res =>
-            res mustBe RetryResult.Done
-            verifyNoInteractions(brokerClient, dataClient, orderRepo, orderStatusRepo)
-            disp.submittedActions mustBe List(discard)
           }
         }
       }
@@ -1751,9 +1876,9 @@ class TradeServiceSpec extends IOWordSpec {
             yield res
 
             result.asserting { res =>
-              res mustBe RetryResult.Done
+              res mustBe RetryResult.Discard
               verifyNoInteractions(brokerClient, dataClient, orderRepo, orderStatusRepo)
-              disp.submittedActions mustBe List(discard)
+              disp.submittedActions mustBe empty
             }
           }
         }
@@ -1764,7 +1889,6 @@ class TradeServiceSpec extends IOWordSpec {
         val rotated                                                               = BrokerParameters.Oanda("rotated-key", true, "account")
         val placedExit = TradeOrderPlacement(Users.uid, exitOrder, rotated, now, List(exitExecution))
         when(runtime.loadTradeSettings(any[UserId])).thenReturnIO(settings.copy(broker = rotated))
-        when(dataClient.latestPrice(any[CurrencyPair])).thenReturnIO(Markets.priceRange)
         when(brokerClient.closeIfUnchanged(rotated, exitOrder, guardedTrades)).thenReturnIO(exitFill)
         when(orderStatusRepo.save(any[TradeOrderPlacement], any[OrderPlacementStatus])).thenReturnUnit
         when(orderRepo.save(any[TradeOrderPlacement])).thenReturnUnit
@@ -1778,6 +1902,7 @@ class TradeServiceSpec extends IOWordSpec {
           res mustBe RetryResult.Done
           verify(brokerClient).closeIfUnchanged(rotated, exitOrder, guardedTrades)
           verifyNoMoreInteractions(brokerClient)
+          verifyNoInteractions(dataClient)
           disp.submittedActions mustBe List(settling(placedExit))
         }
       }
@@ -1786,7 +1911,6 @@ class TradeServiceSpec extends IOWordSpec {
         val (runtime, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
         val error                                                                 = new RuntimeException("Positions unavailable")
         when(runtime.loadTradeSettings(any[UserId])).thenReturnIO(settings)
-        when(dataClient.latestPrice(any[CurrencyPair])).thenReturnIO(Markets.priceRange)
         when(brokerClient.find(settings.broker, NonEmptyList.one(state.currencyPair))).thenReturn(IO.raiseError(error))
 
         val result = for
@@ -1798,7 +1922,7 @@ class TradeServiceSpec extends IOWordSpec {
           res mustBe Left(error)
           verify(brokerClient).find(settings.broker, NonEmptyList.one(state.currencyPair))
           verifyNoMoreInteractions(brokerClient)
-          verifyNoInteractions(orderRepo, orderStatusRepo)
+          verifyNoInteractions(orderRepo, orderStatusRepo, dataClient)
           disp.submittedActions mustBe empty
         }
       }
@@ -1813,10 +1937,9 @@ class TradeServiceSpec extends IOWordSpec {
         // The state still has the position that the flip is to close
         val flipping = holding(flipAction).copy(currentPosition = state.currentPosition.map(_.copy(position = initialPosition)))
 
-        s"return MarketClosed without opening when the guarded exit of $flipAction is refused again" in {
+        s"return MarketClosed without calling the price feed when the guarded exit of $flipAction is refused again" in {
           val (runtime, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
           when(runtime.loadTradeSettings(any[UserId])).thenReturnIO(settings)
-          when(dataClient.latestPrice(any[CurrencyPair])).thenReturnIO(Markets.priceRange)
           // The position lookup checks the side only; the guarded exit checks the original IDs.
           when(brokerClient.find(settings.broker, NonEmptyList.one(state.currencyPair)))
             .thenReturnIO(List(heldPosition.copy(tradeIds = Nil)))
@@ -1832,7 +1955,7 @@ class TradeServiceSpec extends IOWordSpec {
             verify(brokerClient).find(settings.broker, NonEmptyList.one(state.currencyPair))
             verify(brokerClient).closeIfUnchanged(settings.broker, exitOrder, guardedTrades)
             verifyNoMoreInteractions(brokerClient)
-            verifyNoInteractions(orderRepo, orderStatusRepo)
+            verifyNoInteractions(orderRepo, orderStatusRepo, dataClient)
             disp.submittedActions mustBe empty
           }
         }
@@ -1883,11 +2006,10 @@ class TradeServiceSpec extends IOWordSpec {
 
           val placedExit = TradeOrderPlacement(Users.uid, exitOrder, settings.broker, now, closeResult.executions)
           val keepEntry: Action.ProcessTradeOrderPlacement =
-            Action.ProcessTradeOrderPlacement(placedExit, Some(requestedAt), Some(pending(openAction)))
-          val rateLimited = keepEntry.copy(remainingEntry = Some(pending(openAction).copy(reason = "broker unavailable")))
+            Action.ProcessTradeOrderPlacement(placedExit, PendingSettlement.PartialFlip(Some(requestedAt), pendingOpen(targetPosition)))
           List[(String, IO[OrderPlacementResult], Action)](
             (s"keep only $openAction on a market closure", IO.pure(OrderPlacementResult.MarketClosed()), keepEntry),
-            (s"keep only $openAction on a rate limit", IO.raiseError(AppError.BrokerUnavailable("HTTP 429")), rateLimited),
+            (s"keep only $openAction on a rate limit", IO.raiseError(AppError.BrokerUnavailable("HTTP 429")), keepEntry),
             ("settle only the exit on a permanent rejection", IO.raiseError(AppError.ClientFailure("oanda", "400")), settling(placedExit))
           ).foreach { (description, refusal, expected) =>
             s"$description after the ${closeResult.status} exit of a pending $flipAction" in {
@@ -1930,7 +2052,6 @@ class TradeServiceSpec extends IOWordSpec {
             val (runtime, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
             val placedExit = TradeOrderPlacement(Users.uid, exitOrder, settings.broker, now, List(exitExecution))
             when(runtime.loadTradeSettings(any[UserId])).thenReturnIO(settings)
-            when(dataClient.latestPrice(any[CurrencyPair])).thenReturnIO(Markets.priceRange)
             when(brokerClient.closeIfUnchanged(settings.broker, exitOrder, guardedTrades)).thenReturnIO(exitFill)
             when(orderStatusRepo.save(any[TradeOrderPlacement], any[OrderPlacementStatus])).thenReturnUnit
             when(orderRepo.save(any[TradeOrderPlacement])).thenReturnUnit
@@ -1944,6 +2065,7 @@ class TradeServiceSpec extends IOWordSpec {
               res mustBe RetryResult.Done
               verify(brokerClient).closeIfUnchanged(settings.broker, exitOrder, guardedTrades)
               verifyNoMoreInteractions(brokerClient)
+              verifyNoInteractions(dataClient)
               disp.submittedActions mustBe List(settling(placedExit))
             }
           }
@@ -1981,7 +2103,6 @@ class TradeServiceSpec extends IOWordSpec {
               Some(BrokerPosition.from(openedOrder))
             )
           when(runtime.loadTradeSettings(any[UserId])).thenReturnIO(settings)
-          when(dataClient.latestPrice(any[CurrencyPair])).thenReturnIO(Markets.priceRange)
           when(brokerClient.find(any[BrokerParameters], any[NonEmptyList[CurrencyPair]])).thenReturnIO(List(openedOrder))
           when(brokerClient.findEntryExecutions(any[BrokerParameters], any[CurrencyPair], any[TradeOrder.Position]))
             .thenReturnIO(List(Trades.execution))
@@ -1998,6 +2119,7 @@ class TradeServiceSpec extends IOWordSpec {
             verify(brokerClient).find(settings.broker, NonEmptyList.one(state.currencyPair))
             verify(brokerClient).findEntryExecutions(settings.broker, state.currencyPair, targetPosition)
             verifyNoMoreInteractions(brokerClient)
+            verifyNoInteractions(dataClient)
             verify(orderStatusRepo).save(recovered, OrderPlacementStatus.Success)
             verify(orderRepo).save(recovered)
             disp.submittedActions mustBe List(settling(recovered))
@@ -2008,7 +2130,6 @@ class TradeServiceSpec extends IOWordSpec {
           val (runtime, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
           val flipped = flipping.copy(currentPosition = state.currentPosition.map(_.copy(position = targetPosition)))
           when(runtime.loadTradeSettings(any[UserId])).thenReturnIO(settings)
-          when(dataClient.latestPrice(any[CurrencyPair])).thenReturnIO(Markets.priceRange)
           when(brokerClient.find(any[BrokerParameters], any[NonEmptyList[CurrencyPair]])).thenReturnIO(List(openedOrder))
 
           val result = for
@@ -2017,12 +2138,12 @@ class TradeServiceSpec extends IOWordSpec {
           yield res
 
           result.asserting { res =>
-            res mustBe RetryResult.Done
+            res mustBe RetryResult.Discard
             verify(brokerClient).find(settings.broker, NonEmptyList.one(state.currencyPair))
             verifyNoMoreInteractions(brokerClient)
             // Recording the position again would add a second order for the same entry
-            verifyNoInteractions(orderRepo, orderStatusRepo)
-            disp.submittedActions mustBe List(discard)
+            verifyNoInteractions(orderRepo, orderStatusRepo, dataClient)
+            disp.submittedActions mustBe empty
           }
         }
 
@@ -2121,12 +2242,11 @@ class TradeServiceSpec extends IOWordSpec {
         yield res
 
         result.asserting { res =>
-          res mustBe RetryResult.Done
+          res mustBe RetryResult.Discard
           verify(orderStatusRepo)
             .save(TradeOrderPlacement(Users.uid, order, settings.broker, now), OrderPlacementStatus.Cancelled("INSUFFICIENT_MARGIN"))
           verifyNoInteractions(orderRepo)
-          // No placement comes of a cancelled entry, so nothing else would take the order off the state
-          disp.submittedActions mustBe List(discard)
+          disp.submittedActions mustBe empty
         }
       }
 
@@ -2145,9 +2265,9 @@ class TradeServiceSpec extends IOWordSpec {
           yield res
 
           result.asserting { res =>
-            res mustBe RetryResult.Done
+            res mustBe RetryResult.Discard
             verifyNoInteractions(brokerClient, dataClient, orderRepo, orderStatusRepo)
-            disp.submittedActions mustBe List(discard)
+            disp.submittedActions mustBe empty
           }
         }
       }
@@ -2163,9 +2283,9 @@ class TradeServiceSpec extends IOWordSpec {
         yield res
 
         result.asserting { res =>
-          res mustBe RetryResult.Done
+          res mustBe RetryResult.Discard
           verifyNoInteractions(brokerClient, dataClient, orderRepo, orderStatusRepo)
-          disp.submittedActions mustBe List(discard)
+          disp.submittedActions mustBe empty
         }
       }
 
@@ -2201,7 +2321,6 @@ class TradeServiceSpec extends IOWordSpec {
           val (runtime, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
           val current = holding(action).copy(currentPosition = currentPosition)
           when(runtime.loadTradeSettings(any[UserId])).thenReturnIO(settings)
-          when(dataClient.latestPrice(any[CurrencyPair])).thenReturnIO(Markets.priceRange)
           when(brokerClient.find(settings.broker, NonEmptyList.one(state.currencyPair))).thenReturnIO(brokerPositions)
 
           val result = for
@@ -2210,11 +2329,11 @@ class TradeServiceSpec extends IOWordSpec {
           yield res
 
           result.asserting { res =>
-            res mustBe RetryResult.Done
+            res mustBe RetryResult.Discard
             verify(brokerClient, never).submit(any[BrokerParameters], any[TradeOrder])
             verify(brokerClient, never).closeIfUnchanged(any[BrokerParameters], any[TradeOrder.Exit], any[NonEmptyList[String]])
-            verifyNoInteractions(orderRepo, orderStatusRepo)
-            disp.submittedActions mustBe List(discard)
+            verifyNoInteractions(orderRepo, orderStatusRepo, dataClient)
+            disp.submittedActions mustBe empty
           }
         }
 
@@ -2224,7 +2343,6 @@ class TradeServiceSpec extends IOWordSpec {
         val filledOrder = TradeOrder.Enter(opened.position, state.currencyPair, opened.openPrice, opened.volume)
         val recovered   = TradeOrderPlacement(Users.uid, filledOrder, settings.broker, now, List(Trades.execution), Some(filledPosition))
         when(runtime.loadTradeSettings(any[UserId])).thenReturnIO(settings)
-        when(dataClient.latestPrice(any[CurrencyPair])).thenReturnIO(Markets.priceRange)
         when(brokerClient.find(any[BrokerParameters], any[NonEmptyList[CurrencyPair]])).thenReturnIO(List(opened))
         when(brokerClient.findEntryExecutions(any[BrokerParameters], any[CurrencyPair], any[TradeOrder.Position]))
           .thenReturnIO(List(Trades.execution))
@@ -2241,6 +2359,7 @@ class TradeServiceSpec extends IOWordSpec {
           verify(brokerClient).find(settings.broker, NonEmptyList.one(state.currencyPair))
           verify(brokerClient).findEntryExecutions(settings.broker, state.currencyPair, opened.position)
           verifyNoMoreInteractions(brokerClient)
+          verifyNoInteractions(dataClient)
           verify(orderRepo).save(recovered)
           disp.submittedActions mustBe List(settling(recovered))
         }
@@ -2249,7 +2368,6 @@ class TradeServiceSpec extends IOWordSpec {
       "discard a held entry whose position the state already holds" in {
         val (runtime, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
         when(runtime.loadTradeSettings(any[UserId])).thenReturnIO(settings)
-        when(dataClient.latestPrice(any[CurrencyPair])).thenReturnIO(Markets.priceRange)
         when(brokerClient.find(any[BrokerParameters], any[NonEmptyList[CurrencyPair]])).thenReturnIO(List(Trades.openedOrder))
 
         val result = for
@@ -2258,11 +2376,11 @@ class TradeServiceSpec extends IOWordSpec {
         yield res
 
         result.asserting { res =>
-          res mustBe RetryResult.Done
+          res mustBe RetryResult.Discard
           verify(brokerClient).find(settings.broker, NonEmptyList.one(state.currencyPair))
           verifyNoMoreInteractions(brokerClient)
-          verifyNoInteractions(orderRepo, orderStatusRepo)
-          disp.submittedActions mustBe List(discard)
+          verifyNoInteractions(orderRepo, orderStatusRepo, dataClient)
+          disp.submittedActions mustBe empty
         }
       }
     }

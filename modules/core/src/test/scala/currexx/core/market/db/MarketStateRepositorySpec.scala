@@ -10,7 +10,7 @@ import currexx.core.common.db.Repository
 import currexx.core.fixtures.{Markets, Processing, Signals, Trades, Users}
 import currexx.core.market.{MarketProfile, MarketService, MarketState, PositionState, ProfileTransition, Reading}
 import currexx.core.signal.SignalBatch
-import currexx.core.trade.{BrokerPosition, PendingOrder, TradeAction}
+import currexx.core.trade.{BrokerPosition, EntrySignal, ExitGuard, PendingOrder, PendingSettlement}
 import currexx.core.{MockActionDispatcher, MongoSpec}
 import currexx.domain.errors.AppError
 import currexx.domain.market.{CurrencyPair, Interval, TradeOrder}
@@ -40,7 +40,8 @@ class MarketStateRepositorySpec extends MongoSpec {
   val initial: MarketState = MarketState.initial(Users.uid, Markets.gbpeur, ts)
 
   // Stored with millisecond precision, which is what the database keeps
-  val pendingClose: PendingOrder = PendingOrder(TradeAction.ClosePosition, ts.minusSeconds(30), Trades.account, List("43"))
+  val exitGuard: ExitGuard             = ExitGuard(NonEmptyList.one("43"), BigDecimal("1.23"))
+  val pendingClose: PendingOrder.Close = PendingOrder.Close(ts.minusSeconds(30), Trades.account, exitGuard)
 
   "A MarketStateRepository" when {
     "save" should {
@@ -109,7 +110,7 @@ class MarketStateRepositorySpec extends MongoSpec {
           repo       <- MarketStateRepository.make(db)
           _          <- repo.save(state)
           service    <- MarketService.make[IO](repo, dispatcher, Processing.fixed)
-          _          <- service.processTradeOrderPlacement(Trades.order.copy(time = ts), None)
+          _          <- service.processTradeOrderPlacement(Trades.order.copy(time = ts))
           positioned <- service.getState(Users.uid, Markets.gbpeur)
           _          <- service.reconcileEntryPrice(positioned, BrokerPosition.Open(TradeOrder.Position.Buy, BigDecimal("1.25")))
           _          <- service.processSignals(Users.uid, Markets.gbpeur, Processing.batch(List(signal)))
@@ -422,7 +423,7 @@ class MarketStateRepositorySpec extends MongoSpec {
           _       <- repo.save(
             initial.copy(profile = Markets.profile, currentPosition = Some(Markets.positionState), pendingOrder = Some(pendingClose))
           )
-          _       <- service.processTradeOrderPlacement(exit, Some(pendingClose.requestedAt))
+          _       <- service.processTradeOrderPlacement(exit, PendingSettlement.Settled(pendingClose.requestedAt))
           stored  <- repo.find(Users.uid, Markets.gbpeur)
           pending <- repo.findAllWithPendingOrder
         yield (stored, pending)
@@ -437,18 +438,20 @@ class MarketStateRepositorySpec extends MongoSpec {
       }
 
       "commit a flip's close and remaining entry once even when dispatching its first retry fails" in withEmbeddedMongoDb { db =>
-        val exit = Trades.order.copy(order = TradeOrder.Exit(Markets.gbpeur, BigDecimal("1.3")), time = ts)
-        val flip = pendingClose.copy(
-          action = TradeAction.FlipToLong,
-          candleTime = Some(ts.minusSeconds(3600)),
-          configRevision = Some(3L),
-          referencePrice = Some(BigDecimal("1.29"))
+        val exit        = Trades.order.copy(order = TradeOrder.Exit(Markets.gbpeur, BigDecimal("1.3")), time = ts)
+        val entrySignal = EntrySignal(TradeOrder.Position.Buy, Some(ts.minusSeconds(3600)), Some(3L))
+        val flip        = PendingOrder.Flip(
+          pendingClose.requestedAt,
+          Trades.account,
+          ExitGuard(NonEmptyList.one("43"), BigDecimal("1.29")),
+          entrySignal
         )
-        val entry = flip.copy(action = TradeAction.OpenLong, tradeIds = Nil, reason = "broker unavailable", referencePrice = None)
-        val state = initial.copy(
+        val entry: PendingOrder.Open = PendingOrder.Open(flip.requestedAt, Trades.account, entrySignal)
+        val settlement               = PendingSettlement.PartialFlip(Some(flip.requestedAt), entry)
+        val state                    = initial.copy(
           currentPosition = Some(PositionState(TradeOrder.Position.Sell, ts.minusSeconds(7200))),
-          lastTimeStateCandle = flip.candleTime,
-          configRevision = flip.configRevision,
+          lastTimeStateCandle = entrySignal.candleTime,
+          configRevision = entrySignal.configRevision,
           pendingOrder = Some(flip)
         )
         val dispatcher = mock[ActionDispatcher[IO]]
@@ -460,9 +463,9 @@ class MarketStateRepositorySpec extends MongoSpec {
           repo     <- MarketStateRepository.make(db)
           service  <- MarketService.make[IO](repo, dispatcher, Processing.fixed)
           _        <- repo.save(state)
-          first    <- service.processTradeOrderPlacement(exit, Some(flip.requestedAt), Some(entry)).attempt
+          first    <- service.processTradeOrderPlacement(exit, settlement).attempt
           stored   <- repo.find(Users.uid, Markets.gbpeur)
-          _        <- service.processTradeOrderPlacement(exit, Some(flip.requestedAt), Some(entry))
+          _        <- service.processTradeOrderPlacement(exit, settlement)
           replayed <- repo.find(Users.uid, Markets.gbpeur)
         yield (first, stored, replayed)).map { (first, stored, replayed) =>
           first mustBe Left(failure)
@@ -478,7 +481,7 @@ class MarketStateRepositorySpec extends MongoSpec {
           repo    <- MarketStateRepository.make(db)
           service <- MarketService.make[IO](repo, MockActionDispatcher[IO], Processing.fixed)
           _       <- repo.save(initial.copy(pendingOrder = Some(pendingClose)))
-          _       <- service.processTradeOrderPlacement(Trades.order, None)
+          _       <- service.processTradeOrderPlacement(Trades.order)
           stored  <- repo.find(Users.uid, Markets.gbpeur)
         yield stored
 
@@ -546,43 +549,32 @@ class MarketStateRepositorySpec extends MongoSpec {
     }
 
     "pending order" should {
-      "round-trip through a save" in withEmbeddedMongoDb { db =>
-        val pendingFlip = PendingOrder(
-          TradeAction.FlipToShort,
+      "round-trip every variant through a save" in withEmbeddedMongoDb { db =>
+        val pendingFlip = PendingOrder.Flip(
           ts.minusSeconds(90),
           Trades.account,
-          List("43", "44"),
-          Some(ts.minusSeconds(3600)),
-          Some(3L),
-          referencePrice = Some(BigDecimal("1.23456"))
+          ExitGuard(NonEmptyList.of("43", "44"), BigDecimal("1.23456")),
+          EntrySignal(TradeOrder.Position.Sell, Some(ts.minusSeconds(3600)), Some(3L))
+        )
+        val pendingOpen = PendingOrder.Open(
+          ts.minusSeconds(45),
+          Trades.account,
+          EntrySignal(TradeOrder.Position.Buy, Some(ts.minusSeconds(3600)), Some(3L))
         )
         val result = for
-          repo   <- MarketStateRepository.make(db)
-          _      <- repo.save(initial.copy(pendingOrder = Some(pendingFlip)))
-          stored <- repo.find(Users.uid, Markets.gbpeur)
-        yield stored
+          repo        <- MarketStateRepository.make(db)
+          _           <- repo.save(initial.copy(pendingOrder = Some(pendingFlip)))
+          storedFlip  <- repo.find(Users.uid, Markets.gbpeur)
+          _           <- repo.save(storedFlip.get.copy(pendingOrder = Some(pendingOpen)))
+          storedOpen  <- repo.find(Users.uid, Markets.gbpeur)
+          _           <- repo.save(storedOpen.get.copy(pendingOrder = Some(pendingClose)))
+          storedClose <- repo.find(Users.uid, Markets.gbpeur)
+        yield (storedFlip, storedOpen, storedClose)
 
-        result.map(_.flatMap(_.pendingOrder) mustBe Some(pendingFlip))
-      }
-
-      "read orders without a reference price and restore the required reason when missing" in withEmbeddedMongoDb { db =>
-        val filter = Filter.eq("userId", Users.uid.toObjectId)
-        val legacy = pendingClose.copy(reason = "MARKET_HALTED")
-        (for
-          repo       <- MarketStateRepository.make(db)
-          _          <- repo.save(initial.copy(pendingOrder = Some(legacy)))
-          collection <- db.getCollection(Repository.Collection.MarketState)
-          _          <- collection.updateOne(filter, Update.unset("pendingOrder.referencePrice"))
-          original   <- repo.find(Users.uid, Markets.gbpeur)
-          _          <- collection.updateOne(filter, Update.unset("pendingOrder.reason"))
-          stored     <- repo.find(Users.uid, Markets.gbpeur)
-          saved      <- repo.save(stored.get)
-          raw        <- collection.find(filter).first
-        yield (original, stored, saved, raw)).map { (original, stored, saved, raw) =>
-          original.flatMap(_.pendingOrder) mustBe Some(legacy)
-          stored.flatMap(_.pendingOrder) mustBe Some(pendingClose)
-          saved mustBe true
-          raw.get.asJson.hcursor.downField("pendingOrder").get[String]("reason") mustBe Right("market is closed")
+        result.map { (storedFlip, storedOpen, storedClose) =>
+          storedFlip.flatMap(_.pendingOrder) mustBe Some(pendingFlip)
+          storedOpen.flatMap(_.pendingOrder) mustBe Some(pendingOpen)
+          storedClose.flatMap(_.pendingOrder) mustBe Some(pendingClose)
         }
       }
 
@@ -637,8 +629,9 @@ class MarketStateRepositorySpec extends MongoSpec {
       }
 
       "be found across users and pairs, leaving out states without one" in withEmbeddedMongoDb { db =>
-        val otherUser = initial.copy(userId = Users.uid2, pendingOrder = Some(pendingClose.copy(tradeIds = List("51"))))
-        val result    = for
+        val otherOrder = pendingClose.copy(exit = exitGuard.copy(tradeIds = NonEmptyList.one("51")))
+        val otherUser  = initial.copy(userId = Users.uid2, pendingOrder = Some(otherOrder))
+        val result     = for
           repo    <- MarketStateRepository.make(db)
           _       <- repo.save(initial.copy(pendingOrder = Some(pendingClose)))
           _       <- repo.save(initial.copy(currencyPair = Markets.gbpusd))

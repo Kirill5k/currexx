@@ -44,7 +44,8 @@ class TestServicesSpec extends IOWordSpec {
       val side = placement.order match
         case enter: TradeOrder.Enter => enter.position.toString
         case _: TradeOrder.Exit      => "Exit"
-      (side, placement.order.price, placement.time)
+      val price = placement.executions.headOption.map(_.price).getOrElse(placement.order.price)
+      (side, price, placement.time)
     }
 
   private def bar(time: String, open: Double = 1.0, close: Double = 1.0, interval: Interval = Interval.M1): MarketTimeSeriesData =

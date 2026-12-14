@@ -1,8 +1,9 @@
 package currexx.core.market
 
+import cats.data.NonEmptyList
 import currexx.core.fixtures.{Markets, Trades, Users}
 import currexx.core.signal.{Signal, SignalBatch}
-import currexx.core.trade.{PendingOrder, Rule, TradeAction}
+import currexx.core.trade.{EntrySignal, ExitGuard, PendingOrder, Rule, TradeAction}
 import currexx.domain.market.{Interval, TradeOrder}
 import currexx.domain.signal.{Boundary, Condition, Direction, Indicator, IndicatorId, ValueRole, ValueSource, ValueTransformation as VT}
 import io.circe.parser.decode
@@ -191,9 +192,17 @@ class ProfileTransitionSpec extends AnyWordSpec with Matchers with OptionValues:
   }
 
   "A pending order in the profile transition" should {
-    def pending(action: TradeAction): PendingOrder = PendingOrder(action, time.plusSeconds(60), Trades.account, List("43"))
-    val entries                                    = List(TradeAction.OpenLong, TradeAction.OpenShort)
-    val flips                                      = List(TradeAction.FlipToLong, TradeAction.FlipToShort)
+    val exitGuard                                  = ExitGuard(NonEmptyList.one("43"), BigDecimal("1.23"))
+    def pending(action: TradeAction): PendingOrder = action match
+      case TradeAction.ClosePosition => PendingOrder.Close(time.plusSeconds(60), Trades.account, exitGuard)
+      case TradeAction.OpenLong      => PendingOrder.Open(time.plusSeconds(60), Trades.account, EntrySignal(TradeOrder.Position.Buy))
+      case TradeAction.OpenShort     => PendingOrder.Open(time.plusSeconds(60), Trades.account, EntrySignal(TradeOrder.Position.Sell))
+      case TradeAction.FlipToLong    =>
+        PendingOrder.Flip(time.plusSeconds(60), Trades.account, exitGuard, EntrySignal(TradeOrder.Position.Buy))
+      case TradeAction.FlipToShort =>
+        PendingOrder.Flip(time.plusSeconds(60), Trades.account, exitGuard, EntrySignal(TradeOrder.Position.Sell))
+    val entries = List(TradeAction.OpenLong, TradeAction.OpenShort)
+    val flips   = List(TradeAction.FlipToLong, TradeAction.FlipToShort)
     // The candle the state has already applied, so nothing about the candle itself is new
     val sameCandle = batch().copy(candleTime = time)
 

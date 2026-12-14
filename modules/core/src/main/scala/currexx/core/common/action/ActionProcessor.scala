@@ -46,18 +46,19 @@ final private class LiveActionProcessor[F[_]](
 
     (waited *> processAction(act)).handleErrorWith { error =>
       (act, error) match
-        case (retry: Action.RetryPendingOrder, _)                                                 => handleRetryFailure(retry, error)
-        case (Action.ResumePendingOrder(uid, cp, requestedAt), _: AppError.OrderPlacementBlocked) =>
-          logger.error(error)(s"cannot verify the pending entry for $uid/$cp; check the broker position manually") *>
-            dispatcher.dispatch(Action.DiscardPendingOrder(uid, cp, requestedAt))
-        case _ if keepsPendingOrder(act) =>
+        case (retry: Action.RetryPendingOrder, _)              => handleRetryFailure(retry, error)
+        case _ if keepsPendingOrder(act) && isRetryable(error) =>
           val message = s"failed to process ${act.logName} after $retries retries, it is repeated until it succeeds"
           // Reported where any other action would be given up, and then about once an hour
           val isReportDue = retries == MaxRetries || PendingOrder.isWarningDue(retries - MaxRetries)
           (if isReportDue then logger.error(error)(message) else logger.info(error)(message)) *>
             dispatcher.dispatch(Action.Retried(act, retries + 1))
+        case _ if keepsPendingOrder(act) =>
+          logger.error(error)(s"failed to process ${act.logName}: non-retryable domain error")
         case (_, _: AppError.BrokerUnavailable) if retries < MaxRetries =>
           dispatcher.dispatch(Action.Retried(act, retries + 1))
+        case (_, _: AppError.BrokerUnavailable) =>
+          logger.error(error)(s"failed to process ${act.logName} after $MaxRetries retries")
         case (Action.ProcessMarketStateUpdate(uid, cp), _: AppError.OrderOutcomeUnknown) =>
           logger.error(error)(s"could not verify the entry for $uid/$cp; check the broker position manually before resubmitting")
         case (_, _: AppError) =>
@@ -70,27 +71,23 @@ final private class LiveActionProcessor[F[_]](
   }
 
   private def handleRetryFailure(retry: Action.RetryPendingOrder, error: Throwable): F[Unit] =
-    val Action.RetryPendingOrder(uid, cp, requestedAt, attempt) = retry
-    error match
-      case _: AppError.OrderOutcomeUnknown =>
-        // A new client order ID would risk a duplicate. Only reconcile the possible fill.
-        logger.warn(error)(s"unknown entry outcome for $uid/$cp; checking the broker without resubmitting") *>
-          dispatcher.dispatch(Action.ResumePendingOrder(uid, cp, requestedAt))
-      case _: AppError.ClientFailure | _: AppError.OrderPlacementBlocked =>
-        logger.warn(error)(s"stopping retries of the pending order for $uid/$cp") *>
-          dispatcher.dispatch(Action.DiscardPendingOrder(uid, cp, requestedAt))
-      case _ =>
-        val message = s"failed to retry the pending order for $uid/$cp (attempt $attempt)"
-        (if PendingOrder.isWarningDue(attempt) then logger.warn(error)(message) else logger.info(error)(message)) *>
-          dispatcher.dispatch(retry.copy(attempt = attempt + 1))
+    val Action.RetryPendingOrder(uid, cp, _, attempt) = retry
+    val message                                       = s"failed to retry the pending order for $uid/$cp (attempt $attempt)"
+    (if PendingOrder.isWarningDue(attempt) then logger.warn(error)(message) else logger.info(error)(message)) *>
+      dispatcher.dispatch(retry.copy(attempt = attempt + 1))
 
-  // Nothing else stores, settles, discards or resumes a pending order, so an action that does is repeated until it succeeds:
+  private def isRetryable(error: Throwable): Boolean = error match
+    case _: AppError.BrokerUnavailable | _: AppError.AccessDenied => true
+    case _: AppError                                              => false
+    case _                                                        => true
+
+  // Nothing else stores, settles or resumes a pending order, so an action that does is repeated until it succeeds:
   // giving it up would leave an exit that is never sent again, or a stored order that blocks its pair with no retries.
   private def keepsPendingOrder(action: Action): Boolean = action match
-    case _: Action.StorePendingOrder | _: Action.DiscardPendingOrder => true
-    case _: Action.ResumePendingOrder | Action.ResumePendingOrders   => true
-    case Action.ProcessTradeOrderPlacement(_, pendingOrderId, entry) => pendingOrderId.nonEmpty || entry.nonEmpty
-    case _                                                           => false
+    case _: Action.StorePendingOrder                               => true
+    case _: Action.ResumePendingOrder | Action.ResumePendingOrders => true
+    case Action.ProcessTradeOrderPlacement(_, settlement)          => settlement.keepsPendingOrder
+    case _                                                         => false
 
   // Doubles from 2 seconds. An action that is never given up waits no longer than a pending order does between its attempts.
   private def retryDelay(action: Action, attempt: Int): FiniteDuration =
@@ -128,10 +125,10 @@ final private class LiveActionProcessor[F[_]](
         tradeService.withPairLock(uid, cp) {
           marketService.getState(uid, cp).flatMap(withEntryPrice).flatMap(tradeService.processMarketStateUpdate)
         }
-    case Action.ProcessTradeOrderPlacement(order, pendingOrderId, remainingEntry) =>
+    case Action.ProcessTradeOrderPlacement(order, settlement) =>
       logger.info(s"processing trade order placement for ${order.userId}: ${order.order}") *>
         tradeService.withPairLock(order.userId, order.order.currencyPair) {
-          marketService.processTradeOrderPlacement(order, pendingOrderId, remainingEntry)
+          marketService.processTradeOrderPlacement(order, settlement)
         }
     case Action.StorePendingOrder(uid, cp, order) =>
       logger.info(s"storing pending ${order.action.print} for $uid/$cp") *>
@@ -139,14 +136,20 @@ final private class LiveActionProcessor[F[_]](
     case retry @ Action.RetryPendingOrder(uid, cp, requestedAt, attempt) =>
       F.sleep(PendingOrder.retryDelay(attempt)) *>
         withMarketState(uid, cp) { state =>
-          tradeService.retryPendingOrder(state, requestedAt).flatMap {
-            case RetryResult.Done         => F.unit
-            case RetryResult.MarketClosed => dispatcher.dispatch(retry.copy(attempt = attempt + 1))
+          tradeService.retryPendingOrder(state, requestedAt).attempt.flatMap {
+            case Right(RetryResult.Done)                   => F.unit
+            case Right(RetryResult.MarketClosed)           => dispatcher.dispatch(retry.copy(attempt = attempt + 1))
+            case Right(RetryResult.Discard)                => marketService.discardPendingOrder(uid, cp, requestedAt)
+            case Left(error: AppError.OrderOutcomeUnknown) =>
+              // A new client order ID would risk a duplicate. Only reconcile the possible fill.
+              logger.warn(error)(s"unknown entry outcome for $uid/$cp; checking the broker without resubmitting") *>
+                dispatcher.dispatch(Action.ResumePendingOrder(uid, cp, requestedAt))
+            case Left(error @ (_: AppError.ClientFailure | _: AppError.OrderPlacementBlocked)) =>
+              logger.warn(error)(s"stopping retries of the pending order for $uid/$cp") *>
+                marketService.discardPendingOrder(uid, cp, requestedAt)
+            case Left(error) => F.raiseError(error)
           }
         }
-    case Action.DiscardPendingOrder(uid, cp, requestedAt) =>
-      logger.info(s"discarding the order pending for $uid/$cp since $requestedAt") *>
-        tradeService.withPairLock(uid, cp)(marketService.discardPendingOrder(uid, cp, requestedAt))
     case Action.ResumePendingOrders =>
       logger.info("resuming pending orders") *>
         marketService.resumePendingOrders
@@ -155,8 +158,15 @@ final private class LiveActionProcessor[F[_]](
         state.pendingOrder.filter(_.requestedAt == requestedAt) match
           case None        => F.unit
           case Some(order) =>
-            tradeService.recoverPendingEntry(state, order).flatMap { recovered =>
-              F.unlessA(recovered)(marketService.resumePendingOrder(uid, cp, requestedAt))
+            tradeService.recoverPendingEntry(state, order).attempt.flatMap {
+              case Right(true)                                 => F.unit
+              case Right(false)                                => marketService.resumePendingOrder(uid, cp, requestedAt)
+              case Left(error: AppError.OrderPlacementBlocked) =>
+                logger.error(error)(
+                  s"cannot safely resume pending ${order.action.print} for $uid/$cp; check the broker position manually"
+                ) *>
+                  marketService.discardPendingOrder(uid, cp, requestedAt)
+              case Left(error) => F.raiseError(error)
             }
       }
     case Action.SetupNewUser(uid) =>

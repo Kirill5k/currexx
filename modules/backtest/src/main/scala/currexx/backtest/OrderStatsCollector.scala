@@ -427,12 +427,12 @@ object OrderStatsCollector {
         case (Some((_, open)), enter: TO.Enter) if enter.position == open.position =>
           Right(state.copy(invalidOrderCount = state.invalidOrderCount + 1))
 
-        case (Some((placement, open)), enter: TO.Enter) =>
-          closeTrade(open, placement.time, enter.price, currentOrder.time, settings)
+        case (Some((placement, open)), _: TO.Enter) =>
+          closeTrade(open, placement.time, fillPrice(currentOrder), currentOrder.time, settings)
             .map(trade => state.copy(trades = trade :: state.trades, openPosition = Some(currentOrder)))
 
-        case (Some((placement, open)), exit: TO.Exit) =>
-          closeTrade(open, placement.time, exit.price, currentOrder.time, settings)
+        case (Some((placement, open)), _: TO.Exit) =>
+          closeTrade(open, placement.time, fillPrice(currentOrder), currentOrder.time, settings)
             .map(trade => state.copy(trades = trade :: state.trades, openPosition = None))
       }
     }
@@ -532,6 +532,9 @@ object OrderStatsCollector {
       netProfit = gross - costs,
       forcedClosure = forcedClosure
     )
+
+  private def fillPrice(placement: TradeOrderPlacement): BigDecimal =
+    placement.executions.headOption.map(_.price).getOrElse(placement.order.price)
 
   private def asEnter(placement: TradeOrderPlacement): Option[TO.Enter] =
     placement.order match {

@@ -40,25 +40,29 @@ final private class LiveOandaBrokerClient[F[_]](
   override protected val name: String                                    = "oanda"
   override protected val additionalRetryableStatusCodes: Set[StatusCode] = Set(StatusCode.Unauthorized)
 
+  private enum CloseMode:
+    case Unguarded
+    case Guarded(allowedTradeIds: NonEmptyList[String])
+
   override def submit(params: BrokerParameters.Oanda, order: TradeOrder): F[OrderPlacementResult] = order match
     case enter: TradeOrder.Enter =>
       for
         accountId <- getAccountId(params)
         result    <- openPosition(accountId, params, enter)
       yield result
-    case exit: TradeOrder.Exit => submitExit(params, exit, None)
+    case exit: TradeOrder.Exit => submitExit(params, exit, CloseMode.Unguarded)
 
   override def closeIfUnchanged(
       params: BrokerParameters.Oanda,
       order: TradeOrder.Exit,
       tradeIds: NonEmptyList[String]
   ): F[OrderPlacementResult] =
-    submitExit(params, order, Some(tradeIds))
+    submitExit(params, order, CloseMode.Guarded(tradeIds))
 
   private def submitExit(
       params: BrokerParameters.Oanda,
       order: TradeOrder.Exit,
-      allowed: Option[NonEmptyList[String]]
+      mode: CloseMode
   ): F[OrderPlacementResult] =
     for
       accountId <- getAccountId(params)
@@ -66,8 +70,10 @@ final private class LiveOandaBrokerClient[F[_]](
       result    <- position.filter(_.isOpen) match
         case None          => F.pure(OrderPlacementResult.NoPosition)
         case Some(current) =>
-          allowed.fold(F.unit)(checkPosition(order.currencyPair, current, _)) >>
-            closePosition(accountId, params, current, guarded = allowed.isDefined)
+          val check = mode match
+            case CloseMode.Unguarded    => F.unit
+            case CloseMode.Guarded(ids) => checkPosition(order.currencyPair, current, ids)
+          check >> closePosition(accountId, params, current, mode)
     yield result
 
   private def checkPosition(cp: CurrencyPair, current: Position, allowed: NonEmptyList[String]): F[Unit] =
@@ -137,18 +143,19 @@ final private class LiveOandaBrokerClient[F[_]](
       accountId: String,
       params: BrokerParameters.Oanda,
       position: Position,
-      guarded: Boolean
+      mode: CloseMode
   ): F[OrderPlacementResult] = {
     val request  = position.toClosePositionRequest
     val tradeIds = position.retryableTradeIds
 
     def unconfirmed(reason: String): F[OrderPlacementResult] =
       val message = s"close-position for ${position.instrument} $reason"
-      if guarded then unavailable("close-position", s"${position.instrument} $reason")
-      else
-        tradeIds match
-          case Some(ids) => F.raiseError(AppError.CloseOutcomeUnknown(ids, s"$name $message"))
-          case None      => F.raiseError(AppError.ClientFailure(name, message))
+      mode match
+        case CloseMode.Guarded(_) => unavailable("close-position", s"${position.instrument} $reason")
+        case CloseMode.Unguarded  =>
+          tradeIds match
+            case Some(ids) => F.raiseError(AppError.CloseOutcomeUnknown(ids, s"$name $message"))
+            case None      => F.raiseError(AppError.ClientFailure(name, message))
 
     dispatch {
       basicRequest
@@ -213,7 +220,7 @@ final private class LiveOandaBrokerClient[F[_]](
         case Right(order @ Order(_, "FILLED", _))         => getOrderExecution(accountId, params, order)
         case Right(Order(id, "CANCELLED", _))             => F.pure(OrderPlacementResult.Cancelled(s"Order $id was cancelled"))
         case Right(Order(id, "PENDING" | "TRIGGERED", _)) => F.pure(OrderPlacementResult.Pending(OrderRef(clientOrderId, Some(id))))
-        case _ if retriesLeft > 0                         => clock.sleep(30.seconds) >> lookUp(retriesLeft - 1)
+        case _ if retriesLeft > 0                         => clock.sleep(15.seconds) >> lookUp(retriesLeft - 1)
         case failure                                      =>
           val reason = failure.fold(_.getMessage, order => s"unexpected order state ${order.state}")
           F.raiseError(AppError.OrderOutcomeUnknown(s"Could not verify order $clientOrderId: $reason"))
@@ -254,7 +261,8 @@ final private class LiveOandaBrokerClient[F[_]](
     }.flatMap { r =>
       r.body match
         case Right(res) => F.pure(res.transaction)
-        case Left(err)  => handleError("get-transaction", err)
+        // Callers decide how to log fill-lookup failures, avoiding duplicate notifications.
+        case Left(err) => F.raiseError(responseError("get-transaction", err))
     }
 
   private def getAccountId(params: BrokerParameters.Oanda): F[String] =
@@ -283,15 +291,20 @@ final private class LiveOandaBrokerClient[F[_]](
   private def unavailable[A](endpoint: String, reason: String): F[A] =
     F.raiseError(AppError.BrokerUnavailable(s"$name $endpoint: $reason"))
 
-  private def handleError[A](endpoint: String, error: ResponseException[String]): F[A] =
+  private def responseError(endpoint: String, error: ResponseException[String]): AppError =
     error match
-      case ResponseException.DeserializationException(responseBody, error, _) =>
-        logger.error(s"$name-client/json-parsing: ${error.getMessage}\n$responseBody") >>
-          F.raiseError(AppError.JsonParsingFailure(responseBody, s"${name} client returned $error"))
+      case ResponseException.DeserializationException(responseBody, err, _) =>
+        AppError.JsonParsingFailure(responseBody, s"${name} client returned $err")
       case ResponseException.UnexpectedStatusCode(body, meta) =>
-        val errorMessage = body.trim
-        logger.error(s"$name-client/${meta.code.code}: $errorMessage") >>
-          F.raiseError(AppError.ClientFailure(name, s"$endpoint returned ${meta.code}: $errorMessage"))
+        AppError.ClientFailure(name, s"$endpoint returned ${meta.code}: ${body.trim}")
+
+  private def handleError[A](endpoint: String, error: ResponseException[String]): F[A] =
+    val log = error match
+      case ResponseException.DeserializationException(responseBody, err, _) =>
+        logger.error(s"$name-client/json-parsing: ${err.getMessage}\n$responseBody")
+      case ResponseException.UnexpectedStatusCode(body, meta) =>
+        logger.error(s"$name-client/${meta.code.code}: ${body.trim}")
+    log >> F.raiseError(responseError(endpoint, error))
 
   extension (cp: CurrencyPair)
     private def toInstrument: String =
