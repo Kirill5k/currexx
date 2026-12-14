@@ -136,10 +136,11 @@ class OptimisationSpec extends IOWordSpec {
       given Random = Random(91)
       val params   = Parameters.GA(2, 0, 0.0, 0.0, 0.0, shuffle = false)
       val label    = s"ga-factory-test-${UUID.randomUUID()}"
+      val config   = round(label, params)
 
       val result = Files.forAsync[IO].tempDirectory.use { outputDirectory =>
         for
-          algorithm   <- Optimisation.make[IO](round(label, params), evaluatorPoolSize = 1, outputDirectory = outputDirectory)
+          algorithm   <- Optimisation.make[IO](config, evaluatorPoolSize = 1, outputDirectory = outputDirectory)
           finalists   <- algorithm.optimise.map(_.finalists)
           replayed    <- finalists.map(_._1).traverse(algorithm.validate)
           aliasReplay <- algorithm.validate(strategy.copy(indicator = seedAlias))
@@ -168,7 +169,7 @@ class OptimisationSpec extends IOWordSpec {
         val (path, content) = reports.head
         path.fileName.toString must startWith("ga-optimisation-")
         content must include(s"# Genetic Algorithm Run: $label")
-        content.linesIterator.takeWhile(_ != "## Final Results").toList must contain("Candle count: 100")
+        content.linesIterator.takeWhile(_ != "## Final Results").toList must contain(s"Candle count: ${config.candleCount.value}")
         content must include(s"**Target:** ${strategy.indicator}")
         content must include(s"Base candidate: ${strategy.asJson.noSpaces}")
         content must include(s"**Parameters:** $params")
