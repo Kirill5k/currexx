@@ -10,7 +10,7 @@ import currexx.core.common.action.{Action, ActionDispatcher}
 import currexx.core.common.http.SearchParams
 import currexx.core.common.logging.Logger
 import currexx.core.market.MarketService
-import currexx.core.settings.{StrategyConfiguration, StrategyRuntime}
+import currexx.core.settings.{StrategyConfiguration, StrategyRuntime, TradeSettings}
 import currexx.domain.user.UserId
 import currexx.core.signal.{SignalDetector, SignalService}
 import currexx.core.trade.{TradeOrderPlacement, TradeService}
@@ -119,7 +119,8 @@ object TestServices:
       dispatcher <- ActionDispatcher.make[F](appState.dispatcherQueue)
 
       runtime = new StrategyRuntime[F]:
-        def load(uid: UserId): F[StrategyConfiguration] = appState.configurationRef.get
+        def load(uid: UserId): F[StrategyConfiguration]      = appState.configurationRef.get
+        def loadTradeSettings(uid: UserId): F[TradeSettings] = appState.tradeSettingsRef.get
 
       clock = TestClock[F](appState.clockRef)
 
@@ -135,7 +136,6 @@ object TestServices:
       )
 
       trade <- TradeService.make[F](
-        settingsRepo = new TestTradeSettingsRepository[F](appState.tradeSettingsRef),
         orderRepository = new TestTradeOrderRepository[F](appState.tradeOrdersRef),
         orderStatusRepository = new TestOrderStatusRepository[F](),
         clients.broker,

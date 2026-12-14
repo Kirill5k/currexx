@@ -10,8 +10,9 @@ import currexx.core.common.action.{Action, ActionDispatcher}
 import currexx.core.common.http.SearchParams
 import currexx.core.fixtures.{Markets, Settings, Trades, Users}
 import currexx.core.market.{MarketProfile, MarketState, Reading}
+import currexx.core.settings.{SignalSettings, StrategyConfiguration, StrategyRuntime}
 import currexx.core.trade.TradeService.make as makeService
-import currexx.core.trade.db.{OrderStatusRepository, TradeOrderRepository, TradeSettingsRepository}
+import currexx.core.trade.db.{OrderStatusRepository, TradeOrderRepository}
 import kirill5k.common.cats.test.IOWordSpec
 import currexx.domain.errors.AppError
 import currexx.domain.market.{
@@ -69,9 +70,9 @@ class TradeServiceSpec extends IOWordSpec {
       val pairs = NonEmptyList.of(cp, Markets.gbpusd, cp)
 
       "allow other users and pairs to proceed and release the lock on cancellation" in {
-        val (settings, orders, statuses, broker, data, disp) = mocks
+        val (runtime, orders, statuses, broker, data, disp) = mocks
         (for
-          svc     <- makeService(settings, orders, statuses, broker, data, disp, Processing.fixed)
+          svc     <- makeService(orders, statuses, broker, data, disp, runtime)
           entered <- Deferred[IO, Unit]
           hold = svc.withPairLock(Users.uid, cp)(entered.complete(()).void >> IO.never[Unit])
           _ <- hold.background.use { _ =>
@@ -88,8 +89,8 @@ class TradeServiceSpec extends IOWordSpec {
         "profit check"     -> (_.closeOrderIfProfitIsOutsideRange(Users.uid, pairs, Limits(None, Some(10), None, None)))
       ).foreach { (name, run) =>
         s"serialize $name with an in-flight retry of the same pair" in {
-          val (settings, orders, statuses, broker, data, disp) = mocks
-          when(settings.get(Users.uid)).thenReturnIO(Settings.trade)
+          val (runtime, orders, statuses, broker, data, disp) = mocks
+          when(runtime.loadTradeSettings(Users.uid)).thenReturnIO(Settings.trade)
           when(orders.getAllTradedCurrencies(Users.uid)).thenReturnIO(List(cp))
           when(orders.findLatestBy(Users.uid, cp)).thenReturnNone
           when(broker.find(any[BrokerParameters], any[NonEmptyList[CurrencyPair]])).thenReturnIO(Nil)
@@ -98,7 +99,7 @@ class TradeServiceSpec extends IOWordSpec {
           when(orders.save(any[TradeOrderPlacement])).thenReturnUnit
 
           (for
-            svc       <- makeService(settings, orders, statuses, broker, data, disp, Processing.fixed)
+            svc       <- makeService(orders, statuses, broker, data, disp, runtime)
             completed <- svc.withPairLock(Users.uid, cp)(run(svc).as(true).timeoutTo(100.millis, IO.pure(false)))
             _         <- run(svc).timeout(3.seconds)
           yield completed).asserting(_ mustBe false)
@@ -108,15 +109,15 @@ class TradeServiceSpec extends IOWordSpec {
 
     "strategy validation scope" should {
       "keep manual orders, broker lookup and profit exits available with an invalid strategy" in {
-        val (settRepo, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
-        when(settRepo.get(any[UserId])).thenReturnIO(Settings.trade)
+        val (runtime, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
+        when(runtime.loadTradeSettings(any[UserId])).thenReturnIO(Settings.trade)
         when(brokerClient.submit(any[BrokerParameters], any[TradeOrder])).thenReturnIO(entryFill)
         when(brokerClient.find(any[BrokerParameters], any[NonEmptyList[CurrencyPair]])).thenReturnIO(Nil)
         when(orderStatusRepo.save(any[TradeOrderPlacement], any[OrderPlacementStatus])).thenReturnUnit
         when(orderRepo.save(any[TradeOrderPlacement])).thenReturnUnit
-        val invalid = Processing.runtime(_ => IO.raiseError(AppError.FailedValidation("Invalid strategy")))
+        when(runtime.load(any[UserId])).thenReturn(IO.raiseError(AppError.FailedValidation("Invalid strategy")))
         (for
-          svc      <- makeService(settRepo, orderRepo, orderStatusRepo, brokerClient, dataClient, disp, invalid)
+          svc      <- makeService(orderRepo, orderStatusRepo, brokerClient, dataClient, disp, runtime)
           position <- svc.findBrokerPosition(Users.uid, Markets.gbpeur)
           _ <- svc.closeOrderIfProfitIsOutsideRange(Users.uid, NonEmptyList.one(Markets.gbpeur), Limits(Some(-10), Some(10), None, None))
           _ <- svc.placeOrder(Users.uid, TradeOrder.Enter(TradeOrder.Position.Buy, Markets.gbpeur, 1.3, 0.1), false)
@@ -124,58 +125,42 @@ class TradeServiceSpec extends IOWordSpec {
       }
 
       "skip evaluation while the state and configuration revisions differ" in {
-        val (settRepo, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
-        val settings                                                               =
+        val (runtime, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
+        val settings                                                              =
           Settings.trade.copy(strategy = TradeStrategy(Nil, List(Rule(TradeAction.ClosePosition, Rule.Condition.trendIsUpward))))
-        val runtime = Processing.runtime(uid => Processing.fixed.load(uid).map(_.copy(trade = Some(settings))))
+        when(runtime.load(any[UserId])).thenReturn(Processing.fixed.load(Users.uid).map(_.copy(trade = Some(settings))))
         when(dataClient.latestPrice(any[CurrencyPair])).thenReturn(IO.raiseError(new AssertionError("stale state reached trading")))
         (for
-          svc <- makeService(
-            settRepo,
-            orderRepo,
-            orderStatusRepo,
-            brokerClient,
-            dataClient,
-            disp,
-            runtime
-          )
-          _ <- svc.processMarketStateUpdate(Markets.state.copy(configRevision = Some(1L), sources = Processing.sources))
+          svc <- makeService(orderRepo, orderStatusRepo, brokerClient, dataClient, disp, runtime)
+          _   <- svc.processMarketStateUpdate(Markets.state.copy(configRevision = Some(1L), sources = Processing.sources))
         yield ()).asserting { _ =>
-          verifyNoInteractions(settRepo, orderRepo, orderStatusRepo, brokerClient, dataClient)
+          verifyNoInteractions(orderRepo, orderStatusRepo, brokerClient, dataClient)
           disp.submittedActions mustBe empty
         }
       }
       "skip evaluation while indicator definitions differ at the same revision" in {
-        val (settRepo, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
-        val settings                                                               =
+        val (runtime, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
+        val settings                                                              =
           Settings.trade.copy(strategy = TradeStrategy(Nil, List(Rule(TradeAction.ClosePosition, Rule.Condition.trendIsUpward))))
-        val runtime = Processing.runtime(uid => Processing.fixed.load(uid).map(_.copy(trade = Some(settings))))
+        when(runtime.load(any[UserId])).thenReturn(Processing.fixed.load(Users.uid).map(_.copy(trade = Some(settings))))
         when(dataClient.latestPrice(any[CurrencyPair])).thenReturn(IO.raiseError(new AssertionError("stale state reached trading")))
         (for
-          svc <- makeService(
-            settRepo,
-            orderRepo,
-            orderStatusRepo,
-            brokerClient,
-            dataClient,
-            disp,
-            runtime
-          )
+          svc <- makeService(orderRepo, orderStatusRepo, brokerClient, dataClient, disp, runtime)
           _ <- svc.processMarketStateUpdate(Markets.state.copy(configRevision = Some(0L), sources = Processing.sources - IndicatorId.Trend))
         yield ()).asserting { _ =>
-          verifyNoInteractions(settRepo, orderRepo, orderStatusRepo, brokerClient, dataClient)
+          verifyNoInteractions(orderRepo, orderStatusRepo, brokerClient, dataClient)
           disp.submittedActions mustBe empty
         }
       }
       "raise NotSetup when trade settings are missing" in {
-        val (settRepo, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
-        val runtime = Processing.runtime(uid => Processing.fixed.load(uid).map(_.copy(trade = None)))
+        val (runtime, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
+        when(runtime.load(any[UserId])).thenReturn(Processing.fixed.load(Users.uid).map(_.copy(trade = None)))
         (for
-          svc    <- makeService(settRepo, orderRepo, orderStatusRepo, brokerClient, dataClient, disp, runtime)
+          svc    <- makeService(orderRepo, orderStatusRepo, brokerClient, dataClient, disp, runtime)
           result <- svc.processMarketStateUpdate(Markets.state.copy(configRevision = Some(0L), sources = Processing.sources)).attempt
         yield result).asserting { result =>
           result mustBe Left(AppError.NotSetup("Trade"))
-          verifyNoInteractions(settRepo, orderRepo, orderStatusRepo, brokerClient, dataClient)
+          verifyNoInteractions(orderRepo, orderStatusRepo, brokerClient, dataClient)
           disp.submittedActions mustBe empty
         }
       }
@@ -184,8 +169,8 @@ class TradeServiceSpec extends IOWordSpec {
 
     "fetchMarketData" should {
       "request the configured candle count for every pair and dispatch the returned data" in {
-        val (settRepo, orderRepo, orderStatusRepo, brokerClient, dataClient, _) = mocks
-        val disp                                                                = mock[ActionDispatcher[IO]]
+        val (runtime, orderRepo, orderStatusRepo, brokerClient, dataClient, _) = mocks
+        val disp                                                               = mock[ActionDispatcher[IO]]
         when(disp.dispatch(any[Action])).thenReturnUnit
         val count = CandleCount.from(250).toOption.get
         val pairs = NonEmptyList.of(Markets.gbpeur, Markets.gbpusd)
@@ -195,7 +180,7 @@ class TradeServiceSpec extends IOWordSpec {
         }
 
         val result = for
-          svc <- makeService(settRepo, orderRepo, orderStatusRepo, brokerClient, dataClient, disp, Processing.trades(settRepo))
+          svc <- makeService(orderRepo, orderStatusRepo, brokerClient, dataClient, disp, runtime)
           _   <- svc.fetchMarketData(Users.uid, pairs, Interval.H1, count)
         yield ()
 
@@ -213,17 +198,17 @@ class TradeServiceSpec extends IOWordSpec {
 
     "getAllOrders" should {
       "return all orders from the repository" in {
-        val (settRepo, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
+        val (runtime, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
         when(orderRepo.getAll(any[UserId], any[SearchParams])).thenReturnIO(List(Trades.order))
 
         val result = for
-          svc    <- makeService(settRepo, orderRepo, orderStatusRepo, brokerClient, dataClient, disp, Processing.trades(settRepo))
+          svc    <- makeService(orderRepo, orderStatusRepo, brokerClient, dataClient, disp, runtime)
           orders <- svc.getAllOrders(Users.uid, SearchParams(None, Some(Trades.ts)))
         yield orders
 
         result.asserting { res =>
           verify(orderRepo).getAll(Users.uid, SearchParams(None, Some(Trades.ts)))
-          verifyNoInteractions(settRepo, brokerClient, dataClient)
+          verifyNoInteractions(runtime, brokerClient, dataClient)
           disp.submittedActions mustBe empty
           res mustBe List(Trades.order)
         }
@@ -244,8 +229,8 @@ class TradeServiceSpec extends IOWordSpec {
         )
       do
         s"submit order placements and record $fillDescription with $positionDescription" in {
-          val (settRepo, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
-          when(settRepo.get(any[UserId])).thenReturnIO(Settings.trade)
+          val (runtime, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
+          when(runtime.loadTradeSettings(any[UserId])).thenReturnIO(Settings.trade)
           when(brokerClient.submit(any[BrokerParameters], any[TradeOrder])).thenReturnIO(brokerResult)
           when(brokerClient.find(any[BrokerParameters], any[NonEmptyList[CurrencyPair]])).thenReturn(positionLookup)
           when(orderStatusRepo.save(any[TradeOrderPlacement], any[OrderPlacementStatus])).thenReturnUnit
@@ -253,7 +238,7 @@ class TradeServiceSpec extends IOWordSpec {
 
           val order  = TradeOrder.Enter(TradeOrder.Position.Buy, Markets.gbpeur, 1.3, 0.1)
           val result = for
-            svc <- makeService(settRepo, orderRepo, orderStatusRepo, brokerClient, dataClient, disp, Processing.trades(settRepo))
+            svc <- makeService(orderRepo, orderStatusRepo, brokerClient, dataClient, disp, runtime)
             _   <- svc.placeOrder(Users.uid, order, false)
           yield ()
 
@@ -261,7 +246,7 @@ class TradeServiceSpec extends IOWordSpec {
             val placedOrder =
               TradeOrderPlacement(Users.uid, order, Settings.trade.broker, now, brokerResult.executions, Some(brokerPosition))
             verifyNoInteractions(dataClient)
-            verify(settRepo).get(Users.uid)
+            verify(runtime).loadTradeSettings(Users.uid)
             verify(brokerClient).submit(Trades.broker, order)
             verify(brokerClient).find(Trades.broker, NonEmptyList.one(Markets.gbpeur))
             verify(orderStatusRepo).save(placedOrder, OrderPlacementStatus.Success)
@@ -273,22 +258,22 @@ class TradeServiceSpec extends IOWordSpec {
         }
 
       "save cancelled entry status and fail when broker rejects the requested order" in {
-        val (settRepo, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
-        val cancelReason                                                           = "Insufficient funds"
-        when(settRepo.get(any[UserId])).thenReturnIO(Settings.trade)
+        val (runtime, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
+        val cancelReason                                                          = "Insufficient funds"
+        when(runtime.loadTradeSettings(any[UserId])).thenReturnIO(Settings.trade)
         when(brokerClient.submit(any[BrokerParameters], any[TradeOrder])).thenReturnIO(OrderPlacementResult.Cancelled(cancelReason))
         when(orderStatusRepo.save(any[TradeOrderPlacement], any[OrderPlacementStatus])).thenReturnUnit
 
         val order  = TradeOrder.Enter(TradeOrder.Position.Buy, Markets.gbpeur, 1.3, 0.1)
         val result = for
-          svc <- makeService(settRepo, orderRepo, orderStatusRepo, brokerClient, dataClient, disp, Processing.trades(settRepo))
+          svc <- makeService(orderRepo, orderStatusRepo, brokerClient, dataClient, disp, runtime)
           _   <- svc.placeOrder(Users.uid, order, false)
         yield ()
 
         result.attempt.asserting { res =>
           val placedOrder = TradeOrderPlacement(Users.uid, order, Settings.trade.broker, now)
           verifyNoInteractions(dataClient)
-          verify(settRepo).get(Users.uid)
+          verify(runtime).loadTradeSettings(Users.uid)
           verify(brokerClient).submit(Trades.broker, order)
           verify(orderStatusRepo).save(placedOrder, OrderPlacementStatus.Cancelled(cancelReason))
           verify(orderRepo, never).save(any[TradeOrderPlacement])
@@ -299,21 +284,21 @@ class TradeServiceSpec extends IOWordSpec {
       }
 
       "dispatch market state update when broker returns no-position status" in {
-        val (settRepo, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
-        when(settRepo.get(any[UserId])).thenReturnIO(Settings.trade)
+        val (runtime, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
+        when(runtime.loadTradeSettings(any[UserId])).thenReturnIO(Settings.trade)
         when(brokerClient.submit(any[BrokerParameters], any[TradeOrder])).thenReturnIO(OrderPlacementResult.NoPosition)
         when(orderStatusRepo.save(any[TradeOrderPlacement], any[OrderPlacementStatus])).thenReturnUnit
 
         val order  = TradeOrder.Exit(Markets.gbpeur, 1.3)
         val result = for
-          svc <- makeService(settRepo, orderRepo, orderStatusRepo, brokerClient, dataClient, disp, Processing.trades(settRepo))
+          svc <- makeService(orderRepo, orderStatusRepo, brokerClient, dataClient, disp, runtime)
           _   <- svc.placeOrder(Users.uid, order, false)
         yield ()
 
         result.asserting { res =>
           val placedOrder = TradeOrderPlacement(Users.uid, order, Settings.trade.broker, now)
           verifyNoInteractions(dataClient)
-          verify(settRepo).get(Users.uid)
+          verify(runtime).loadTradeSettings(Users.uid)
           verify(brokerClient).submit(Trades.broker, order)
           verify(orderStatusRepo).save(placedOrder, OrderPlacementStatus.NoPosition)
           verify(orderRepo, never).save(any[TradeOrderPlacement])
@@ -325,15 +310,15 @@ class TradeServiceSpec extends IOWordSpec {
 
       List(OrderPlacementResult.Cancelled("MARKET_HALTED"), pendingOrder).foreach { brokerResult =>
         s"record ${brokerResult.status} exits without persisting or publishing an exit" in {
-          val (settRepo, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
-          val order                                                                  = TradeOrder.Exit(Markets.gbpeur, 1.3)
+          val (runtime, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
+          val order                                                                 = TradeOrder.Exit(Markets.gbpeur, 1.3)
           val placedOrder = TradeOrderPlacement(Users.uid, order, Settings.trade.broker, now)
-          when(settRepo.get(any[UserId])).thenReturnIO(Settings.trade)
+          when(runtime.loadTradeSettings(any[UserId])).thenReturnIO(Settings.trade)
           when(brokerClient.submit(any[BrokerParameters], any[TradeOrder])).thenReturnIO(brokerResult)
           when(orderStatusRepo.save(any[TradeOrderPlacement], any[OrderPlacementStatus])).thenReturnUnit
 
           val result = for
-            svc <- makeService(settRepo, orderRepo, orderStatusRepo, brokerClient, dataClient, disp, Processing.trades(settRepo))
+            svc <- makeService(orderRepo, orderStatusRepo, brokerClient, dataClient, disp, runtime)
             _   <- svc.placeOrder(Users.uid, order, false)
           yield ()
 
@@ -350,16 +335,16 @@ class TradeServiceSpec extends IOWordSpec {
       }
 
       "continue persisting and publishing pending entries without an execution" in {
-        val (settRepo, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
+        val (runtime, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
         val order       = TradeOrder.Enter(TradeOrder.Position.Buy, Markets.gbpeur, 1.3, 0.1)
         val placedOrder = TradeOrderPlacement(Users.uid, order, Settings.trade.broker, now)
-        when(settRepo.get(any[UserId])).thenReturnIO(Settings.trade)
+        when(runtime.loadTradeSettings(any[UserId])).thenReturnIO(Settings.trade)
         when(brokerClient.submit(any[BrokerParameters], any[TradeOrder])).thenReturnIO(pendingOrder)
         when(orderStatusRepo.save(any[TradeOrderPlacement], any[OrderPlacementStatus])).thenReturnUnit
         when(orderRepo.save(any[TradeOrderPlacement])).thenReturnUnit
 
         val result = for
-          svc <- makeService(settRepo, orderRepo, orderStatusRepo, brokerClient, dataClient, disp, Processing.trades(settRepo))
+          svc <- makeService(orderRepo, orderStatusRepo, brokerClient, dataClient, disp, runtime)
           _   <- svc.placeOrder(Users.uid, order, false)
         yield ()
 
@@ -374,7 +359,7 @@ class TradeServiceSpec extends IOWordSpec {
 
       unsuccessfulCloses.foreach { case (description, closeResult) =>
         s"not submit an entry after a $description prerequisite close" in {
-          val (settRepo, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
+          val (runtime, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
           val order           = TradeOrder.Enter(TradeOrder.Position.Sell, Markets.gbpeur, 1.3, 0.1)
           val exitOrder       = TradeOrder.Exit(Markets.gbpeur, Markets.priceRange.close)
           val placedExitOrder = Trades.order.copy(time = now, order = exitOrder)
@@ -384,7 +369,7 @@ class TradeServiceSpec extends IOWordSpec {
           when(orderStatusRepo.save(any[TradeOrderPlacement], any[OrderPlacementStatus])).thenReturnUnit
 
           val result = for
-            svc <- makeService(settRepo, orderRepo, orderStatusRepo, brokerClient, dataClient, disp, Processing.trades(settRepo))
+            svc <- makeService(orderRepo, orderStatusRepo, brokerClient, dataClient, disp, runtime)
             _   <- svc.placeOrder(Users.uid, order, true)
           yield ()
 
@@ -406,7 +391,7 @@ class TradeServiceSpec extends IOWordSpec {
               case Right(brokerResult) => verify(orderStatusRepo).save(placedExitOrder, brokerResult.status)
               case Left(_)             => verifyNoInteractions(orderStatusRepo)
             verify(orderRepo, never).save(any[TradeOrderPlacement])
-            verifyNoInteractions(settRepo)
+            verifyNoInteractions(runtime)
             // The caller is told, so nothing is stored to be sent again
             disp.submittedActions mustBe empty
           }
@@ -414,14 +399,14 @@ class TradeServiceSpec extends IOWordSpec {
       }
 
       "fail without storing a pending order when the market is closed for the requested entry" in {
-        val (settRepo, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
+        val (runtime, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
         val order = TradeOrder.Enter(TradeOrder.Position.Buy, Markets.gbpeur, 1.3, 0.1)
-        when(settRepo.get(any[UserId])).thenReturnIO(Settings.trade)
+        when(runtime.loadTradeSettings(any[UserId])).thenReturnIO(Settings.trade)
         when(brokerClient.submit(any[BrokerParameters], any[TradeOrder])).thenReturnIO(OrderPlacementResult.MarketClosed())
         when(orderStatusRepo.save(any[TradeOrderPlacement], any[OrderPlacementStatus])).thenReturnUnit
 
         val result = for
-          svc <- makeService(settRepo, orderRepo, orderStatusRepo, brokerClient, dataClient, disp, Processing.trades(settRepo))
+          svc <- makeService(orderRepo, orderStatusRepo, brokerClient, dataClient, disp, runtime)
           _   <- svc.placeOrder(Users.uid, order, false)
         yield ()
 
@@ -435,14 +420,14 @@ class TradeServiceSpec extends IOWordSpec {
 
       List(exitFill, OrderPlacementResult.NoPosition).foreach { closeResult =>
         s"submit an entry after a ${closeResult.status} prerequisite close" in {
-          val (settRepo, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
+          val (runtime, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
           val order           = TradeOrder.Enter(TradeOrder.Position.Sell, Markets.gbpeur, 1.3, 0.1)
           val exitOrder       = TradeOrder.Exit(Markets.gbpeur, Markets.priceRange.close)
           val placedExitOrder = Trades.order.copy(time = now, order = exitOrder, executions = closeResult.executions)
           val placedOrder = TradeOrderPlacement(Users.uid, order, Settings.trade.broker, now, List(Trades.execution), Some(filledPosition))
           when(orderRepo.findLatestBy(any[UserId], any[CurrencyPair])).thenReturnSome(Trades.order)
           when(dataClient.latestPrice(any[CurrencyPair])).thenReturnIO(Markets.priceRange)
-          when(settRepo.get(any[UserId])).thenReturnIO(Settings.trade)
+          when(runtime.loadTradeSettings(any[UserId])).thenReturnIO(Settings.trade)
           when(brokerClient.submit(Trades.broker, exitOrder)).thenReturnIO(closeResult)
           when(brokerClient.submit(Settings.trade.broker, order)).thenReturnIO(entryFill)
           when(brokerClient.find(any[BrokerParameters], any[NonEmptyList[CurrencyPair]])).thenReturnIO(List(Trades.openedOrder))
@@ -450,7 +435,7 @@ class TradeServiceSpec extends IOWordSpec {
           when(orderRepo.save(any[TradeOrderPlacement])).thenReturnUnit
 
           val result = for
-            svc <- makeService(settRepo, orderRepo, orderStatusRepo, brokerClient, dataClient, disp, Processing.trades(settRepo))
+            svc <- makeService(orderRepo, orderStatusRepo, brokerClient, dataClient, disp, runtime)
             _   <- svc.placeOrder(Users.uid, order, true)
           yield ()
 
@@ -475,8 +460,8 @@ class TradeServiceSpec extends IOWordSpec {
         "a latest exit" -> Some(Trades.order.copy(order = TradeOrder.Exit(Markets.gbpeur, 1.5)))
       ).foreach { case (description, latestOrder) =>
         s"submit an entry without closing when there is $description" in {
-          val (settRepo, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
-          when(settRepo.get(any[UserId])).thenReturnIO(Settings.trade)
+          val (runtime, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
+          when(runtime.loadTradeSettings(any[UserId])).thenReturnIO(Settings.trade)
           when(brokerClient.submit(any[BrokerParameters], any[TradeOrder])).thenReturnIO(entryFill)
           when(brokerClient.find(any[BrokerParameters], any[NonEmptyList[CurrencyPair]])).thenReturnIO(List(Trades.openedOrder))
           when(orderStatusRepo.save(any[TradeOrderPlacement], any[OrderPlacementStatus])).thenReturnUnit
@@ -485,14 +470,14 @@ class TradeServiceSpec extends IOWordSpec {
 
           val order  = TradeOrder.Enter(TradeOrder.Position.Buy, Markets.gbpeur, BigDecimal(1.3), BigDecimal(0.1))
           val result = for
-            svc <- makeService(settRepo, orderRepo, orderStatusRepo, brokerClient, dataClient, disp, Processing.trades(settRepo))
+            svc <- makeService(orderRepo, orderStatusRepo, brokerClient, dataClient, disp, runtime)
             _   <- svc.placeOrder(Users.uid, order, true)
           yield ()
 
           result.asserting { res =>
             val placedOrder = TradeOrderPlacement(Users.uid, order, Trades.broker, now, List(Trades.execution), Some(filledPosition))
             verifyNoInteractions(dataClient)
-            verify(settRepo).get(Users.uid)
+            verify(runtime).loadTradeSettings(Users.uid)
             verify(brokerClient).submit(Trades.broker, order)
             verify(brokerClient).find(Trades.broker, NonEmptyList.one(Markets.gbpeur))
             verifyNoMoreInteractions(brokerClient)
@@ -507,42 +492,42 @@ class TradeServiceSpec extends IOWordSpec {
 
     "closeOpenOrders" should {
       "not do anything when there are no orders" in {
-        val (settRepo, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
+        val (runtime, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
         when(orderRepo.findLatestBy(any[UserId], any[CurrencyPair])).thenReturnNone
 
         val result = for
-          svc <- makeService(settRepo, orderRepo, orderStatusRepo, brokerClient, dataClient, disp, Processing.trades(settRepo))
+          svc <- makeService(orderRepo, orderStatusRepo, brokerClient, dataClient, disp, runtime)
           _   <- svc.closeOpenOrders(Users.uid, Markets.gbpeur)
         yield ()
 
         result.asserting { res =>
           verify(orderRepo).findLatestBy(Users.uid, Markets.gbpeur)
-          verifyNoInteractions(settRepo, brokerClient, dataClient)
+          verifyNoInteractions(runtime, brokerClient, dataClient)
           disp.submittedActions mustBe empty
           res mustBe ()
         }
       }
 
       "not do anything when latest order is exit" in {
-        val (settRepo, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
+        val (runtime, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
         when(orderRepo.findLatestBy(any[UserId], any[CurrencyPair]))
           .thenReturnSome(Trades.order.copy(order = TradeOrder.Exit(Markets.gbpeur, 1.5)))
 
         val result = for
-          svc <- makeService(settRepo, orderRepo, orderStatusRepo, brokerClient, dataClient, disp, Processing.trades(settRepo))
+          svc <- makeService(orderRepo, orderStatusRepo, brokerClient, dataClient, disp, runtime)
           _   <- svc.closeOpenOrders(Users.uid, Markets.gbpeur)
         yield ()
 
         result.asserting { res =>
           verify(orderRepo).findLatestBy(Users.uid, Markets.gbpeur)
-          verifyNoInteractions(settRepo, brokerClient, dataClient)
+          verifyNoInteractions(runtime, brokerClient, dataClient)
           disp.submittedActions mustBe empty
           res mustBe ()
         }
       }
 
       "close existing order" in {
-        val (settRepo, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
+        val (runtime, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
         when(dataClient.latestPrice(any[CurrencyPair])).thenReturnIO(Markets.priceRange)
         when(orderRepo.findLatestBy(any[UserId], any[CurrencyPair])).thenReturnSome(Trades.order)
         when(brokerClient.submit(any[BrokerParameters], any[TradeOrder])).thenReturnIO(exitFill)
@@ -550,14 +535,14 @@ class TradeServiceSpec extends IOWordSpec {
         when(orderRepo.save(any[TradeOrderPlacement])).thenReturnUnit
 
         val result = for
-          svc <- makeService(settRepo, orderRepo, orderStatusRepo, brokerClient, dataClient, disp, Processing.trades(settRepo))
+          svc <- makeService(orderRepo, orderStatusRepo, brokerClient, dataClient, disp, runtime)
           _   <- svc.closeOpenOrders(Users.uid, Markets.gbpeur)
         yield ()
 
         result.asserting { res =>
           val exitOrder   = TradeOrder.Exit(Markets.gbpeur, Markets.priceRange.close)
           val placedOrder = TradeOrderPlacement(Users.uid, exitOrder, Trades.broker, now, List(exitExecution))
-          verifyNoInteractions(settRepo)
+          verifyNoInteractions(runtime)
           verify(dataClient).latestPrice(Markets.gbpeur)
           verify(orderRepo).findLatestBy(Users.uid, Markets.gbpeur)
           verify(brokerClient).submit(Trades.broker, exitOrder)
@@ -570,12 +555,12 @@ class TradeServiceSpec extends IOWordSpec {
       }
 
       "obtain traded currencies and close all open orders" in {
-        val (settRepo, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
+        val (runtime, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
         when(orderRepo.getAllTradedCurrencies(any[UserId])).thenReturnIO(List(Markets.gbpeur, Markets.gbpusd))
         when(orderRepo.findLatestBy(any[UserId], any[CurrencyPair])).thenReturnNone
 
         val result = for
-          svc <- makeService(settRepo, orderRepo, orderStatusRepo, brokerClient, dataClient, disp, Processing.trades(settRepo))
+          svc <- makeService(orderRepo, orderStatusRepo, brokerClient, dataClient, disp, runtime)
           _   <- svc.closeOpenOrders(Users.uid)
         yield ()
 
@@ -583,7 +568,7 @@ class TradeServiceSpec extends IOWordSpec {
           verify(orderRepo).getAllTradedCurrencies(Users.uid)
           verify(orderRepo).findLatestBy(Users.uid, Markets.gbpusd)
           verify(orderRepo).findLatestBy(Users.uid, Markets.gbpeur)
-          verifyNoInteractions(settRepo, brokerClient, dataClient)
+          verifyNoInteractions(runtime, brokerClient, dataClient)
           disp.submittedActions mustBe empty
           res mustBe ()
         }
@@ -591,7 +576,7 @@ class TradeServiceSpec extends IOWordSpec {
 
       unsuccessfulFirstCloses.foreach { case (description, closeResult) =>
         s"hold a refused close only if the market is closed and the broker returns trade IDs: $description" in {
-          val (settRepo, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
+          val (runtime, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
           val exitOrder = TradeOrder.Exit(Markets.gbpeur, Markets.priceRange.close)
           when(dataClient.latestPrice(any[CurrencyPair])).thenReturnIO(Markets.priceRange)
           when(orderRepo.findLatestBy(any[UserId], any[CurrencyPair])).thenReturnSome(Trades.order)
@@ -599,7 +584,7 @@ class TradeServiceSpec extends IOWordSpec {
           when(orderStatusRepo.save(any[TradeOrderPlacement], any[OrderPlacementStatus])).thenReturnUnit
 
           val result = for
-            svc <- makeService(settRepo, orderRepo, orderStatusRepo, brokerClient, dataClient, disp, Processing.trades(settRepo))
+            svc <- makeService(orderRepo, orderStatusRepo, brokerClient, dataClient, disp, runtime)
             res <- svc.closeOpenOrders(Users.uid, Markets.gbpeur).attempt
           yield res
 
@@ -626,12 +611,12 @@ class TradeServiceSpec extends IOWordSpec {
       }
 
       "propagate a price lookup error without creating a pending close" in {
-        val (settRepo, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
+        val (runtime, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
         when(dataClient.latestPrice(any[CurrencyPair])).thenReturn(IO.raiseError(new RuntimeException("Prices unavailable")))
         when(orderRepo.findLatestBy(any[UserId], any[CurrencyPair])).thenReturnSome(Trades.order)
 
         val result = for
-          svc <- makeService(settRepo, orderRepo, orderStatusRepo, brokerClient, dataClient, disp, Processing.trades(settRepo))
+          svc <- makeService(orderRepo, orderStatusRepo, brokerClient, dataClient, disp, runtime)
           res <- svc.closeOpenOrders(Users.uid, Markets.gbpeur).attempt
         yield res
 
@@ -643,12 +628,12 @@ class TradeServiceSpec extends IOWordSpec {
       }
 
       "fail without storing anything when the orders on record cannot be read" in {
-        val (settRepo, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
-        val error                                                                  = new RuntimeException("Orders unavailable")
+        val (runtime, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
+        val error                                                                 = new RuntimeException("Orders unavailable")
         when(orderRepo.findLatestBy(any[UserId], any[CurrencyPair])).thenReturn(IO.raiseError(error))
 
         val result = for
-          svc <- makeService(settRepo, orderRepo, orderStatusRepo, brokerClient, dataClient, disp, Processing.trades(settRepo))
+          svc <- makeService(orderRepo, orderStatusRepo, brokerClient, dataClient, disp, runtime)
           res <- svc.closeOpenOrders(Users.uid, Markets.gbpeur).attempt
         yield res
 
@@ -668,17 +653,17 @@ class TradeServiceSpec extends IOWordSpec {
         ("an unreadable broker position", IO.raiseError(new RuntimeException("Positions unavailable")), BrokerPosition.Unknown)
       ).foreach { case (description, positionLookup, expected) =>
         s"return $description" in {
-          val (settRepo, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
-          when(settRepo.get(any[UserId])).thenReturnIO(Settings.trade)
+          val (runtime, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
+          when(runtime.loadTradeSettings(any[UserId])).thenReturnIO(Settings.trade)
           when(brokerClient.find(any[BrokerParameters], any[NonEmptyList[CurrencyPair]])).thenReturn(positionLookup)
 
           val result = for
-            svc <- makeService(settRepo, orderRepo, orderStatusRepo, brokerClient, dataClient, disp, Processing.trades(settRepo))
+            svc <- makeService(orderRepo, orderStatusRepo, brokerClient, dataClient, disp, runtime)
             res <- svc.findBrokerPosition(Users.uid, Markets.gbpeur)
           yield res
 
           result.asserting { res =>
-            verify(settRepo).get(Users.uid)
+            verify(runtime).loadTradeSettings(Users.uid)
             verify(brokerClient).find(Trades.broker, NonEmptyList.one(Markets.gbpeur))
             verifyNoMoreInteractions(brokerClient)
             verifyNoInteractions(orderRepo, orderStatusRepo, dataClient)
@@ -690,8 +675,8 @@ class TradeServiceSpec extends IOWordSpec {
 
     "closeOrderIfProfitIsOutsideRange" should {
       "submit close order if profit is above max" in {
-        val (settRepo, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
-        when(settRepo.get(any[UserId])).thenReturnIO(Settings.trade)
+        val (runtime, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
+        when(runtime.loadTradeSettings(any[UserId])).thenReturnIO(Settings.trade)
         when(brokerClient.find(any[BrokerParameters], any[NonEmptyList[CurrencyPair]])).thenReturnIO(List(Trades.openedOrder))
         when(brokerClient.submit(any[BrokerParameters], any[TradeOrder])).thenReturnIO(exitFill)
         when(orderStatusRepo.save(any[TradeOrderPlacement], any[OrderPlacementStatus])).thenReturnUnit
@@ -699,7 +684,7 @@ class TradeServiceSpec extends IOWordSpec {
 
         val cps    = NonEmptyList.of(Markets.gbpeur)
         val result = for
-          svc <- makeService(settRepo, orderRepo, orderStatusRepo, brokerClient, dataClient, disp, Processing.trades(settRepo))
+          svc <- makeService(orderRepo, orderStatusRepo, brokerClient, dataClient, disp, runtime)
           _   <- svc.closeOrderIfProfitIsOutsideRange(Users.uid, cps, Limits(None, Some(10), None, None))
         yield ()
 
@@ -707,7 +692,7 @@ class TradeServiceSpec extends IOWordSpec {
           val exitOrder   = TradeOrder.Exit(Markets.gbpeur, Markets.priceRange.close)
           val placedOrder = TradeOrderPlacement(Users.uid, exitOrder, Trades.broker, now, List(exitExecution))
           verifyNoInteractions(dataClient)
-          verify(settRepo).get(Users.uid)
+          verify(runtime).loadTradeSettings(Users.uid)
           verify(brokerClient).find(Trades.broker, cps)
           verify(brokerClient).submit(Trades.broker, exitOrder)
           verify(orderStatusRepo).save(placedOrder, OrderPlacementStatus.Success)
@@ -718,8 +703,8 @@ class TradeServiceSpec extends IOWordSpec {
       }
 
       "submit close order if profit is below min" in {
-        val (settRepo, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
-        when(settRepo.get(any[UserId])).thenReturnIO(Settings.trade)
+        val (runtime, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
+        when(runtime.loadTradeSettings(any[UserId])).thenReturnIO(Settings.trade)
         when(brokerClient.find(any[BrokerParameters], any[NonEmptyList[CurrencyPair]]))
           .thenReturnIO(List(Trades.openedOrder.copy(profit = -100)))
         when(brokerClient.submit(any[BrokerParameters], any[TradeOrder])).thenReturnIO(exitFill)
@@ -728,7 +713,7 @@ class TradeServiceSpec extends IOWordSpec {
 
         val cps    = NonEmptyList.of(Markets.gbpeur)
         val result = for
-          svc <- makeService(settRepo, orderRepo, orderStatusRepo, brokerClient, dataClient, disp, Processing.trades(settRepo))
+          svc <- makeService(orderRepo, orderStatusRepo, brokerClient, dataClient, disp, runtime)
           _   <- svc.closeOrderIfProfitIsOutsideRange(Users.uid, cps, Limits(Some(-10), Some(10), None, None))
         yield ()
 
@@ -736,7 +721,7 @@ class TradeServiceSpec extends IOWordSpec {
           val exitOrder   = TradeOrder.Exit(Markets.gbpeur, Markets.priceRange.close)
           val placedOrder = TradeOrderPlacement(Users.uid, exitOrder, Trades.broker, now, List(exitExecution))
           verifyNoInteractions(dataClient)
-          verify(settRepo).get(Users.uid)
+          verify(runtime).loadTradeSettings(Users.uid)
           verify(brokerClient).find(Trades.broker, cps)
           verify(brokerClient).submit(Trades.broker, exitOrder)
           verify(orderStatusRepo).save(placedOrder, OrderPlacementStatus.Success)
@@ -747,20 +732,20 @@ class TradeServiceSpec extends IOWordSpec {
       }
 
       "not do anything if profit is within range" in {
-        val (settRepo, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
-        when(settRepo.get(any[UserId])).thenReturnIO(Settings.trade)
+        val (runtime, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
+        when(runtime.loadTradeSettings(any[UserId])).thenReturnIO(Settings.trade)
         when(brokerClient.find(any[BrokerParameters], any[NonEmptyList[CurrencyPair]]))
           .thenReturnIO(List(Trades.openedOrder.copy(profit = 0)))
 
         val cps    = NonEmptyList.of(Markets.gbpeur)
         val result = for
-          svc <- makeService(settRepo, orderRepo, orderStatusRepo, brokerClient, dataClient, disp, Processing.trades(settRepo))
+          svc <- makeService(orderRepo, orderStatusRepo, brokerClient, dataClient, disp, runtime)
           _   <- svc.closeOrderIfProfitIsOutsideRange(Users.uid, cps, Limits(Some(-10), Some(10), None, None))
         yield ()
 
         result.asserting { res =>
           verifyNoInteractions(dataClient, orderRepo)
-          verify(settRepo).get(Users.uid)
+          verify(runtime).loadTradeSettings(Users.uid)
           verify(brokerClient).find(Trades.broker, cps)
           verifyNoMoreInteractions(brokerClient)
           disp.submittedActions mustBe empty
@@ -769,19 +754,19 @@ class TradeServiceSpec extends IOWordSpec {
       }
 
       "not do anything if there are no opened positions" in {
-        val (settRepo, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
-        when(settRepo.get(any[UserId])).thenReturnIO(Settings.trade)
+        val (runtime, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
+        when(runtime.loadTradeSettings(any[UserId])).thenReturnIO(Settings.trade)
         when(brokerClient.find(any[BrokerParameters], any[NonEmptyList[CurrencyPair]])).thenReturnIO(Nil)
 
         val cps    = NonEmptyList.of(Markets.gbpeur)
         val result = for
-          svc <- makeService(settRepo, orderRepo, orderStatusRepo, brokerClient, dataClient, disp, Processing.trades(settRepo))
+          svc <- makeService(orderRepo, orderStatusRepo, brokerClient, dataClient, disp, runtime)
           _   <- svc.closeOrderIfProfitIsOutsideRange(Users.uid, cps, Limits(Some(-10), Some(10), None, None))
         yield ()
 
         result.asserting { res =>
           verifyNoInteractions(dataClient, orderRepo)
-          verify(settRepo).get(Users.uid)
+          verify(runtime).loadTradeSettings(Users.uid)
           verify(brokerClient).find(Trades.broker, cps)
           verifyNoMoreInteractions(brokerClient)
           disp.submittedActions mustBe empty
@@ -790,14 +775,14 @@ class TradeServiceSpec extends IOWordSpec {
       }
 
       "propagate a failed profit exit without creating a pending order" in {
-        val (settRepo, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
-        val error                                                                  = new RuntimeException("Broker unavailable")
-        when(settRepo.get(any[UserId])).thenReturnIO(Settings.trade)
+        val (runtime, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
+        val error                                                                 = new RuntimeException("Broker unavailable")
+        when(runtime.loadTradeSettings(any[UserId])).thenReturnIO(Settings.trade)
         when(brokerClient.find(any[BrokerParameters], any[NonEmptyList[CurrencyPair]])).thenReturnIO(List(Trades.openedOrder))
         when(brokerClient.submit(any[BrokerParameters], any[TradeOrder])).thenReturn(IO.raiseError(error))
 
         (for
-          svc    <- makeService(settRepo, orderRepo, orderStatusRepo, brokerClient, dataClient, disp, Processing.trades(settRepo))
+          svc    <- makeService(orderRepo, orderStatusRepo, brokerClient, dataClient, disp, runtime)
           result <- svc
             .closeOrderIfProfitIsOutsideRange(Users.uid, NonEmptyList.one(Markets.gbpeur), Limits(None, Some(10), None, None))
             .attempt
@@ -810,11 +795,11 @@ class TradeServiceSpec extends IOWordSpec {
 
       unsuccessfulFirstCloses.filter(_._2.isRight).foreach { case (description, closeResult) =>
         s"use only the trade IDs from a market-closed profit exit and continue with the other pairs: $description" in {
-          val (settRepo, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
+          val (runtime, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
           val refusedExit = TradeOrder.Exit(Markets.gbpeur, Markets.priceRange.close)
           val filledExit  = TradeOrder.Exit(Markets.gbpusd, Markets.priceRange.close)
           val placedExit  = TradeOrderPlacement(Users.uid, filledExit, Trades.broker, now, List(exitExecution))
-          when(settRepo.get(any[UserId])).thenReturnIO(Settings.trade)
+          when(runtime.loadTradeSettings(any[UserId])).thenReturnIO(Settings.trade)
           when(brokerClient.find(any[BrokerParameters], any[NonEmptyList[CurrencyPair]]))
             .thenReturnIO(List(Trades.openedOrder, Trades.openedOrder.copy(currencyPair = Markets.gbpusd)))
           when(brokerClient.submit(Trades.broker, refusedExit)).thenReturn(IO.fromEither(closeResult))
@@ -824,7 +809,7 @@ class TradeServiceSpec extends IOWordSpec {
 
           val cps    = NonEmptyList.of(Markets.gbpeur, Markets.gbpusd)
           val result = for
-            svc <- makeService(settRepo, orderRepo, orderStatusRepo, brokerClient, dataClient, disp, Processing.trades(settRepo))
+            svc <- makeService(orderRepo, orderStatusRepo, brokerClient, dataClient, disp, runtime)
             res <- svc.closeOrderIfProfitIsOutsideRange(Users.uid, cps, Limits(None, Some(10), None, None)).attempt
           yield res
 
@@ -874,24 +859,16 @@ class TradeServiceSpec extends IOWordSpec {
         )
 
       "not do anything when no rules are triggered" in {
-        val (settRepo, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
-        when(settRepo.get(any[UserId])).thenReturnIO(Settings.trade)
+        val (runtime, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
+        when(runtime.loadTradeSettings(any[UserId])).thenReturnIO(Settings.trade)
 
         val result = for
-          svc <- makeService(
-            settRepo,
-            orderRepo,
-            orderStatusRepo,
-            brokerClient,
-            dataClient,
-            disp,
-            Processing.trades(settRepo)
-          )
-          _ <- svc.processMarketStateUpdate(state)
+          svc <- makeService(orderRepo, orderStatusRepo, brokerClient, dataClient, disp, runtime)
+          _   <- svc.processMarketStateUpdate(state)
         yield ()
 
         result.asserting { res =>
-          verify(settRepo).get(state.userId)
+          verify(runtime).loadTradeSettings(state.userId)
           verifyNoInteractions(orderRepo, brokerClient, dataClient)
           disp.submittedActions mustBe empty
           res mustBe ()
@@ -899,10 +876,10 @@ class TradeServiceSpec extends IOWordSpec {
       }
 
       "open a new long position when not in trade and open-long rule is triggered" in {
-        val (settRepo, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
+        val (runtime, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
         val openLongRule = Rule(TradeAction.OpenLong, Rule.Condition.TrendIs(Direction.Upward))
         val settings     = Settings.trade.copy(strategy = TradeStrategy(List(openLongRule), Nil))
-        when(settRepo.get(any[UserId])).thenReturnIO(settings)
+        when(runtime.loadTradeSettings(any[UserId])).thenReturnIO(settings)
         when(dataClient.latestPrice(any[CurrencyPair])).thenReturnIO(Markets.priceRange)
         when(brokerClient.find(any[BrokerParameters], any[NonEmptyList[CurrencyPair]]))
           .thenReturn(IO.pure(Nil), IO.pure(List(Trades.openedOrder)))
@@ -912,23 +889,15 @@ class TradeServiceSpec extends IOWordSpec {
 
         val tradeState = state.copy(currentPosition = None)
         val result     = for
-          svc <- makeService(
-            settRepo,
-            orderRepo,
-            orderStatusRepo,
-            brokerClient,
-            dataClient,
-            disp,
-            Processing.trades(settRepo)
-          )
-          _ <- svc.processMarketStateUpdate(tradeState)
+          svc <- makeService(orderRepo, orderStatusRepo, brokerClient, dataClient, disp, runtime)
+          _   <- svc.processMarketStateUpdate(tradeState)
         yield ()
 
         result.asserting { res =>
           val order       = settings.trading.toOrder(TradeOrder.Position.Buy, state.currencyPair, Markets.priceRange.close)
           val placedOrder = TradeOrderPlacement(Users.uid, order, Trades.broker, now, List(Trades.execution), Some(filledPosition))
 
-          verify(settRepo).get(state.userId)
+          verify(runtime).loadTradeSettings(state.userId)
           verify(dataClient).latestPrice(state.currencyPair)
           verify(brokerClient, times(2)).find(settings.broker, NonEmptyList.one(state.currencyPair))
           verify(brokerClient).submit(settings.broker, order)
@@ -940,33 +909,25 @@ class TradeServiceSpec extends IOWordSpec {
       }
 
       "close a long position when in trade and close-long rule is triggered" in {
-        val (settRepo, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
+        val (runtime, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
         val closeRule = Rule(TradeAction.ClosePosition, Rule.Condition.PositionIs(TradeOrder.Position.Buy))
         val settings  = Settings.trade.copy(strategy = TradeStrategy(Nil, List(closeRule)))
-        when(settRepo.get(any[UserId])).thenReturnIO(settings)
+        when(runtime.loadTradeSettings(any[UserId])).thenReturnIO(settings)
         when(dataClient.latestPrice(any[CurrencyPair])).thenReturnIO(Markets.priceRange)
         when(brokerClient.submit(any[BrokerParameters], any[TradeOrder])).thenReturnIO(exitFill)
         when(orderStatusRepo.save(any[TradeOrderPlacement], any[OrderPlacementStatus])).thenReturnUnit
         when(orderRepo.save(any[TradeOrderPlacement])).thenReturnUnit
 
         val result = for
-          svc <- makeService(
-            settRepo,
-            orderRepo,
-            orderStatusRepo,
-            brokerClient,
-            dataClient,
-            disp,
-            Processing.trades(settRepo)
-          )
-          _ <- svc.processMarketStateUpdate(state)
+          svc <- makeService(orderRepo, orderStatusRepo, brokerClient, dataClient, disp, runtime)
+          _   <- svc.processMarketStateUpdate(state)
         yield ()
 
         result.asserting { res =>
           val order       = TradeOrder.Exit(state.currencyPair, Markets.priceRange.close)
           val placedOrder = TradeOrderPlacement(Users.uid, order, Trades.broker, now, List(exitExecution))
 
-          verify(settRepo).get(state.userId)
+          verify(runtime).loadTradeSettings(state.userId)
           verify(dataClient).latestPrice(state.currencyPair)
           verify(brokerClient).submit(settings.broker, order)
           verifyNoMoreInteractions(brokerClient)
@@ -987,29 +948,21 @@ class TradeServiceSpec extends IOWordSpec {
 
         unsuccessfulFirstCloses.foreach { case (description, closeResult) =>
           s"stop $flipAction before opening and hold it only for a market-closed exit with trade IDs: $description" in {
-            val (settRepo, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
+            val (runtime, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
             val openRule        = Rule(openAction, Rule.Condition.TrendIs(Direction.Upward))
             val settings        = Settings.trade.copy(strategy = TradeStrategy(List(openRule), Nil))
             val tradeState      = state.copy(currentPosition = state.currentPosition.map(_.copy(position = initialPosition)))
             val exitOrder       = TradeOrder.Exit(state.currencyPair, Markets.priceRange.close)
             val placedExitOrder = TradeOrderPlacement(Users.uid, exitOrder, settings.broker, now)
-            when(settRepo.get(any[UserId])).thenReturnIO(settings)
+            when(runtime.loadTradeSettings(any[UserId])).thenReturnIO(settings)
             when(dataClient.latestPrice(any[CurrencyPair])).thenReturnIO(Markets.priceRange)
             when(brokerClient.find(any[BrokerParameters], any[NonEmptyList[CurrencyPair]])).thenReturnIO(List(heldPosition))
             when(brokerClient.submit(any[BrokerParameters], any[TradeOrder])).thenReturn(IO.fromEither(closeResult))
             when(orderStatusRepo.save(any[TradeOrderPlacement], any[OrderPlacementStatus])).thenReturnUnit
 
             val result = for
-              svc <- makeService(
-                settRepo,
-                orderRepo,
-                orderStatusRepo,
-                brokerClient,
-                dataClient,
-                disp,
-                Processing.trades(settRepo)
-              )
-              _ <- svc.processMarketStateUpdate(tradeState)
+              svc <- makeService(orderRepo, orderStatusRepo, brokerClient, dataClient, disp, runtime)
+              _   <- svc.processMarketStateUpdate(tradeState)
             yield ()
 
             result.attempt.asserting { res =>
@@ -1031,17 +984,17 @@ class TradeServiceSpec extends IOWordSpec {
         }
 
         s"propagate a position lookup error before flipping from $initialPosition to $targetPosition" in {
-          val (settRepo, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
+          val (runtime, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
           val openRule   = Rule(openAction, Rule.Condition.TrendIs(Direction.Upward))
           val settings   = Settings.trade.copy(strategy = TradeStrategy(List(openRule), Nil))
           val tradeState = state.copy(currentPosition = state.currentPosition.map(_.copy(position = initialPosition)))
-          when(settRepo.get(any[UserId])).thenReturnIO(settings)
+          when(runtime.loadTradeSettings(any[UserId])).thenReturnIO(settings)
           when(dataClient.latestPrice(any[CurrencyPair])).thenReturnIO(Markets.priceRange)
           when(brokerClient.find(any[BrokerParameters], any[NonEmptyList[CurrencyPair]]))
             .thenReturn(IO.raiseError(new RuntimeException("Positions unavailable")))
 
           val result = for
-            svc <- makeService(settRepo, orderRepo, orderStatusRepo, brokerClient, dataClient, disp, Processing.trades(settRepo))
+            svc <- makeService(orderRepo, orderStatusRepo, brokerClient, dataClient, disp, runtime)
             res <- svc.processMarketStateUpdate(tradeState).attempt
           yield res
 
@@ -1057,7 +1010,7 @@ class TradeServiceSpec extends IOWordSpec {
           val closeStatus = closeResult.status
           List(entryFill, pendingOrder).foreach { entryResult =>
             s"publish only the ${entryResult.status} entry of $flipAction after a $closeStatus close" in {
-              val (settRepo, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
+              val (runtime, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
               val openRule        = Rule(openAction, Rule.Condition.TrendIs(Direction.Upward))
               val settings        = Settings.trade.copy(strategy = TradeStrategy(List(openRule), Nil))
               val tradeState      = state.copy(currentPosition = state.currentPosition.map(_.copy(position = initialPosition)))
@@ -1067,7 +1020,7 @@ class TradeServiceSpec extends IOWordSpec {
               val openedOrder     = Trades.openedOrder.copy(position = targetPosition)
               val brokerPosition  = Option.when(entryResult == entryFill)(BrokerPosition.from(openedOrder))
               val placedOpenOrder = TradeOrderPlacement(Users.uid, openOrder, settings.broker, now, entryResult.executions, brokerPosition)
-              when(settRepo.get(any[UserId])).thenReturnIO(settings)
+              when(runtime.loadTradeSettings(any[UserId])).thenReturnIO(settings)
               when(dataClient.latestPrice(any[CurrencyPair])).thenReturnIO(Markets.priceRange)
               when(brokerClient.find(any[BrokerParameters], any[NonEmptyList[CurrencyPair]]))
                 .thenReturn(IO.pure(Nil), IO.pure(List(openedOrder)))
@@ -1077,16 +1030,8 @@ class TradeServiceSpec extends IOWordSpec {
               when(orderRepo.save(any[TradeOrderPlacement])).thenReturnUnit
 
               val result = for
-                svc <- makeService(
-                  settRepo,
-                  orderRepo,
-                  orderStatusRepo,
-                  brokerClient,
-                  dataClient,
-                  disp,
-                  Processing.trades(settRepo)
-                )
-                _ <- svc.processMarketStateUpdate(tradeState)
+                svc <- makeService(orderRepo, orderStatusRepo, brokerClient, dataClient, disp, runtime)
+                _   <- svc.processMarketStateUpdate(tradeState)
               yield ()
 
               result.asserting { _ =>
@@ -1107,7 +1052,7 @@ class TradeServiceSpec extends IOWordSpec {
             "failed"    -> Left(new RuntimeException("Entry response could not be confirmed"))
           ).foreach { case (description, entryResult) =>
             s"publish the $closeStatus exit when the flip from $initialPosition to $targetPosition has a $description entry" in {
-              val (settRepo, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
+              val (runtime, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
               val openRule        = Rule(openAction, Rule.Condition.TrendIs(Direction.Upward))
               val settings        = Settings.trade.copy(strategy = TradeStrategy(List(openRule), Nil))
               val tradeState      = state.copy(currentPosition = state.currentPosition.map(_.copy(position = initialPosition)))
@@ -1115,7 +1060,7 @@ class TradeServiceSpec extends IOWordSpec {
               val placedExitOrder = TradeOrderPlacement(Users.uid, exitOrder, settings.broker, now, closeResult.executions)
               val openOrder       = settings.trading.toOrder(targetPosition, state.currencyPair, Markets.priceRange.close)
               val placedOpenOrder = TradeOrderPlacement(Users.uid, openOrder, settings.broker, now)
-              when(settRepo.get(any[UserId])).thenReturnIO(settings)
+              when(runtime.loadTradeSettings(any[UserId])).thenReturnIO(settings)
               when(dataClient.latestPrice(any[CurrencyPair])).thenReturnIO(Markets.priceRange)
               when(brokerClient.find(any[BrokerParameters], any[NonEmptyList[CurrencyPair]])).thenReturnIO(Nil)
               when(brokerClient.submit(settings.broker, exitOrder)).thenReturnIO(closeResult)
@@ -1124,16 +1069,8 @@ class TradeServiceSpec extends IOWordSpec {
               when(orderRepo.save(any[TradeOrderPlacement])).thenReturnUnit
 
               val result = for
-                svc <- makeService(
-                  settRepo,
-                  orderRepo,
-                  orderStatusRepo,
-                  brokerClient,
-                  dataClient,
-                  disp,
-                  Processing.trades(settRepo)
-                )
-                _ <- svc.processMarketStateUpdate(tradeState)
+                svc <- makeService(orderRepo, orderStatusRepo, brokerClient, dataClient, disp, runtime)
+                _   <- svc.processMarketStateUpdate(tradeState)
               yield ()
 
               result.attempt.asserting { res =>
@@ -1155,7 +1092,7 @@ class TradeServiceSpec extends IOWordSpec {
           }
 
           s"hold only $openAction when the market closes after the $closeStatus exit of $flipAction" in {
-            val (settRepo, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
+            val (runtime, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
             val openRule        = Rule(openAction, Rule.Condition.TrendIs(Direction.Upward))
             val settings        = Settings.trade.copy(strategy = TradeStrategy(List(openRule), Nil))
             val tradeState      = state.copy(currentPosition = state.currentPosition.map(_.copy(position = initialPosition)))
@@ -1163,7 +1100,7 @@ class TradeServiceSpec extends IOWordSpec {
             val placedExitOrder = TradeOrderPlacement(Users.uid, exitOrder, settings.broker, now, closeResult.executions)
             val openOrder       = settings.trading.toOrder(targetPosition, state.currencyPair, Markets.priceRange.close)
             val placedOpenOrder = TradeOrderPlacement(Users.uid, openOrder, settings.broker, now)
-            when(settRepo.get(any[UserId])).thenReturnIO(settings)
+            when(runtime.loadTradeSettings(any[UserId])).thenReturnIO(settings)
             when(dataClient.latestPrice(any[CurrencyPair])).thenReturnIO(Markets.priceRange)
             when(brokerClient.find(any[BrokerParameters], any[NonEmptyList[CurrencyPair]])).thenReturnIO(List(heldPosition))
             when(brokerClient.submit(settings.broker, exitOrder)).thenReturnIO(closeResult)
@@ -1172,7 +1109,7 @@ class TradeServiceSpec extends IOWordSpec {
             when(orderRepo.save(any[TradeOrderPlacement])).thenReturnUnit
 
             val result = for
-              svc <- makeService(settRepo, orderRepo, orderStatusRepo, brokerClient, dataClient, disp, Processing.trades(settRepo))
+              svc <- makeService(orderRepo, orderStatusRepo, brokerClient, dataClient, disp, runtime)
               _   <- svc.processMarketStateUpdate(tradeState)
             yield ()
 
@@ -1192,7 +1129,7 @@ class TradeServiceSpec extends IOWordSpec {
         }
 
         s"recover the filled $targetPosition entry after its reversal from $initialPosition cannot be recorded" in {
-          val (settRepo, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
+          val (runtime, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
           val openRule        = Rule(openAction, Rule.Condition.TrendIs(Direction.Upward))
           val settings        = Settings.trade.copy(strategy = TradeStrategy(List(openRule), Nil))
           val tradeState      = state.copy(currentPosition = state.currentPosition.map(_.copy(position = initialPosition)))
@@ -1203,7 +1140,7 @@ class TradeServiceSpec extends IOWordSpec {
           val placedOpenOrder =
             TradeOrderPlacement(Users.uid, openOrder, settings.broker, now, List(Trades.execution), Some(BrokerPosition.from(openedOrder)))
           val recordingError = new RuntimeException("Entry could not be saved")
-          when(settRepo.get(any[UserId])).thenReturnIO(settings)
+          when(runtime.loadTradeSettings(any[UserId])).thenReturnIO(settings)
           when(dataClient.latestPrice(any[CurrencyPair])).thenReturnIO(Markets.priceRange)
           when(brokerClient.find(any[BrokerParameters], any[NonEmptyList[CurrencyPair]]))
             .thenReturn(IO.pure(Nil), IO.pure(List(openedOrder)))
@@ -1216,15 +1153,7 @@ class TradeServiceSpec extends IOWordSpec {
           when(orderRepo.save(placedOpenOrder)).thenReturn(IO.raiseError(recordingError), IO.unit)
 
           val result = for
-            svc <- makeService(
-              settRepo,
-              orderRepo,
-              orderStatusRepo,
-              brokerClient,
-              dataClient,
-              disp,
-              Processing.trades(settRepo)
-            )
+            svc         <- makeService(orderRepo, orderStatusRepo, brokerClient, dataClient, disp, runtime)
             firstResult <- svc.processMarketStateUpdate(tradeState).attempt
             exitActions <- IO(disp.submittedActions.toList)
             _           <- svc.processMarketStateUpdate(tradeState.copy(currentPosition = None))
@@ -1256,7 +1185,7 @@ class TradeServiceSpec extends IOWordSpec {
           ("when its executions cannot be retrieved", IO.raiseError(AppError.ClientFailure("oanda", "get-transaction returned 401")), Nil)
         ).foreach { case (description, lookup, executions) =>
           s"record an already open $targetPosition position $description instead of flipping from $initialPosition again" in {
-            val (settRepo, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
+            val (runtime, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
             val openRule    = Rule(openAction, Rule.Condition.TrendIs(Direction.Upward))
             val settings    = Settings.trade.copy(strategy = TradeStrategy(List(openRule), Nil))
             val tradeState  = state.copy(currentPosition = state.currentPosition.map(_.copy(position = initialPosition)))
@@ -1269,7 +1198,7 @@ class TradeServiceSpec extends IOWordSpec {
             val filledOrder     = TradeOrder.Enter(targetPosition, state.currencyPair, openedOrder.openPrice, openedOrder.volume)
             val placedOpenOrder =
               TradeOrderPlacement(Users.uid, filledOrder, settings.broker, now, executions, Some(BrokerPosition.Open(targetPosition, 2.5)))
-            when(settRepo.get(any[UserId])).thenReturnIO(settings)
+            when(runtime.loadTradeSettings(any[UserId])).thenReturnIO(settings)
             when(dataClient.latestPrice(any[CurrencyPair])).thenReturnIO(Markets.priceRange)
             when(brokerClient.find(any[BrokerParameters], any[NonEmptyList[CurrencyPair]])).thenReturnIO(List(openedOrder))
             when(brokerClient.findEntryExecutions(any[BrokerParameters], any[CurrencyPair], any[TradeOrder.Position])).thenReturn(lookup)
@@ -1277,16 +1206,8 @@ class TradeServiceSpec extends IOWordSpec {
             when(orderRepo.save(any[TradeOrderPlacement])).thenReturnUnit
 
             val result = for
-              svc <- makeService(
-                settRepo,
-                orderRepo,
-                orderStatusRepo,
-                brokerClient,
-                dataClient,
-                disp,
-                Processing.trades(settRepo)
-              )
-              _ <- svc.processMarketStateUpdate(tradeState)
+              svc <- makeService(orderRepo, orderStatusRepo, brokerClient, dataClient, disp, runtime)
+              _   <- svc.processMarketStateUpdate(tradeState)
             yield ()
 
             result.asserting { _ =>
@@ -1302,26 +1223,18 @@ class TradeServiceSpec extends IOWordSpec {
       }
 
       "do nothing when in long position and open-long rule is triggered" in {
-        val (settRepo, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
+        val (runtime, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
         val openLongRule = Rule(TradeAction.OpenLong, Rule.Condition.TrendIs(Direction.Upward))
         val settings     = Settings.trade.copy(strategy = TradeStrategy(List(openLongRule), Nil))
-        when(settRepo.get(any[UserId])).thenReturnIO(settings)
+        when(runtime.loadTradeSettings(any[UserId])).thenReturnIO(settings)
 
         val result = for
-          svc <- makeService(
-            settRepo,
-            orderRepo,
-            orderStatusRepo,
-            brokerClient,
-            dataClient,
-            disp,
-            Processing.trades(settRepo)
-          )
-          _ <- svc.processMarketStateUpdate(state)
+          svc <- makeService(orderRepo, orderStatusRepo, brokerClient, dataClient, disp, runtime)
+          _   <- svc.processMarketStateUpdate(state)
         yield ()
 
         result.asserting { res =>
-          verify(settRepo).get(state.userId)
+          verify(runtime).loadTradeSettings(state.userId)
           verifyNoInteractions(orderRepo, brokerClient, dataClient)
           disp.submittedActions mustBe empty
           res mustBe ()
@@ -1330,17 +1243,17 @@ class TradeServiceSpec extends IOWordSpec {
 
       unsuccessfulFirstCloses.foreach { case (description, closeResult) =>
         s"hold a rule exit only if the market is closed and the broker returns trade IDs: $description" in {
-          val (settRepo, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
+          val (runtime, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
           val closeRule = Rule(TradeAction.ClosePosition, Rule.Condition.PositionIs(TradeOrder.Position.Buy))
           val settings  = Settings.trade.copy(strategy = TradeStrategy(Nil, List(closeRule)))
           val exitOrder = TradeOrder.Exit(state.currencyPair, Markets.priceRange.close)
-          when(settRepo.get(any[UserId])).thenReturnIO(settings)
+          when(runtime.loadTradeSettings(any[UserId])).thenReturnIO(settings)
           when(dataClient.latestPrice(any[CurrencyPair])).thenReturnIO(Markets.priceRange)
           when(brokerClient.submit(any[BrokerParameters], any[TradeOrder])).thenReturn(IO.fromEither(closeResult))
           when(orderStatusRepo.save(any[TradeOrderPlacement], any[OrderPlacementStatus])).thenReturnUnit
 
           val result = for
-            svc <- makeService(settRepo, orderRepo, orderStatusRepo, brokerClient, dataClient, disp, Processing.trades(settRepo))
+            svc <- makeService(orderRepo, orderStatusRepo, brokerClient, dataClient, disp, runtime)
             res <- svc.processMarketStateUpdate(state).attempt
           yield res
 
@@ -1364,19 +1277,19 @@ class TradeServiceSpec extends IOWordSpec {
 
       List(TradeAction.ClosePosition, TradeAction.FlipToShort).foreach { action =>
         s"keep the original trades of a $action when the close response is lost" in {
-          val (settRepo, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
-          val condition                                                              = Rule.Condition.PositionIs(TradeOrder.Position.Buy)
+          val (runtime, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
+          val condition                                                             = Rule.Condition.PositionIs(TradeOrder.Position.Buy)
           val strategy = if action == TradeAction.ClosePosition then TradeStrategy(Nil, List(Rule(action, condition)))
           else TradeStrategy(List(Rule(TradeAction.OpenShort, condition)), Nil)
           val exit    = TradeOrder.Exit(state.currencyPair, Markets.priceRange.close)
           val unknown = AppError.CloseOutcomeUnknown(guardedTrades, "timeout")
-          when(settRepo.get(Users.uid)).thenReturnIO(Settings.trade.copy(strategy = strategy))
+          when(runtime.loadTradeSettings(Users.uid)).thenReturnIO(Settings.trade.copy(strategy = strategy))
           when(dataClient.latestPrice(state.currencyPair)).thenReturnIO(Markets.priceRange)
           when(brokerClient.find(Trades.broker, NonEmptyList.one(state.currencyPair))).thenReturnIO(List(Trades.openedOrder))
           when(brokerClient.submit(Trades.broker, exit)).thenReturn(IO.raiseError(unknown))
 
           (for
-            svc <- makeService(settRepo, orderRepo, orderStatusRepo, brokerClient, dataClient, disp, Processing.trades(settRepo))
+            svc <- makeService(orderRepo, orderStatusRepo, brokerClient, dataClient, disp, runtime)
             _   <- svc.processMarketStateUpdate(state)
           yield ()).asserting { _ =>
             verify(brokerClient).submit(Trades.broker, exit)
@@ -1388,13 +1301,13 @@ class TradeServiceSpec extends IOWordSpec {
       }
 
       "propagate a rule exit price lookup error without creating a pending order" in {
-        val (settRepo, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
+        val (runtime, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
         val closeRule = Rule(TradeAction.ClosePosition, Rule.Condition.PositionIs(TradeOrder.Position.Buy))
-        when(settRepo.get(any[UserId])).thenReturnIO(Settings.trade.copy(strategy = TradeStrategy(Nil, List(closeRule))))
+        when(runtime.loadTradeSettings(any[UserId])).thenReturnIO(Settings.trade.copy(strategy = TradeStrategy(Nil, List(closeRule))))
         when(dataClient.latestPrice(any[CurrencyPair])).thenReturn(IO.raiseError(new RuntimeException("Prices unavailable")))
 
         val result = for
-          svc <- makeService(settRepo, orderRepo, orderStatusRepo, brokerClient, dataClient, disp, Processing.trades(settRepo))
+          svc <- makeService(orderRepo, orderStatusRepo, brokerClient, dataClient, disp, runtime)
           res <- svc.processMarketStateUpdate(state).attempt
         yield res
 
@@ -1412,12 +1325,12 @@ class TradeServiceSpec extends IOWordSpec {
         ("the position read fails", IO.raiseError(AppError.BrokerUnavailable("HTTP 503")), false)
       ).foreach { (description, position, recovered) =>
         s"check an uncertain fresh entry without submitting again when $description" in {
-          val (settings, orders, statuses, broker, data, disp) = mocks
-          val rule                                             = Rule(TradeAction.OpenLong, Rule.Condition.TrendIs(Direction.Upward))
-          val unknown                                          = AppError.OrderOutcomeUnknown("inconclusive order lookups")
+          val (runtime, orders, statuses, broker, data, disp) = mocks
+          val rule                                            = Rule(TradeAction.OpenLong, Rule.Condition.TrendIs(Direction.Upward))
+          val unknown                                         = AppError.OrderOutcomeUnknown("inconclusive order lookups")
           val placed = Trades.order.copy(time = now, executions = List(Trades.execution), brokerPosition = Some(filledPosition))
           val pairs  = NonEmptyList.one(state.currencyPair)
-          when(settings.get(Users.uid)).thenReturnIO(Settings.trade.copy(strategy = TradeStrategy(List(rule), Nil)))
+          when(runtime.loadTradeSettings(Users.uid)).thenReturnIO(Settings.trade.copy(strategy = TradeStrategy(List(rule), Nil)))
           when(data.latestPrice(state.currencyPair)).thenReturnIO(Markets.priceRange)
           when(broker.find(Trades.broker, pairs)).thenReturn(IO.pure(Nil), position)
           when(broker.submit(Trades.broker, placed.order)).thenReturn(IO.raiseError(unknown))
@@ -1426,7 +1339,7 @@ class TradeServiceSpec extends IOWordSpec {
           when(orders.save(placed)).thenReturnUnit
 
           (for
-            svc    <- makeService(settings, orders, statuses, broker, data, disp, Processing.trades(settings))
+            svc    <- makeService(orders, statuses, broker, data, disp, runtime)
             result <- svc.processMarketStateUpdate(state.copy(currentPosition = None)).attempt
           yield result).asserting { result =>
             verify(broker, times(2)).find(Trades.broker, pairs)
@@ -1445,18 +1358,18 @@ class TradeServiceSpec extends IOWordSpec {
       }
 
       "hold a new entry when the broker reports the market closed" in {
-        val (settRepo, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
+        val (runtime, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
         val openLongRule = Rule(TradeAction.OpenLong, Rule.Condition.TrendIs(Direction.Upward))
         val settings     = Settings.trade.copy(strategy = TradeStrategy(List(openLongRule), Nil))
         val order        = settings.trading.toOrder(TradeOrder.Position.Buy, state.currencyPair, Markets.priceRange.close)
-        when(settRepo.get(any[UserId])).thenReturnIO(settings)
+        when(runtime.loadTradeSettings(any[UserId])).thenReturnIO(settings)
         when(dataClient.latestPrice(any[CurrencyPair])).thenReturnIO(Markets.priceRange)
         when(brokerClient.find(any[BrokerParameters], any[NonEmptyList[CurrencyPair]])).thenReturnIO(Nil)
         when(brokerClient.submit(any[BrokerParameters], any[TradeOrder])).thenReturnIO(OrderPlacementResult.MarketClosed())
         when(orderStatusRepo.save(any[TradeOrderPlacement], any[OrderPlacementStatus])).thenReturnUnit
 
         val result = for
-          svc <- makeService(settRepo, orderRepo, orderStatusRepo, brokerClient, dataClient, disp, Processing.trades(settRepo))
+          svc <- makeService(orderRepo, orderStatusRepo, brokerClient, dataClient, disp, runtime)
           _   <- svc.processMarketStateUpdate(state.copy(currentPosition = None))
         yield ()
 
@@ -1470,11 +1383,11 @@ class TradeServiceSpec extends IOWordSpec {
       }
 
       "drop a new entry that the broker cancels for any other reason" in {
-        val (settRepo, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
+        val (runtime, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
         val openLongRule = Rule(TradeAction.OpenLong, Rule.Condition.TrendIs(Direction.Upward))
         val settings     = Settings.trade.copy(strategy = TradeStrategy(List(openLongRule), Nil))
         val order        = settings.trading.toOrder(TradeOrder.Position.Buy, state.currencyPair, Markets.priceRange.close)
-        when(settRepo.get(any[UserId])).thenReturnIO(settings)
+        when(runtime.loadTradeSettings(any[UserId])).thenReturnIO(settings)
         when(dataClient.latestPrice(any[CurrencyPair])).thenReturnIO(Markets.priceRange)
         when(brokerClient.find(any[BrokerParameters], any[NonEmptyList[CurrencyPair]])).thenReturnIO(Nil)
         when(brokerClient.submit(any[BrokerParameters], any[TradeOrder]))
@@ -1482,7 +1395,7 @@ class TradeServiceSpec extends IOWordSpec {
         when(orderStatusRepo.save(any[TradeOrderPlacement], any[OrderPlacementStatus])).thenReturnUnit
 
         val result = for
-          svc <- makeService(settRepo, orderRepo, orderStatusRepo, brokerClient, dataClient, disp, Processing.trades(settRepo))
+          svc <- makeService(orderRepo, orderStatusRepo, brokerClient, dataClient, disp, runtime)
           _   <- svc.processMarketStateUpdate(state.copy(currentPosition = None))
         yield ()
 
@@ -1496,14 +1409,15 @@ class TradeServiceSpec extends IOWordSpec {
 
       List(TradeAction.ClosePosition, TradeAction.FlipToLong, TradeAction.FlipToShort).foreach { pendingAction =>
         s"not evaluate rules while a $pendingAction is pending" in {
-          val (settRepo, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
+          val (runtime, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
           val closeRule = Rule(TradeAction.ClosePosition, Rule.Condition.PositionIs(TradeOrder.Position.Buy))
           val openRule  = Rule(TradeAction.OpenLong, Rule.Condition.TrendIs(Direction.Upward))
           val held      = signalled(pendingAction, heldTrades).copy(requestedAt = now.minusSeconds(60))
-          when(settRepo.get(any[UserId])).thenReturnIO(Settings.trade.copy(strategy = TradeStrategy(List(openRule), List(closeRule))))
+          when(runtime.loadTradeSettings(any[UserId]))
+            .thenReturnIO(Settings.trade.copy(strategy = TradeStrategy(List(openRule), List(closeRule))))
 
           val result = for
-            svc <- makeService(settRepo, orderRepo, orderStatusRepo, brokerClient, dataClient, disp, Processing.trades(settRepo))
+            svc <- makeService(orderRepo, orderStatusRepo, brokerClient, dataClient, disp, runtime)
             // In a position the close rule fires, and flat the open rule does
             _ <- svc.processMarketStateUpdate(state.copy(pendingOrder = Some(held)))
             _ <- svc.processMarketStateUpdate(state.copy(currentPosition = None, pendingOrder = Some(held)))
@@ -1517,13 +1431,13 @@ class TradeServiceSpec extends IOWordSpec {
       }
 
       "keep evaluating rules while only an entry is held" in {
-        val (settRepo, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
+        val (runtime, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
         val openLongRule = Rule(TradeAction.OpenLong, Rule.Condition.TrendIs(Direction.Upward))
         val settings     = Settings.trade.copy(strategy = TradeStrategy(List(openLongRule), Nil))
         val order        = settings.trading.toOrder(TradeOrder.Position.Buy, state.currencyPair, Markets.priceRange.close)
         val placedOrder  = TradeOrderPlacement(Users.uid, order, Trades.broker, now, List(Trades.execution), Some(filledPosition))
         val held         = signalled(TradeAction.OpenLong).copy(requestedAt = now.minusSeconds(60))
-        when(settRepo.get(any[UserId])).thenReturnIO(settings)
+        when(runtime.loadTradeSettings(any[UserId])).thenReturnIO(settings)
         when(dataClient.latestPrice(any[CurrencyPair])).thenReturnIO(Markets.priceRange)
         when(brokerClient.find(any[BrokerParameters], any[NonEmptyList[CurrencyPair]]))
           .thenReturn(IO.pure(Nil), IO.pure(List(Trades.openedOrder)))
@@ -1532,7 +1446,7 @@ class TradeServiceSpec extends IOWordSpec {
         when(orderRepo.save(any[TradeOrderPlacement])).thenReturnUnit
 
         val result = for
-          svc <- makeService(settRepo, orderRepo, orderStatusRepo, brokerClient, dataClient, disp, Processing.trades(settRepo))
+          svc <- makeService(orderRepo, orderStatusRepo, brokerClient, dataClient, disp, runtime)
           _   <- svc.processMarketStateUpdate(state.copy(currentPosition = None, pendingOrder = Some(held)))
         yield ()
 
@@ -1551,13 +1465,13 @@ class TradeServiceSpec extends IOWordSpec {
       val placed = saved.copy(brokerPosition = Some(filledPosition))
 
       "replay an already recorded fill without recording or submitting it twice" in {
-        val (settings, orders, statuses, broker, data, disp) = mocks
-        when(settings.get(Users.uid)).thenReturnIO(Settings.trade)
+        val (runtime, orders, statuses, broker, data, disp) = mocks
+        when(runtime.loadTradeSettings(Users.uid)).thenReturnIO(Settings.trade)
         when(broker.find(Trades.broker, pairs)).thenReturnIO(List(Trades.openedOrder))
         when(orders.findLatestBy(Users.uid, Markets.gbpeur)).thenReturnSome(saved)
 
         (for
-          svc       <- makeService(settings, orders, statuses, broker, data, disp, Processing.fixed)
+          svc       <- makeService(orders, statuses, broker, data, disp, runtime)
           recovered <- svc.recoverPendingEntry(state, entry)
         yield recovered).asserting { recovered =>
           recovered mustBe true
@@ -1570,9 +1484,9 @@ class TradeServiceSpec extends IOWordSpec {
       }
 
       "reconstruct the missing entry of a filled flip from the broker" in {
-        val (settings, orders, statuses, broker, data, disp) = mocks
-        val flip                                             = entry.copy(action = TradeAction.FlipToLong, tradeIds = heldTrades)
-        when(settings.get(Users.uid)).thenReturnIO(Settings.trade)
+        val (runtime, orders, statuses, broker, data, disp) = mocks
+        val flip                                            = entry.copy(action = TradeAction.FlipToLong, tradeIds = heldTrades)
+        when(runtime.loadTradeSettings(Users.uid)).thenReturnIO(Settings.trade)
         when(broker.find(Trades.broker, pairs)).thenReturnIO(List(Trades.openedOrder))
         when(orders.findLatestBy(Users.uid, Markets.gbpeur)).thenReturnSome(saved.copy(time = entry.requestedAt.minusSeconds(1)))
         when(broker.findEntryExecutions(Trades.broker, Markets.gbpeur, TradeOrder.Position.Buy)).thenReturnIO(saved.executions)
@@ -1580,7 +1494,7 @@ class TradeServiceSpec extends IOWordSpec {
         when(orders.save(placed)).thenReturnUnit
 
         (for
-          svc       <- makeService(settings, orders, statuses, broker, data, disp, Processing.fixed)
+          svc       <- makeService(orders, statuses, broker, data, disp, runtime)
           recovered <- svc.recoverPendingEntry(state.copy(pendingOrder = Some(flip)), flip)
         yield recovered).asserting { recovered =>
           recovered mustBe true
@@ -1595,12 +1509,12 @@ class TradeServiceSpec extends IOWordSpec {
 
       List("flat" -> Nil, "short" -> List(Trades.openedOrder.copy(position = TradeOrder.Position.Sell))).foreach { (side, positions) =>
         s"never submit a missing long entry when the broker is $side" in {
-          val (settings, orders, statuses, broker, data, disp) = mocks
-          when(settings.get(Users.uid)).thenReturnIO(Settings.trade)
+          val (runtime, orders, statuses, broker, data, disp) = mocks
+          when(runtime.loadTradeSettings(Users.uid)).thenReturnIO(Settings.trade)
           when(broker.find(Trades.broker, pairs)).thenReturnIO(positions)
 
           (for
-            svc       <- makeService(settings, orders, statuses, broker, data, disp, Processing.fixed)
+            svc       <- makeService(orders, statuses, broker, data, disp, runtime)
             recovered <- svc.recoverPendingEntry(state, entry)
           yield recovered).asserting { recovered =>
             recovered mustBe false
@@ -1613,12 +1527,12 @@ class TradeServiceSpec extends IOWordSpec {
       }
 
       "ignore an order from a different account without checking its replacement" in {
-        val (settings, orders, statuses, broker, data, disp) = mocks
-        val other                                            = entry.copy(account = Trades.account.copy(id = "old"))
-        when(settings.get(Users.uid)).thenReturnIO(Settings.trade)
+        val (runtime, orders, statuses, broker, data, disp) = mocks
+        val other                                           = entry.copy(account = Trades.account.copy(id = "old"))
+        when(runtime.loadTradeSettings(Users.uid)).thenReturnIO(Settings.trade)
 
         (for
-          svc       <- makeService(settings, orders, statuses, broker, data, disp, Processing.fixed)
+          svc       <- makeService(orders, statuses, broker, data, disp, runtime)
           recovered <- svc.recoverPendingEntry(state.copy(pendingOrder = Some(other)), other)
         yield recovered).asserting { recovered =>
           recovered mustBe false
@@ -1655,18 +1569,18 @@ class TradeServiceSpec extends IOWordSpec {
 
       List(TradeAction.ClosePosition, TradeAction.FlipToShort).foreach { action =>
         s"send only a guarded close for $action if the price feed is unavailable" in {
-          val (settRepo, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
+          val (runtime, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
           val exit   = TradeOrder.Exit(state.currencyPair, BigDecimal("1.23"))
           val held   = pending(action).copy(referencePrice = Some(exit.price))
           val placed = TradeOrderPlacement(Users.uid, exit, settings.broker, now, exitFill.executions)
-          when(settRepo.get(Users.uid)).thenReturnIO(settings)
+          when(runtime.loadTradeSettings(Users.uid)).thenReturnIO(settings)
           when(dataClient.latestPrice(state.currencyPair)).thenReturn(IO.raiseError(AppError.AccessDenied("feed unavailable")))
           when(brokerClient.closeIfUnchanged(settings.broker, exit, guardedTrades)).thenReturnIO(exitFill)
           when(orderStatusRepo.save(placed, OrderPlacementStatus.Success)).thenReturnUnit
           when(orderRepo.save(placed)).thenReturnUnit
 
           (for
-            svc    <- makeService(settRepo, orderRepo, orderStatusRepo, brokerClient, dataClient, disp, Processing.trades(settRepo))
+            svc    <- makeService(orderRepo, orderStatusRepo, brokerClient, dataClient, disp, runtime)
             result <- svc.retryPendingOrder(state.copy(pendingOrder = Some(held)), requestedAt)
           yield result).asserting { result =>
             result mustBe RetryResult.Done
@@ -1683,16 +1597,16 @@ class TradeServiceSpec extends IOWordSpec {
           state.copy(pendingOrder = Some(pending(TradeAction.ClosePosition).copy(requestedAt = requestedAt.plusSeconds(1))))
       ).foreach { case (description, current) =>
         s"stop when the state holds $description" in {
-          val (settRepo, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
+          val (runtime, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
 
           val result = for
-            svc <- makeService(settRepo, orderRepo, orderStatusRepo, brokerClient, dataClient, disp, Processing.trades(settRepo))
+            svc <- makeService(orderRepo, orderStatusRepo, brokerClient, dataClient, disp, runtime)
             res <- svc.retryPendingOrder(current, requestedAt)
           yield res
 
           result.asserting { res =>
             res mustBe RetryResult.Done
-            verifyNoInteractions(settRepo, orderRepo, orderStatusRepo, brokerClient, dataClient)
+            verifyNoInteractions(runtime, orderRepo, orderStatusRepo, brokerClient, dataClient)
             disp.submittedActions mustBe empty
           }
         }
@@ -1700,16 +1614,16 @@ class TradeServiceSpec extends IOWordSpec {
 
       List(exitFill, OrderPlacementResult.NoPosition).foreach { closeResult =>
         s"publish the exit for its pending order and stop once the broker returns ${closeResult.status}" in {
-          val (settRepo, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
+          val (runtime, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
           val placedExit = TradeOrderPlacement(Users.uid, exitOrder, settings.broker, now, closeResult.executions)
-          when(settRepo.get(any[UserId])).thenReturnIO(settings)
+          when(runtime.loadTradeSettings(any[UserId])).thenReturnIO(settings)
           when(dataClient.latestPrice(any[CurrencyPair])).thenReturnIO(Markets.priceRange)
           when(brokerClient.closeIfUnchanged(settings.broker, exitOrder, guardedTrades)).thenReturnIO(closeResult)
           when(orderStatusRepo.save(any[TradeOrderPlacement], any[OrderPlacementStatus])).thenReturnUnit
           when(orderRepo.save(any[TradeOrderPlacement])).thenReturnUnit
 
           val result = for
-            svc <- makeService(settRepo, orderRepo, orderStatusRepo, brokerClient, dataClient, disp, Processing.trades(settRepo))
+            svc <- makeService(orderRepo, orderStatusRepo, brokerClient, dataClient, disp, runtime)
             res <- svc.retryPendingOrder(holding(TradeAction.ClosePosition), requestedAt)
           yield res
 
@@ -1729,14 +1643,14 @@ class TradeServiceSpec extends IOWordSpec {
         unsuccessfulCloses :+ ("blocked" -> Left(AppError.OrderPlacementBlocked(state.currencyPair, "position changed")))
       unsuccessfulRetries.foreach { case (description, closeResult) =>
         s"handle a $description guarded close without scheduling another attempt" in {
-          val (settRepo, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
-          when(settRepo.get(any[UserId])).thenReturnIO(settings)
+          val (runtime, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
+          when(runtime.loadTradeSettings(any[UserId])).thenReturnIO(settings)
           when(dataClient.latestPrice(any[CurrencyPair])).thenReturnIO(Markets.priceRange)
           when(brokerClient.closeIfUnchanged(settings.broker, exitOrder, guardedTrades)).thenReturn(IO.fromEither(closeResult))
           when(orderStatusRepo.save(any[TradeOrderPlacement], any[OrderPlacementStatus])).thenReturnUnit
 
           val result = for
-            svc <- makeService(settRepo, orderRepo, orderStatusRepo, brokerClient, dataClient, disp, Processing.trades(settRepo))
+            svc <- makeService(orderRepo, orderStatusRepo, brokerClient, dataClient, disp, runtime)
             res <- svc.retryPendingOrder(holding(TradeAction.ClosePosition), requestedAt).attempt
           yield res
 
@@ -1762,12 +1676,12 @@ class TradeServiceSpec extends IOWordSpec {
       }
 
       "propagate a trade settings lookup failure without dispatching any actions" in {
-        val (settRepo, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
-        val error                                                                  = new RuntimeException("Settings unavailable")
-        when(settRepo.get(any[UserId])).thenReturn(IO.raiseError(error))
+        val (runtime, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
+        val error                                                                 = new RuntimeException("Settings unavailable")
+        when(runtime.loadTradeSettings(any[UserId])).thenReturn(IO.raiseError(error))
 
         val result = for
-          svc <- makeService(settRepo, orderRepo, orderStatusRepo, brokerClient, dataClient, disp, Processing.trades(settRepo))
+          svc <- makeService(orderRepo, orderStatusRepo, brokerClient, dataClient, disp, runtime)
           res <- svc.retryPendingOrder(holding(TradeAction.ClosePosition), requestedAt).attempt
         yield res
 
@@ -1780,17 +1694,17 @@ class TradeServiceSpec extends IOWordSpec {
 
       List(TradeAction.ClosePosition, TradeAction.FlipToShort).foreach { action =>
         s"send only the guarded exit of a pending $action under a strategy that no longer loads" in {
-          val (settRepo, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
+          val (runtime, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
           val placedExit = TradeOrderPlacement(Users.uid, exitOrder, settings.broker, now, List(exitExecution))
-          val invalid    = Processing.runtime(_ => IO.raiseError(AppError.FailedValidation("Invalid strategy")))
-          when(settRepo.get(any[UserId])).thenReturnIO(settings)
+          when(runtime.load(any[UserId])).thenReturn(IO.raiseError(AppError.FailedValidation("Invalid strategy")))
+          when(runtime.loadTradeSettings(any[UserId])).thenReturnIO(settings)
           when(dataClient.latestPrice(any[CurrencyPair])).thenReturnIO(Markets.priceRange)
           when(brokerClient.closeIfUnchanged(settings.broker, exitOrder, guardedTrades)).thenReturnIO(exitFill)
           when(orderStatusRepo.save(any[TradeOrderPlacement], any[OrderPlacementStatus])).thenReturnUnit
           when(orderRepo.save(any[TradeOrderPlacement])).thenReturnUnit
 
           val result = for
-            svc <- makeService(settRepo, orderRepo, orderStatusRepo, brokerClient, dataClient, disp, invalid)
+            svc <- makeService(orderRepo, orderStatusRepo, brokerClient, dataClient, disp, runtime)
             res <- svc.retryPendingOrder(holding(action), requestedAt)
           yield res
 
@@ -1805,11 +1719,11 @@ class TradeServiceSpec extends IOWordSpec {
 
       List(TradeAction.ClosePosition, TradeAction.FlipToLong, TradeAction.FlipToShort).foreach { action =>
         s"discard a legacy $action without trade IDs before contacting the broker" in {
-          val (settRepo, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
-          val held                                                                   = pending(action).copy(tradeIds = Nil)
+          val (runtime, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
+          val held                                                                  = pending(action).copy(tradeIds = Nil)
 
           val result = for
-            svc <- makeService(settRepo, orderRepo, orderStatusRepo, brokerClient, dataClient, disp, Processing.trades(settRepo))
+            svc <- makeService(orderRepo, orderStatusRepo, brokerClient, dataClient, disp, runtime)
             res <- svc.retryPendingOrder(state.copy(pendingOrder = Some(held)), requestedAt)
           yield res
 
@@ -1827,12 +1741,12 @@ class TradeServiceSpec extends IOWordSpec {
       ).foreach { case (description, configured) =>
         List(TradeAction.ClosePosition, TradeAction.FlipToShort, TradeAction.OpenLong).foreach { action =>
           s"discard a pending $action instead of sending it to $description" in {
-            val (settRepo, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
+            val (runtime, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
             val current = if action == TradeAction.OpenLong then pendingLong else holding(action)
-            when(settRepo.get(any[UserId])).thenReturnIO(settings.copy(broker = configured))
+            when(runtime.loadTradeSettings(any[UserId])).thenReturnIO(settings.copy(broker = configured))
 
             val result = for
-              svc <- makeService(settRepo, orderRepo, orderStatusRepo, brokerClient, dataClient, disp, Processing.trades(settRepo))
+              svc <- makeService(orderRepo, orderStatusRepo, brokerClient, dataClient, disp, runtime)
               res <- svc.retryPendingOrder(current, requestedAt)
             yield res
 
@@ -1846,17 +1760,17 @@ class TradeServiceSpec extends IOWordSpec {
       }
 
       "send a pending exit with the credentials that its account has now" in {
-        val (settRepo, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
-        val rotated                                                                = BrokerParameters.Oanda("rotated-key", true, "account")
+        val (runtime, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
+        val rotated                                                               = BrokerParameters.Oanda("rotated-key", true, "account")
         val placedExit = TradeOrderPlacement(Users.uid, exitOrder, rotated, now, List(exitExecution))
-        when(settRepo.get(any[UserId])).thenReturnIO(settings.copy(broker = rotated))
+        when(runtime.loadTradeSettings(any[UserId])).thenReturnIO(settings.copy(broker = rotated))
         when(dataClient.latestPrice(any[CurrencyPair])).thenReturnIO(Markets.priceRange)
         when(brokerClient.closeIfUnchanged(rotated, exitOrder, guardedTrades)).thenReturnIO(exitFill)
         when(orderStatusRepo.save(any[TradeOrderPlacement], any[OrderPlacementStatus])).thenReturnUnit
         when(orderRepo.save(any[TradeOrderPlacement])).thenReturnUnit
 
         val result = for
-          svc <- makeService(settRepo, orderRepo, orderStatusRepo, brokerClient, dataClient, disp, Processing.trades(settRepo))
+          svc <- makeService(orderRepo, orderStatusRepo, brokerClient, dataClient, disp, runtime)
           res <- svc.retryPendingOrder(holding(TradeAction.ClosePosition), requestedAt)
         yield res
 
@@ -1869,14 +1783,14 @@ class TradeServiceSpec extends IOWordSpec {
       }
 
       "propagate a position lookup failure before retrying a flip" in {
-        val (settRepo, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
-        val error                                                                  = new RuntimeException("Positions unavailable")
-        when(settRepo.get(any[UserId])).thenReturnIO(settings)
+        val (runtime, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
+        val error                                                                 = new RuntimeException("Positions unavailable")
+        when(runtime.loadTradeSettings(any[UserId])).thenReturnIO(settings)
         when(dataClient.latestPrice(any[CurrencyPair])).thenReturnIO(Markets.priceRange)
         when(brokerClient.find(settings.broker, NonEmptyList.one(state.currencyPair))).thenReturn(IO.raiseError(error))
 
         val result = for
-          svc <- makeService(settRepo, orderRepo, orderStatusRepo, brokerClient, dataClient, disp, Processing.trades(settRepo))
+          svc <- makeService(orderRepo, orderStatusRepo, brokerClient, dataClient, disp, runtime)
           res <- svc.retryPendingOrder(holding(TradeAction.FlipToShort), requestedAt).attempt
         yield res
 
@@ -1900,8 +1814,8 @@ class TradeServiceSpec extends IOWordSpec {
         val flipping = holding(flipAction).copy(currentPosition = state.currentPosition.map(_.copy(position = initialPosition)))
 
         s"return MarketClosed without opening when the guarded exit of $flipAction is refused again" in {
-          val (settRepo, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
-          when(settRepo.get(any[UserId])).thenReturnIO(settings)
+          val (runtime, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
+          when(runtime.loadTradeSettings(any[UserId])).thenReturnIO(settings)
           when(dataClient.latestPrice(any[CurrencyPair])).thenReturnIO(Markets.priceRange)
           // The position lookup checks the side only; the guarded exit checks the original IDs.
           when(brokerClient.find(settings.broker, NonEmptyList.one(state.currencyPair)))
@@ -1909,7 +1823,7 @@ class TradeServiceSpec extends IOWordSpec {
           when(brokerClient.closeIfUnchanged(settings.broker, exitOrder, guardedTrades)).thenReturnIO(marketClosedExit)
 
           val result = for
-            svc <- makeService(settRepo, orderRepo, orderStatusRepo, brokerClient, dataClient, disp, Processing.trades(settRepo))
+            svc <- makeService(orderRepo, orderStatusRepo, brokerClient, dataClient, disp, runtime)
             res <- svc.retryPendingOrder(flipping, requestedAt)
           yield res
 
@@ -1928,7 +1842,7 @@ class TradeServiceSpec extends IOWordSpec {
           OrderPlacementResult.NoPosition -> Nil
         ).foreach { case (closeResult, position) =>
           s"open the $targetPosition side of a held $flipAction once its close returns ${closeResult.status}" in {
-            val (settRepo, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
+            val (runtime, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
             val placedExit = TradeOrderPlacement(Users.uid, exitOrder, settings.broker, now, closeResult.executions)
             val placedOpen =
               TradeOrderPlacement(
@@ -1939,7 +1853,7 @@ class TradeServiceSpec extends IOWordSpec {
                 List(Trades.execution),
                 Some(BrokerPosition.from(openedOrder))
               )
-            when(settRepo.get(any[UserId])).thenReturnIO(settings)
+            when(runtime.loadTradeSettings(any[UserId])).thenReturnIO(settings)
             when(dataClient.latestPrice(any[CurrencyPair])).thenReturnIO(Markets.priceRange)
             when(brokerClient.find(any[BrokerParameters], any[NonEmptyList[CurrencyPair]]))
               .thenReturn(IO.pure(position), IO.pure(List(openedOrder)))
@@ -1949,7 +1863,7 @@ class TradeServiceSpec extends IOWordSpec {
             when(orderRepo.save(any[TradeOrderPlacement])).thenReturnUnit
 
             val result = for
-              svc <- makeService(settRepo, orderRepo, orderStatusRepo, brokerClient, dataClient, disp, Processing.trades(settRepo))
+              svc <- makeService(orderRepo, orderStatusRepo, brokerClient, dataClient, disp, runtime)
               res <- svc.retryPendingOrder(flipping, requestedAt)
             yield res
 
@@ -1977,8 +1891,8 @@ class TradeServiceSpec extends IOWordSpec {
             ("settle only the exit on a permanent rejection", IO.raiseError(AppError.ClientFailure("oanda", "400")), settling(placedExit))
           ).foreach { (description, refusal, expected) =>
             s"$description after the ${closeResult.status} exit of a pending $flipAction" in {
-              val (settRepo, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
-              when(settRepo.get(any[UserId])).thenReturnIO(settings)
+              val (runtime, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
+              when(runtime.loadTradeSettings(any[UserId])).thenReturnIO(settings)
               when(dataClient.latestPrice(any[CurrencyPair])).thenReturnIO(Markets.priceRange)
               when(brokerClient.find(settings.broker, NonEmptyList.one(state.currencyPair))).thenReturnIO(position)
               when(brokerClient.closeIfUnchanged(settings.broker, exitOrder, guardedTrades)).thenReturnIO(closeResult)
@@ -1988,7 +1902,7 @@ class TradeServiceSpec extends IOWordSpec {
                 val _ = when(orderRepo.save(placedExit)).thenReturnUnit
 
               val result = for
-                svc <- makeService(settRepo, orderRepo, orderStatusRepo, brokerClient, dataClient, disp, Processing.trades(settRepo))
+                svc <- makeService(orderRepo, orderStatusRepo, brokerClient, dataClient, disp, runtime)
                 res <- svc.retryPendingOrder(flipping, requestedAt)
               yield res
 
@@ -2013,16 +1927,16 @@ class TradeServiceSpec extends IOWordSpec {
           "once the state has a newer candle"   -> flipping.copy(lastTimeStateCandle = newerCandle)
         ).foreach { case (description, current) =>
           s"send only the close of a held $flipAction $description" in {
-            val (settRepo, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
+            val (runtime, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
             val placedExit = TradeOrderPlacement(Users.uid, exitOrder, settings.broker, now, List(exitExecution))
-            when(settRepo.get(any[UserId])).thenReturnIO(settings)
+            when(runtime.loadTradeSettings(any[UserId])).thenReturnIO(settings)
             when(dataClient.latestPrice(any[CurrencyPair])).thenReturnIO(Markets.priceRange)
             when(brokerClient.closeIfUnchanged(settings.broker, exitOrder, guardedTrades)).thenReturnIO(exitFill)
             when(orderStatusRepo.save(any[TradeOrderPlacement], any[OrderPlacementStatus])).thenReturnUnit
             when(orderRepo.save(any[TradeOrderPlacement])).thenReturnUnit
 
             val result = for
-              svc <- makeService(settRepo, orderRepo, orderStatusRepo, brokerClient, dataClient, disp, Processing.trades(settRepo))
+              svc <- makeService(orderRepo, orderStatusRepo, brokerClient, dataClient, disp, runtime)
               res <- svc.retryPendingOrder(current, requestedAt)
             yield res
 
@@ -2036,13 +1950,13 @@ class TradeServiceSpec extends IOWordSpec {
         }
 
         s"propagate a configuration lookup failure without sending either leg of a held $flipAction" in {
-          val (settRepo, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
-          val error                                                                  = new RuntimeException("Configuration unavailable")
-          val unreadable                                                             = Processing.runtime(_ => IO.raiseError(error))
-          when(settRepo.get(any[UserId])).thenReturnIO(settings)
+          val (runtime, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
+          val error                                                                 = new RuntimeException("Configuration unavailable")
+          when(runtime.load(any[UserId])).thenReturn(IO.raiseError(error))
+          when(runtime.loadTradeSettings(any[UserId])).thenReturnIO(settings)
 
           val result = for
-            svc <- makeService(settRepo, orderRepo, orderStatusRepo, brokerClient, dataClient, disp, unreadable)
+            svc <- makeService(orderRepo, orderStatusRepo, brokerClient, dataClient, disp, runtime)
             res <- svc.retryPendingOrder(flipping, requestedAt).attempt
           yield res
 
@@ -2055,7 +1969,7 @@ class TradeServiceSpec extends IOWordSpec {
         }
 
         s"record the $targetPosition side of a held $flipAction that is open at the broker but not in the state" in {
-          val (settRepo, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
+          val (runtime, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
           val filledOrder = TradeOrder.Enter(targetPosition, state.currencyPair, openedOrder.openPrice, openedOrder.volume)
           val recovered   =
             TradeOrderPlacement(
@@ -2066,7 +1980,7 @@ class TradeServiceSpec extends IOWordSpec {
               List(Trades.execution),
               Some(BrokerPosition.from(openedOrder))
             )
-          when(settRepo.get(any[UserId])).thenReturnIO(settings)
+          when(runtime.loadTradeSettings(any[UserId])).thenReturnIO(settings)
           when(dataClient.latestPrice(any[CurrencyPair])).thenReturnIO(Markets.priceRange)
           when(brokerClient.find(any[BrokerParameters], any[NonEmptyList[CurrencyPair]])).thenReturnIO(List(openedOrder))
           when(brokerClient.findEntryExecutions(any[BrokerParameters], any[CurrencyPair], any[TradeOrder.Position]))
@@ -2075,7 +1989,7 @@ class TradeServiceSpec extends IOWordSpec {
           when(orderRepo.save(any[TradeOrderPlacement])).thenReturnUnit
 
           val result = for
-            svc <- makeService(settRepo, orderRepo, orderStatusRepo, brokerClient, dataClient, disp, Processing.trades(settRepo))
+            svc <- makeService(orderRepo, orderStatusRepo, brokerClient, dataClient, disp, runtime)
             res <- svc.retryPendingOrder(flipping, requestedAt)
           yield res
 
@@ -2091,14 +2005,14 @@ class TradeServiceSpec extends IOWordSpec {
         }
 
         s"discard a held $flipAction whose $targetPosition side the state already holds" in {
-          val (settRepo, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
+          val (runtime, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
           val flipped = flipping.copy(currentPosition = state.currentPosition.map(_.copy(position = targetPosition)))
-          when(settRepo.get(any[UserId])).thenReturnIO(settings)
+          when(runtime.loadTradeSettings(any[UserId])).thenReturnIO(settings)
           when(dataClient.latestPrice(any[CurrencyPair])).thenReturnIO(Markets.priceRange)
           when(brokerClient.find(any[BrokerParameters], any[NonEmptyList[CurrencyPair]])).thenReturnIO(List(openedOrder))
 
           val result = for
-            svc <- makeService(settRepo, orderRepo, orderStatusRepo, brokerClient, dataClient, disp, Processing.trades(settRepo))
+            svc <- makeService(orderRepo, orderStatusRepo, brokerClient, dataClient, disp, runtime)
             res <- svc.retryPendingOrder(flipped, requestedAt)
           yield res
 
@@ -2113,12 +2027,12 @@ class TradeServiceSpec extends IOWordSpec {
         }
 
         s"propagate the failure to save a filled $flipAction entry without settling the pending flip" in {
-          val (settRepo, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
-          val error                                                                  = new RuntimeException("Entry could not be saved")
+          val (runtime, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
+          val error                                                                 = new RuntimeException("Entry could not be saved")
           val placedExit = TradeOrderPlacement(Users.uid, exitOrder, settings.broker, now, List(exitExecution))
           val placedOpen =
             TradeOrderPlacement(Users.uid, openOrder, settings.broker, now, List(Trades.execution), Some(BrokerPosition.from(openedOrder)))
-          when(settRepo.get(any[UserId])).thenReturnIO(settings)
+          when(runtime.loadTradeSettings(any[UserId])).thenReturnIO(settings)
           when(dataClient.latestPrice(any[CurrencyPair])).thenReturnIO(Markets.priceRange)
           when(brokerClient.find(any[BrokerParameters], any[NonEmptyList[CurrencyPair]]))
             .thenReturn(IO.pure(List(heldPosition)), IO.pure(List(openedOrder)))
@@ -2129,7 +2043,7 @@ class TradeServiceSpec extends IOWordSpec {
           when(orderRepo.save(placedOpen)).thenReturn(IO.raiseError(error))
 
           val result = for
-            svc <- makeService(settRepo, orderRepo, orderStatusRepo, brokerClient, dataClient, disp, Processing.trades(settRepo))
+            svc <- makeService(orderRepo, orderStatusRepo, brokerClient, dataClient, disp, runtime)
             res <- svc.retryPendingOrder(flipping, requestedAt).attempt
           yield res
 
@@ -2145,10 +2059,10 @@ class TradeServiceSpec extends IOWordSpec {
       }
 
       "send a held entry again and publish it for its pending order once it fills" in {
-        val (settRepo, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
+        val (runtime, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
         val order       = settings.trading.toOrder(TradeOrder.Position.Buy, state.currencyPair, Markets.priceRange.close)
         val placedOrder = TradeOrderPlacement(Users.uid, order, settings.broker, now, List(Trades.execution), Some(filledPosition))
-        when(settRepo.get(any[UserId])).thenReturnIO(settings)
+        when(runtime.loadTradeSettings(any[UserId])).thenReturnIO(settings)
         when(dataClient.latestPrice(any[CurrencyPair])).thenReturnIO(Markets.priceRange)
         when(brokerClient.find(any[BrokerParameters], any[NonEmptyList[CurrencyPair]]))
           .thenReturn(IO.pure(Nil), IO.pure(List(Trades.openedOrder)))
@@ -2157,7 +2071,7 @@ class TradeServiceSpec extends IOWordSpec {
         when(orderRepo.save(any[TradeOrderPlacement])).thenReturnUnit
 
         val result = for
-          svc <- makeService(settRepo, orderRepo, orderStatusRepo, brokerClient, dataClient, disp, Processing.trades(settRepo))
+          svc <- makeService(orderRepo, orderStatusRepo, brokerClient, dataClient, disp, runtime)
           res <- svc.retryPendingOrder(pendingLong, requestedAt)
         yield res
 
@@ -2171,15 +2085,15 @@ class TradeServiceSpec extends IOWordSpec {
       }
 
       "return MarketClosed without scheduling another attempt when a held entry is refused again" in {
-        val (settRepo, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
+        val (runtime, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
         val order = settings.trading.toOrder(TradeOrder.Position.Buy, state.currencyPair, Markets.priceRange.close)
-        when(settRepo.get(any[UserId])).thenReturnIO(settings)
+        when(runtime.loadTradeSettings(any[UserId])).thenReturnIO(settings)
         when(dataClient.latestPrice(any[CurrencyPair])).thenReturnIO(Markets.priceRange)
         when(brokerClient.find(any[BrokerParameters], any[NonEmptyList[CurrencyPair]])).thenReturnIO(Nil)
         when(brokerClient.submit(settings.broker, order)).thenReturnIO(OrderPlacementResult.MarketClosed())
 
         val result = for
-          svc <- makeService(settRepo, orderRepo, orderStatusRepo, brokerClient, dataClient, disp, Processing.trades(settRepo))
+          svc <- makeService(orderRepo, orderStatusRepo, brokerClient, dataClient, disp, runtime)
           res <- svc.retryPendingOrder(pendingLong, requestedAt)
         yield res
 
@@ -2192,9 +2106,9 @@ class TradeServiceSpec extends IOWordSpec {
       }
 
       "discard a held entry that the broker now cancels for another reason" in {
-        val (settRepo, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
+        val (runtime, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
         val order = settings.trading.toOrder(TradeOrder.Position.Buy, state.currencyPair, Markets.priceRange.close)
-        when(settRepo.get(any[UserId])).thenReturnIO(settings)
+        when(runtime.loadTradeSettings(any[UserId])).thenReturnIO(settings)
         when(dataClient.latestPrice(any[CurrencyPair])).thenReturnIO(Markets.priceRange)
         when(brokerClient.find(any[BrokerParameters], any[NonEmptyList[CurrencyPair]])).thenReturnIO(Nil)
         when(brokerClient.submit(any[BrokerParameters], any[TradeOrder]))
@@ -2202,7 +2116,7 @@ class TradeServiceSpec extends IOWordSpec {
         when(orderStatusRepo.save(any[TradeOrderPlacement], any[OrderPlacementStatus])).thenReturnUnit
 
         val result = for
-          svc <- makeService(settRepo, orderRepo, orderStatusRepo, brokerClient, dataClient, disp, Processing.trades(settRepo))
+          svc <- makeService(orderRepo, orderStatusRepo, brokerClient, dataClient, disp, runtime)
           res <- svc.retryPendingOrder(pendingLong, requestedAt)
         yield res
 
@@ -2222,11 +2136,11 @@ class TradeServiceSpec extends IOWordSpec {
         "once the state has a newer candle"            -> pendingLong.copy(lastTimeStateCandle = newerCandle)
       ).foreach { case (description, current) =>
         s"discard a held entry $description" in {
-          val (settRepo, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
-          when(settRepo.get(any[UserId])).thenReturnIO(settings)
+          val (runtime, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
+          when(runtime.loadTradeSettings(any[UserId])).thenReturnIO(settings)
 
           val result = for
-            svc <- makeService(settRepo, orderRepo, orderStatusRepo, brokerClient, dataClient, disp, Processing.trades(settRepo))
+            svc <- makeService(orderRepo, orderStatusRepo, brokerClient, dataClient, disp, runtime)
             res <- svc.retryPendingOrder(current, requestedAt)
           yield res
 
@@ -2239,12 +2153,12 @@ class TradeServiceSpec extends IOWordSpec {
       }
 
       "discard a held entry under a strategy that no longer loads" in {
-        val (settRepo, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
-        val invalid = Processing.runtime(_ => IO.raiseError(AppError.FailedValidation("Invalid strategy")))
-        when(settRepo.get(any[UserId])).thenReturnIO(settings)
+        val (runtime, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
+        when(runtime.load(any[UserId])).thenReturn(IO.raiseError(AppError.FailedValidation("Invalid strategy")))
+        when(runtime.loadTradeSettings(any[UserId])).thenReturnIO(settings)
 
         val result = for
-          svc <- makeService(settRepo, orderRepo, orderStatusRepo, brokerClient, dataClient, disp, invalid)
+          svc <- makeService(orderRepo, orderStatusRepo, brokerClient, dataClient, disp, runtime)
           res <- svc.retryPendingOrder(pendingLong, requestedAt)
         yield res
 
@@ -2256,13 +2170,13 @@ class TradeServiceSpec extends IOWordSpec {
       }
 
       "propagate a configuration lookup failure without sending or discarding a held entry" in {
-        val (settRepo, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
-        val error                                                                  = new RuntimeException("Configuration unavailable")
-        val unreadable                                                             = Processing.runtime(_ => IO.raiseError(error))
-        when(settRepo.get(any[UserId])).thenReturnIO(settings)
+        val (runtime, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
+        val error                                                                 = new RuntimeException("Configuration unavailable")
+        when(runtime.load(any[UserId])).thenReturn(IO.raiseError(error))
+        when(runtime.loadTradeSettings(any[UserId])).thenReturnIO(settings)
 
         val result = for
-          svc <- makeService(settRepo, orderRepo, orderStatusRepo, brokerClient, dataClient, disp, unreadable)
+          svc <- makeService(orderRepo, orderStatusRepo, brokerClient, dataClient, disp, runtime)
           res <- svc.retryPendingOrder(pendingLong, requestedAt).attempt
         yield res
 
@@ -2284,14 +2198,14 @@ class TradeServiceSpec extends IOWordSpec {
         )
       do
         s"discard a pending $action without submitting an order when the $source holds the opposite position" in {
-          val (settRepo, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
+          val (runtime, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
           val current = holding(action).copy(currentPosition = currentPosition)
-          when(settRepo.get(any[UserId])).thenReturnIO(settings)
+          when(runtime.loadTradeSettings(any[UserId])).thenReturnIO(settings)
           when(dataClient.latestPrice(any[CurrencyPair])).thenReturnIO(Markets.priceRange)
           when(brokerClient.find(settings.broker, NonEmptyList.one(state.currencyPair))).thenReturnIO(brokerPositions)
 
           val result = for
-            svc <- makeService(settRepo, orderRepo, orderStatusRepo, brokerClient, dataClient, disp, Processing.trades(settRepo))
+            svc <- makeService(orderRepo, orderStatusRepo, brokerClient, dataClient, disp, runtime)
             res <- svc.retryPendingOrder(current, requestedAt)
           yield res
 
@@ -2305,11 +2219,11 @@ class TradeServiceSpec extends IOWordSpec {
         }
 
       "record a held entry that is open at the broker but not in the state" in {
-        val (settRepo, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
-        val opened                                                                 = Trades.openedOrder
+        val (runtime, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
+        val opened                                                                = Trades.openedOrder
         val filledOrder = TradeOrder.Enter(opened.position, state.currencyPair, opened.openPrice, opened.volume)
         val recovered   = TradeOrderPlacement(Users.uid, filledOrder, settings.broker, now, List(Trades.execution), Some(filledPosition))
-        when(settRepo.get(any[UserId])).thenReturnIO(settings)
+        when(runtime.loadTradeSettings(any[UserId])).thenReturnIO(settings)
         when(dataClient.latestPrice(any[CurrencyPair])).thenReturnIO(Markets.priceRange)
         when(brokerClient.find(any[BrokerParameters], any[NonEmptyList[CurrencyPair]])).thenReturnIO(List(opened))
         when(brokerClient.findEntryExecutions(any[BrokerParameters], any[CurrencyPair], any[TradeOrder.Position]))
@@ -2318,7 +2232,7 @@ class TradeServiceSpec extends IOWordSpec {
         when(orderRepo.save(any[TradeOrderPlacement])).thenReturnUnit
 
         val result = for
-          svc <- makeService(settRepo, orderRepo, orderStatusRepo, brokerClient, dataClient, disp, Processing.trades(settRepo))
+          svc <- makeService(orderRepo, orderStatusRepo, brokerClient, dataClient, disp, runtime)
           res <- svc.retryPendingOrder(pendingLong, requestedAt)
         yield res
 
@@ -2333,13 +2247,13 @@ class TradeServiceSpec extends IOWordSpec {
       }
 
       "discard a held entry whose position the state already holds" in {
-        val (settRepo, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
-        when(settRepo.get(any[UserId])).thenReturnIO(settings)
+        val (runtime, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
+        when(runtime.loadTradeSettings(any[UserId])).thenReturnIO(settings)
         when(dataClient.latestPrice(any[CurrencyPair])).thenReturnIO(Markets.priceRange)
         when(brokerClient.find(any[BrokerParameters], any[NonEmptyList[CurrencyPair]])).thenReturnIO(List(Trades.openedOrder))
 
         val result = for
-          svc <- makeService(settRepo, orderRepo, orderStatusRepo, brokerClient, dataClient, disp, Processing.trades(settRepo))
+          svc <- makeService(orderRepo, orderStatusRepo, brokerClient, dataClient, disp, runtime)
           res <- svc.retryPendingOrder(holding(TradeAction.OpenLong), requestedAt)
         yield res
 
@@ -2355,15 +2269,22 @@ class TradeServiceSpec extends IOWordSpec {
   }
 
   def mocks: (
-      TradeSettingsRepository[IO],
+      StrategyRuntime[IO],
       TradeOrderRepository[IO],
       OrderStatusRepository[IO],
       BrokerClient[IO],
       MarketDataClient[IO],
       MockActionDispatcher[IO]
   ) =
+    val runtime = mock[StrategyRuntime[IO]]
+    when(runtime.load(any[UserId])).thenAnswer { call =>
+      val uid = call.getArgument[UserId](0)
+      IO.defer(runtime.loadTradeSettings(uid)).map { settings =>
+        StrategyConfiguration(0L, Processing.sources, Some(SignalSettings(Processing.indicators)), Some(settings))
+      }
+    }
     (
-      mock[TradeSettingsRepository[IO]],
+      runtime,
       mock[TradeOrderRepository[IO]],
       mock[OrderStatusRepository[IO]],
       mock[BrokerClient[IO]],

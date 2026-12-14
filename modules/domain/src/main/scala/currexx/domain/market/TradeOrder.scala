@@ -101,6 +101,10 @@ enum OrderPlacementStatus derives ConfiguredCodec:
   case MarketClosed
   case Cancelled(reason: String)
 
+  def canOpenAfterClose: Boolean = this match
+    case OrderPlacementStatus.Success | OrderPlacementStatus.NoPosition => true
+    case _                                                              => false
+
 object OrderPlacementStatus:
   given Configuration = Configuration.default
     .withDiscriminator("kind")

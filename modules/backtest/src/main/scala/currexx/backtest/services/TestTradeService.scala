@@ -4,18 +4,12 @@ import cats.{Functor, Monad}
 import cats.effect.Ref
 import cats.syntax.functor.*
 import currexx.core.common.http.SearchParams
-import currexx.core.settings.TradeSettings
-import currexx.core.trade.db.{OrderStatusRepository, TradeOrderRepository, TradeSettingsRepository}
+import currexx.core.trade.db.{OrderStatusRepository, TradeOrderRepository}
 import currexx.core.trade.{EnterOrderStats, OrderStatistics, TradeOrderPlacement}
 import currexx.domain.market.{CurrencyPair, OrderPlacementStatus}
 import currexx.domain.user.UserId
 
 import scala.collection.mutable.ListBuffer
-
-final private class TestTradeSettingsRepository[F[_]](
-    private val settings: Ref[F, TradeSettings]
-) extends TradeSettingsRepository[F]:
-  override def get(uid: UserId): F[TradeSettings] = settings.get
 
 final private class TestTradeOrderRepository[F[_]: Functor](
     private val orders: Ref[F, ListBuffer[TradeOrderPlacement]]

@@ -18,7 +18,7 @@ import currexx.core.common.action.{Action, ActionDispatcher}
 import currexx.core.common.http.SearchParams
 import currexx.core.market.{MarketProfile, MarketState}
 import currexx.core.settings.{StrategyRuntime, TradeSettings}
-import currexx.core.trade.db.{OrderStatusRepository, TradeOrderRepository, TradeSettingsRepository}
+import currexx.core.trade.db.{OrderStatusRepository, TradeOrderRepository}
 import currexx.domain.errors.AppError
 import currexx.domain.market.{CandleCount, CurrencyPair, Interval, OpenedTradeOrder, OrderPlacementResult, OrderPlacementStatus, TradeOrder}
 import currexx.domain.monitor.Limits
@@ -32,7 +32,7 @@ import scala.concurrent.duration.*
 
 trait TradeService[F[_]]:
   // Lock before reading market state. Do not nest calls for the same user and pair.
-  private[core] def withPairLock[A](uid: UserId, cp: CurrencyPair)(fa: F[A]): F[A]
+  def withPairLock[A](uid: UserId, cp: CurrencyPair)(fa: F[A]): F[A]
 
   def getAllOrders(uid: UserId, sp: SearchParams): F[List[TradeOrderPlacement]]
   def getOrderStatistics(uid: UserId, sp: SearchParams): F[OrderStatistics]
@@ -51,7 +51,6 @@ enum RetryResult:
   case Done, MarketClosed
 
 final private class LiveTradeService[F[_]](
-    private val settingsRepository: TradeSettingsRepository[F],
     private val orderRepository: TradeOrderRepository[F],
     private val orderStatusRepository: OrderStatusRepository[F],
     private val brokerClient: BrokerClient[F],
@@ -64,7 +63,7 @@ final private class LiveTradeService[F[_]](
     clock: Clock[F],
     logger: Logger[F]
 ) extends TradeService[F] {
-  override private[core] def withPairLock[A](uid: UserId, cp: CurrencyPair)(fa: F[A]): F[A] =
+  override def withPairLock[A](uid: UserId, cp: CurrencyPair)(fa: F[A]): F[A] =
     tradeMutex.lock((uid, cp)).surround(fa)
 
   override def getAllOrders(uid: UserId, sp: SearchParams): F[List[TradeOrderPlacement]] =
@@ -92,14 +91,14 @@ final private class LiveTradeService[F[_]](
       closeStatus <- open.fold(F.pure(OrderPlacementStatus.NoPosition)) { top =>
         exitPlacement(top).flatMap(submitOrderPlacement(_)).map(_.status)
       }
-      _ <- F.raiseUnless(canOpenAfterClose(closeStatus)) {
+      _ <- F.raiseUnless(closeStatus.canOpenAfterClose) {
         val reason = closeStatus match
           case OrderPlacementStatus.Cancelled(reason) => s"prerequisite close was cancelled by broker: $reason"
           case OrderPlacementStatus.MarketClosed      => "prerequisite close was refused because the market is closed"
           case _                                      => "prerequisite close is still pending"
         AppError.OrderPlacementBlocked(order.currencyPair, reason)
       }
-      ts     <- settingsRepository.get(uid)
+      ts     <- runtime.loadTradeSettings(uid)
       time   <- clock.now
       result <- submitOrderPlacement(TradeOrderPlacement(uid, order, ts.broker, time))
       _      <- result.status match
@@ -130,10 +129,6 @@ final private class LiveTradeService[F[_]](
       price <- marketDataClient.latestPrice(top.order.currencyPair)
     yield TradeOrderPlacement(top.userId, TradeOrder.Exit(top.order.currencyPair, price.close), top.broker, time)
 
-  private def canOpenAfterClose(status: OrderPlacementStatus): Boolean = status match
-    case OrderPlacementStatus.Success | OrderPlacementStatus.NoPosition => true
-    case _                                                              => false
-
   override def closeOrderIfProfitIsOutsideRange(uid: UserId, cps: NonEmptyList[CurrencyPair], limits: Limits): F[Unit] =
     // One broker snapshot covers the whole batch. Overlapping batches must acquire their locks in the same order.
     val locks = cps.toList.distinct.sortBy(_.toString).traverse(cp => tradeMutex.lock((uid, cp)))
@@ -141,7 +136,7 @@ final private class LiveTradeService[F[_]](
 
   private def checkProfit(uid: UserId, cps: NonEmptyList[CurrencyPair], limits: Limits): F[Unit] =
     for
-      settings    <- settingsRepository.get(uid)
+      settings    <- runtime.loadTradeSettings(uid)
       foundOrders <- brokerClient.find(settings.broker, cps)
       time        <- clock.now
       _           <- foundOrders
@@ -167,7 +162,7 @@ final private class LiveTradeService[F[_]](
         logger.warn(error)(s"Checking original trades before retrying the close for ${exit.userId}/${exit.order.currencyPair}") >>
           storePendingOrder(exit, action, error.tradeIds.toList, signal, "close outcome unknown").as(RetryResult.Done)
       case Left(error)                                                          => F.raiseError(error)
-      case Right((placed, result)) if canOpenAfterClose(result.status)          => onClosed(placed).as(RetryResult.Done)
+      case Right((placed, result)) if result.status.canOpenAfterClose           => onClosed(placed).as(RetryResult.Done)
       case Right((_, OrderPlacementResult.MarketClosed(_))) if pending.nonEmpty => F.pure(RetryResult.MarketClosed)
       case Right((_, OrderPlacementResult.MarketClosed(Nil)))                   =>
         logger
@@ -225,7 +220,7 @@ final private class LiveTradeService[F[_]](
         ) >>
           discard(state, requestedAt)
       case Some(order) =>
-        settingsRepository.get(uid).flatMap { settings =>
+        runtime.loadTradeSettings(uid).flatMap { settings =>
           if settings.broker.account != order.account then
             logger.warn(s"Discarding pending ${order.action.print} for $uid/$cp: broker account changed") >>
               discard(state, requestedAt)
@@ -244,7 +239,7 @@ final private class LiveTradeService[F[_]](
     val (uid, cp) = (state.userId, state.currencyPair)
     val recovery  = for
       side      <- OptionT.fromOption[F](order.entrySide)
-      settings  <- OptionT.liftF(settingsRepository.get(uid)) if settings.broker.account == order.account
+      settings  <- OptionT.liftF(runtime.loadTradeSettings(uid)) if settings.broker.account == order.account
       positions <- OptionT.liftF(brokerClient.find(settings.broker, NonEmptyList.one(cp)))
       opened    <- OptionT.fromOption[F](positions.find(p => p.currencyPair == cp && p.position == side))
       _         <- OptionT.liftF(restorePlacement(uid, settings.broker, order, opened))
@@ -436,7 +431,7 @@ final private class LiveTradeService[F[_]](
     yield placed -> result
 
   override def findBrokerPosition(uid: UserId, cp: CurrencyPair): F[BrokerPosition] =
-    settingsRepository.get(uid).flatMap(ts => readBrokerPosition(ts.broker, cp))
+    runtime.loadTradeSettings(uid).flatMap(ts => readBrokerPosition(ts.broker, cp))
 
   // The broker tracks the position's entry price across all of its trades, so it is read back rather than derived from fills
   private def readBrokerPosition(broker: BrokerParameters, cp: CurrencyPair): F[BrokerPosition] =
@@ -480,7 +475,6 @@ final private class LiveTradeService[F[_]](
 
 object TradeService:
   def make[F[_]: {Temporal, Clock, Logger}](
-      settingsRepo: TradeSettingsRepository[F],
       orderRepository: TradeOrderRepository[F],
       orderStatusRepository: OrderStatusRepository[F],
       brokerClient: BrokerClient[F],
@@ -489,5 +483,5 @@ object TradeService:
       runtime: StrategyRuntime[F]
   ): F[TradeService[F]] =
     KeyedMutex[F, (UserId, CurrencyPair)].map { mutex =>
-      LiveTradeService[F](settingsRepo, orderRepository, orderStatusRepository, brokerClient, marketDataClient, dispatcher, runtime, mutex)
+      LiveTradeService[F](orderRepository, orderStatusRepository, brokerClient, marketDataClient, dispatcher, runtime, mutex)
     }

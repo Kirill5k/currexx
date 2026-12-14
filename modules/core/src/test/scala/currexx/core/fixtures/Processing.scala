@@ -1,9 +1,9 @@
 package currexx.core.fixtures
 
 import cats.effect.IO
-import currexx.core.settings.{GlobalSettings, SignalSettings, StrategyConfiguration, StrategyRuntime}
+import currexx.core.settings.{GlobalSettings, SignalSettings, StrategyConfiguration, StrategyRuntime, TradeSettings}
 import currexx.core.signal.{Signal, SignalBatch}
-import currexx.core.trade.db.TradeSettingsRepository
+import currexx.domain.errors.AppError
 import currexx.domain.market.Interval
 import currexx.domain.signal.{Indicator, ValueRole, ValueSource, ValueTransformation}
 import currexx.domain.user.UserId
@@ -30,15 +30,14 @@ object Processing:
 
   def runtime(configuration: UserId => IO[StrategyConfiguration]): StrategyRuntime[IO] =
     new StrategyRuntime[IO]:
-      def load(uid: UserId): IO[StrategyConfiguration] = configuration(uid)
+      def load(uid: UserId): IO[StrategyConfiguration]      = configuration(uid)
+      def loadTradeSettings(uid: UserId): IO[TradeSettings] =
+        configuration(uid).flatMap(c => IO.fromOption(c.trade)(AppError.NotSetup("Trade")))
 
   val fixed: StrategyRuntime[IO] =
     runtime(_ => IO.pure(StrategyConfiguration(0L, sources, Some(SignalSettings(indicators)), Some(Settings.trade))))
   def signals(repo: UserId => IO[SignalSettings]): StrategyRuntime[IO] =
     runtime(uid => repo(uid).flatMap(s => IO.fromEither(StrategyConfiguration.from(GlobalSettings(uid, Some(s), None, None)))))
-  def trades(repo: TradeSettingsRepository[IO]): StrategyRuntime[IO] =
-    runtime(uid => repo.get(uid).map(t => StrategyConfiguration(0L, sources, Some(SignalSettings(indicators)), Some(t))))
-
   def batch(signals: List[Signal]): SignalBatch = SignalBatch(
     interval = signals.headOption.fold(Interval.H1)(_.interval),
     revision = 0L,
