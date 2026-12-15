@@ -25,46 +25,20 @@ class BatchBacktesterSpec extends IOWordSpec {
       .fold(error => fail(error.getMessage, error), identity)
   }
 
-  "BatchBacktester.demoAccount" should {
-    "name the demo account's pairs as the majors without NZD/USD" in {
-      BatchBacktester.demoAccountPairs.map(_.toString) mustBe List("AUDUSD", "EURUSD", "GBPUSD", "USDCAD", "USDCHF")
-      MarketDataProvider.dukascopy.majors1hSearched.map(_.currencyPair).diff(BatchBacktester.demoAccountPairs) mustBe List(nzdUsd)
-    }
-
-    "put the demo account's pairs on one balance and leave NZD/USD out" in {
+  "StrategyAnalyser.report" should {
+    "put every pair that was simulated on the one account" in {
       val audUsd  = CurrencyPair.fromUnsafe("AUDUSD")
       val perPair = List(
         eurUsd -> member(eurUsd, BigDecimal("0.8")),
         audUsd -> member(audUsd, BigDecimal("0.9")),
         nzdUsd -> member(nzdUsd, BigDecimal("0.5"))
       )
-      val demo = BatchBacktester.demoAccount(perPair, BatchBacktester.riskSettings.initialBalance)
-      // Only the pairs that were simulated are named, not every pair the demo account trades
-      demo.map(_.pairs) mustBe Some(List(audUsd, eurUsd))
-      val account = demo.get.stats
-
-      account.initialBalance mustBe BigDecimal(10000)
-      account.total mustBe 2
-      account.completedTrades.map(_.currencyPair) must contain theSameElementsAs List(audUsd, eurUsd)
-      // The two pairs are down 100 and 200 in the same hour, which is 3% of the one balance they share
-      account.maxDrawdownPercent mustBe BigDecimal(3)
-      account.totalProfit mustBe BigDecimal(200)
-    }
-
-    "be no account at all, rather than one that earned nothing, when none of its pairs was simulated" in {
-      val perPair = List(nzdUsd -> member(nzdUsd, BigDecimal("0.5")))
-      BatchBacktester.demoAccount(perPair, BatchBacktester.riskSettings.initialBalance) mustBe None
-      BatchBacktester.demoAccount(Nil, BatchBacktester.riskSettings.initialBalance) mustBe None
-
       val report = StrategyAnalyser.report("s2", perPair)
-      report must include("none of the demo account's pairs was simulated")
-      (report must not).include("balance trading")
-    }
 
-    "name in the analysis only the pairs that share the balance" in {
-      val report =
-        StrategyAnalyser.report("s2", List(eurUsd -> member(eurUsd, BigDecimal("0.8")), nzdUsd -> member(nzdUsd, BigDecimal("0.5"))))
-      report must include("balance trading EURUSD)")
+      // The three pairs are down 200, 100 and 500 in the same hour, which is 8% of the one balance they share
+      report must include("DD=8.00%  (one 10000.00 balance trading AUDUSD, EURUSD, NZDUSD)")
+      // and 2.67% of the three balances the headline pools
+      report must include("DD=2.67%  biggestWin")
     }
   }
 
@@ -74,10 +48,17 @@ class BatchBacktesterSpec extends IOWordSpec {
         line.split("\\s+").take(2).toList mustBe List("s2", "candles=219")
       }
 
-    "end the line with the demo account's net and drawdown, after the pooled figures" in
+    "end the line with the drawdown of one account trading every pair, after the pooled figures" in
       BatchBacktester.runOne("s2", TestStrategy.s2_optimized, datasets, CandleCount.fromUnsafe(100)).asserting { line =>
         "(\\w+)=".r.findAllMatchIn(line).map(_.group(1)).toList mustBe
-          List("candles", "net", "closed", "forced", "win", "exp", "PF", "DD", "Sharpe", "gross", "costs", "acctNet", "acctDD")
+          List("candles", "net", "closed", "forced", "win", "exp", "PF", "DD", "Sharpe", "gross", "costs", "acctDD")
+      }
+
+    "report the pooled drawdown as the account's when a single pair was simulated" in
+      BatchBacktester.runOne("s2", TestStrategy.s2_optimized, datasets, CandleCount.fromUnsafe(100)).asserting { line =>
+        def figure(name: String) = s"\\b$name=\\s*([\\d.]+)%".r.findFirstMatchIn(line).map(_.group(1))
+        figure("acctDD") must not be empty
+        figure("acctDD") mustBe figure("DD")
       }
 
     "reject a window that consumes all 220 fixture candles" in

@@ -78,13 +78,12 @@ object StrategyAnalyser extends IOApp {
     )
 
   /** The headline pools one balance per pair, so its drawdown percentage is a fraction of what one account trading the same pairs would
-    * have seen. This line is that account, for the demo account's pairs that were simulated.
+    * have seen. This line is that account: the same trades, and so the same net, on one balance.
     */
-  private def oneAccount(account: Option[BatchBacktester.DemoAccount]): String =
-    account.fold("none of the demo account's pairs was simulated") { case BatchBacktester.DemoAccount(pairs, stats) =>
-      f"net=${money(stats.totalProfit)}%s  DD=${stats.maxDrawdownPercent.toDouble}%.2f%%  " +
-        s"(one ${money(stats.initialBalance)} balance trading ${pairs.mkString(", ")})"
-    }
+  private def oneAccount(statsPerPair: List[(CurrencyPair, OrderStats)]): String =
+    val account = OrderStats.combineAsAccount(statsPerPair.map(_._2), riskSettings.initialBalance)
+    val pairs   = statsPerPair.map(_._1).distinct.sorted
+    f"DD=${account.maxDrawdownPercent.toDouble}%.2f%%  (one ${money(account.initialBalance)}%s balance trading ${pairs.mkString(", ")}%s)"
 
   /** How much of the net a few trades carried. A strategy whose net survives the removal of its best trades is repeatable; one whose does
     * not was a handful of lucky entries wearing 200 trades as camouflage.
@@ -145,7 +144,7 @@ object StrategyAnalyser extends IOApp {
     val portfolio = OrderStats.combine(statsPerPair.map(_._2))
     val sections  = List(
       ""              -> headline(portfolio),
-      "one account"   -> List(oneAccount(BatchBacktester.demoAccount(statsPerPair, riskSettings.initialBalance))),
+      "one account"   -> List(oneAccount(statsPerPair)),
       "concentration" -> concentration(portfolio),
       "forced"        -> List(forcedClosures(portfolio)),
       "monthly"       -> monthly(portfolio),

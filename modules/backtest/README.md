@@ -51,13 +51,11 @@ results, so `net`, `DD`, `PF` and `Sharpe` describe six accounts added together.
 A pooled drawdown percentage is therefore several times smaller than one account
 trading the same pairs would see.
 
-`acctNet` and `acctDD` at the end of each row are the net and drawdown of one
-10,000 balance trading `BatchBacktester.demoAccountPairs` together (the majors
-without NZD/USD), using the same trades at the same sizes. Only the pairs that
-were simulated share the balance; when none of them was, both figures read `N/A`.
-`StrategyAnalyser` prints the same two figures under `one account`. They come from
-`OrderStats.combineAsAccount`; scoring, selection and upgrade thresholds still use
-the pooled `OrderStats.combine`.
+`acctDD` at the end of each row is the drawdown of one 10,000 balance making the
+same trades, at the same sizes, on every pair of the section. That account's net
+is the pooled `net`, so it has no column of its own. `StrategyAnalyser` prints the
+same figure under `one account`. It comes from `OrderStats.combineAsAccount`;
+scoring, selection and upgrade thresholds still use the pooled `OrderStats.combine`.
 
 The 24-month batch section reads `majors1hSearched`, one continuous series per
 pair. The candle window stays filled and an open position is carried across the
