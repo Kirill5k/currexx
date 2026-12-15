@@ -12,7 +12,16 @@ import currexx.core.market.db.MarketStateRepository
 import currexx.core.signal.SignalBatch
 import currexx.core.settings.{StrategyConfiguration, StrategyRuntime}
 import currexx.core.settings.db.SettingsRepository
-import currexx.core.trade.{BrokerPosition, EntrySignal, ExitGuard, PendingOrder, PendingSettlement, TradeAction, TradeOrderPlacement}
+import currexx.core.trade.{
+  BrokerPosition,
+  EntrySignal,
+  ExitGuard,
+  OrderTrigger,
+  PendingOrder,
+  PendingSettlement,
+  TradeAction,
+  TradeOrderPlacement
+}
 import currexx.domain.market.{CurrencyPair, Interval, OrderExecution, TradeOrder}
 import currexx.domain.signal.{Condition, Direction, ValueRole}
 import currexx.domain.user.UserId
@@ -43,6 +52,10 @@ class MarketServiceSpec extends IOWordSpec {
     case TradeAction.OpenShort     => PendingOrder.Open(requestedAt, Trades.account, entrySignal(TradeOrder.Position.Sell))
     case TradeAction.FlipToLong    => PendingOrder.Flip(requestedAt, Trades.account, exitGuard, entrySignal(TradeOrder.Position.Buy))
     case TradeAction.FlipToShort   => PendingOrder.Flip(requestedAt, Trades.account, exitGuard, entrySignal(TradeOrder.Position.Sell))
+
+  // The close that is left of a flip: it is still recorded as the flip when it is sent
+  private def closeOf(flip: TradeAction): PendingOrder =
+    PendingOrder.Close(requestedAt, Trades.account, exitGuard, Some(OrderTrigger(flip, Some(candleTime), Some(3L))))
 
   "A MarketService" when {
     "clearState" should {
@@ -605,7 +618,7 @@ class MarketServiceSpec extends IOWordSpec {
           yield ()
 
           result.asserting { _ =>
-            verify(stateRepo).save(current.copy(pendingOrder = Some(pending(TradeAction.ClosePosition))))
+            verify(stateRepo).save(current.copy(pendingOrder = Some(closeOf(TradeAction.FlipToLong))))
             disp.submittedActions mustBe List(Action.RetryPendingOrder(Users.uid, Markets.gbpeur, requestedAt, 1))
           }
         }
@@ -708,7 +721,7 @@ class MarketServiceSpec extends IOWordSpec {
         yield ()
 
         result.asserting { _ =>
-          verify(stateRepo).save(flipping.copy(pendingOrder = Some(pending(TradeAction.ClosePosition))))
+          verify(stateRepo).save(flipping.copy(pendingOrder = Some(closeOf(TradeAction.FlipToShort))))
           disp.submittedActions mustBe List(Action.RetryPendingOrder(Users.uid, Markets.gbpeur, requestedAt, 1))
         }
       }

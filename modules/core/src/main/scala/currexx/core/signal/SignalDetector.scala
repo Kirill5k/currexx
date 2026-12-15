@@ -3,7 +3,7 @@ package currexx.core.signal
 import com.github.benmanes.caffeine.cache.{Cache, Caffeine}
 import currexx.calculations.Statistics
 import currexx.domain.market.{CurrencyPair, Interval, MarketTimeSeriesData}
-import currexx.domain.signal.{CombinationLogic, Condition, Indicator}
+import currexx.domain.signal.{CombinationLogic, Condition, Indicator, ValueTransformation as VT}
 
 import java.time.Instant
 import currexx.domain.user.UserId
@@ -34,7 +34,7 @@ final private class PureSignalDetector extends SignalDetector {
       case tc: Indicator.ThresholdCrossing          => detectThresholdCrossing(uid, window, tc).toList
       case lc: Indicator.LinesCrossing              => detectLinesCrossing(uid, window, lc).toList
       case kc: Indicator.KeltnerChannel             => detectBarrierCrossing(uid, window, kc).toList
-      case vrd: Indicator.VolatilityRegimeDetection => detectVolatilityRegimeChange(uid, window, vrd).toList
+      case vrd: Indicator.VolatilityRegimeDetection => detectVolatilityRegime(uid, window, vrd).toList
       case c: Indicator.Composite                   => detectComposite(uid, window, c)
       case plc: Indicator.PriceLineCrossing         => detectPriceLineCrossing(uid, window, plc).toList
       case bb: Indicator.BollingerBands             => detectBollingerBandsCrossing(uid, window, bb).toList
@@ -46,8 +46,10 @@ final private class PureSignalDetector extends SignalDetector {
   ): Option[Signal] =
     val source      = ValueTransformer.extractFrom(window, indicator.source)
     val transformed = ValueTransformer.transformTo(source, window, indicator.transformation, 2)
+    // A candle without a crossing still says which zone the value is in, so the stored zone does not depend on a crossing being seen.
     Condition
       .thresholdCrossing(transformed, indicator.lowerBoundary, indicator.upperBoundary)
+      .orElse(Condition.thresholdLevel(transformed, indicator.lowerBoundary, indicator.upperBoundary))
       .map(makeSignal(uid, window, indicator))
 
   private def detectTrendChange(
@@ -86,16 +88,24 @@ final private class PureSignalDetector extends SignalDetector {
       .bandCrossing(priceLine, upperBand, lowerBand)
       .map(makeSignal(uid, window, indicator))
 
-  private def detectVolatilityRegimeChange(
+  // Reports the regime on every candle the window can cover, so the stored reading is right whether or not its last change was seen.
+  // A window too short for the averages reports nothing; SignalBatch.unavailable then withdraws the reading.
+  private def detectVolatilityRegime(
       uid: UserId,
       window: NumericalWindow,
       indicator: Indicator.VolatilityRegimeDetection
   ): Option[Signal] =
-    val atrLine   = ValueTransformer.averageTrueRange(window.closings, window, indicator.atrLength)
-    val atrMaLine = ValueTransformer.transformTo(atrLine, window, indicator.smoothingType, 3)
-    Condition
-      .volatilityRegimeChange(atrLine, atrMaLine)
-      .map(makeSignal(uid, window, indicator))
+    val candles = window.closings.length
+    if candles < indicator.requiredCandles then None
+    else
+      // The oldest candles have no ATR. They are left out, so that only ATR values are averaged.
+      val candlesWithAtr = candles - VT.atrWarmUp(indicator.atrLength)
+      val atrLine        = ValueTransformer.averageTrueRange(window.closings, window, indicator.atrLength, candlesWithAtr)
+      // The newest candle's average, and the one of the candle before it to tell a change of regime
+      val atrMaLine = ValueTransformer.transformTo(atrLine, window, indicator.smoothingType, 2)
+      Condition
+        .volatilityRegime(atrLine, atrMaLine)
+        .map(makeSignal(uid, window, indicator))
 
   private def detectValue(
       uid: UserId,
@@ -111,10 +121,12 @@ final private class PureSignalDetector extends SignalDetector {
 
   private def detectComposite(uid: UserId, window: NumericalWindow, composite: Indicator.Composite): List[Signal] =
     val children = composite.indicators.toList.map(detect(uid, window))
-    val success  = composite.combinator match
-      case CombinationLogic.All => children.forall(_.nonEmpty)
-      case CombinationLogic.Any => children.exists(_.nonEmpty)
-    if success then children.flatten else Nil
+    composite.combinator match
+      case CombinationLogic.Any => children.flatten
+      case CombinationLogic.All =>
+        // A level says where an indicator stands, not that it fired: it does not open the gate and is not held back by it.
+        val allFired = children.forall(_.exists(!_.condition.isLevel))
+        if allFired then children.flatten else children.flatten.filter(_.condition.isLevel)
 
   private def detectPriceLineCrossing(
       uid: UserId,

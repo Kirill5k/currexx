@@ -2,17 +2,19 @@ package currexx.backtest.services
 
 import cats.data.NonEmptyList
 import cats.effect.IO
-import currexx.backtest.{DataWindow, MarketMark, OrderStats, RiskSettings, TestSettings, TransactionCosts}
+import currexx.backtest.{DataWindow, MarketDataProvider, MarketMark, OrderStats, RiskSettings, TestSettings, TransactionCosts}
 import currexx.backtest.types.given
+import currexx.calculations.{MomentumOscillators, MovingAverages, Volatility}
+import currexx.core.market.{MarketState, MomentumZone, Reading}
 import currexx.core.signal.{Signal, SignalDetector}
 import currexx.core.trade.{Rule, TradeAction, TradeOrderPlacement, TradeStrategy}
-import currexx.domain.market.{CurrencyPair, Interval, MarketTimeSeriesData, PriceRange, TradeOrder}
-import currexx.domain.signal.{Indicator, ValueRole, ValueSource, ValueTransformation}
+import currexx.domain.market.{CandleCount, CurrencyPair, Interval, MarketTimeSeriesData, PriceRange, TradeOrder}
+import currexx.domain.signal.{Indicator, ValueRole, ValueSource, ValueTransformation, VolatilityRegime}
 import currexx.domain.user.UserId
 import fs2.{Chunk, Stream}
 import kirill5k.common.cats.test.IOWordSpec
 
-import java.time.Instant
+import java.time.{Instant, ZoneOffset}
 
 class TestServicesSpec extends IOWordSpec {
 
@@ -57,6 +59,10 @@ class TestServicesSpec extends IOWordSpec {
     )
 
   private def closeTime(data: MarketTimeSeriesData): Instant = data.latestTime.plusSeconds(data.interval.toDuration.toSeconds).minusNanos(1)
+
+  // The same bar with everything that is not yet known when it opens replaced
+  private def duringBar(data: MarketTimeSeriesData, high: Double, low: Double, close: Double, volume: Double): MarketTimeSeriesData =
+    data.copy(prices = NonEmptyList(data.prices.head.copy(high = high, low = low, close = close, volume = volume), data.prices.tail))
 
   private def run(services: TestServices[IO], data: List[MarketTimeSeriesData], detector: SignalDetector): IO[Unit] =
     Stream.emits(data).covary[IO].through(services.processMarketData(detector)).compile.drain
@@ -389,6 +395,139 @@ class TestServicesSpec extends IOWordSpec {
     }
   }
 
+  "TestServices replaying a volatility regime" should {
+    val fixture  = MarketDataProvider.Dataset("eur-usd-1h-walk-forward-full.csv")
+    val regime   = Indicator.VolatilityRegimeDetection(5, ValueTransformation.SMA(10))
+    val regimeId = regime.resolvedId.get
+    // The price tracker changes on every bar, so the rules are evaluated on every bar whatever the regime does
+    val indicators = List(regime, indicator)
+    val longInCalm = TradeStrategy(
+      List(Rule(TradeAction.OpenLong, Rule.Condition.Not(Rule.Condition.VolatilityIs(VolatilityRegime.High)))),
+      Nil
+    )
+
+    // Every bar of the fixture has the same range. Even days are widened here so that the regime really changes.
+    def withVolatileDays(data: MarketTimeSeriesData): MarketTimeSeriesData =
+      data.copy(prices = data.prices.map { price =>
+        val volatile = price.time.atOffset(ZoneOffset.UTC).getDayOfMonth % 2 == 0
+        if volatile then price.copy(high = price.high + 0.001, low = price.low - 0.001) else price
+      })
+
+    // The regime of the window's latest candle, straight from the kernels: ATR(5) against the average of its latest 10 values
+    def regimeOf(data: MarketTimeSeriesData): VolatilityRegime =
+      val prices = data.prices.toList
+      val atr    = Volatility.averageTrueRange(prices.map(_.close), prices.map(_.high), prices.map(_.low), 5).dropRight(4)
+      if atr.head > MovingAverages.simple(atr, 10).head then VolatilityRegime.High else VolatilityRegime.Low
+
+    // The windows read, the state stored after each of them went through the pipe, and the orders placed
+    def replay(candles: Int): IO[(List[MarketTimeSeriesData], List[MarketState], List[TradeOrderPlacement])] =
+      for
+        windows  <- MarketDataProvider.read[IO](fixture, CandleCount.fromUnsafe(candles)).map(withVolatileDays).compile.toList
+        services <- TestServices.make[IO](TestSettings.make(pair, longInCalm, indicators))
+        states   <- Stream
+          .emits(windows)
+          .covary[IO]
+          .through(services.processMarketData(SignalDetector.pure))
+          .evalMap(_ => services.marketState)
+          .compile
+          .toList
+        orders <- services.getAllOrders
+      yield (windows, states, orders)
+
+    "store after every bar the regime that the bar's own window gives, since the candle it last changed on" in
+      replay(20).asserting { (windows, states, orders) =>
+        // The first window only primes the simulator; each later one evaluates the window before it.
+        val signalWindows = windows.init
+        signalWindows must have size 200
+        val expected = signalWindows
+          .foldLeft(List.empty[Reading.Regime]) { (seen, window) =>
+            val current = regimeOf(window)
+            seen.headOption.filter(_.regime == current).getOrElse(Reading.Regime(current, window.latestTime)) :: seen
+          }
+          .reverse
+
+        states.head.profile.volatility() mustBe None
+        states.tail.map(_.profile.volatility()) mustBe expected.map(Some(_))
+        states.tail.foreach(state => (state.invalidated must not).contain(regimeId))
+
+        expected.map(_.confirmedAt).distinct.size must be >= 6
+        expected.map(_.regime).toSet mustBe VolatilityRegime.values.toSet
+        // The first window is read on a volatile day, where no change is seen: only the level makes the regime known.
+        expected.head mustBe Reading.Regime(VolatilityRegime.High, signalWindows.head.latestTime)
+        describe(orders).map(_._1) mustBe List("Buy")
+      }
+
+    "store no regime and leave its rules silent when the window is one candle short" in {
+      regime.requiredCandles mustBe 15
+      replay(14).asserting { (windows, states, orders) =>
+        windows must have size 207
+        states.foreach(_.profile.volatility() mustBe None)
+        states.tail.foreach(_.invalidated mustBe Set(regimeId))
+        states.last.profile.number(indicator.resolvedId.get) mustBe Some(BigDecimal(windows.init.last.prices.head.close))
+        orders mustBe Nil
+      }
+    }
+  }
+
+  "TestServices replaying a momentum zone" should {
+    val fixture = MarketDataProvider.Dataset("eur-usd-1h-walk-forward-full.csv")
+    val rsi     = Indicator.ThresholdCrossing(ValueSource.Close, ValueTransformation.RSI(5), 70, 30)
+    // Long on entering the oversold zone, out on entering the overbought one
+    val swings = TradeStrategy(
+      List(Rule(TradeAction.OpenLong, Rule.Condition.MomentumEntered(MomentumZone.Oversold))),
+      List(Rule(TradeAction.ClosePosition, Rule.Condition.MomentumEntered(MomentumZone.Overbought)))
+    )
+
+    // The fixture only ever rises, which pins RSI at its top. A 30-hour wave is laid over it so that RSI visits every zone.
+    def withSwings(data: MarketTimeSeriesData): MarketTimeSeriesData =
+      data.copy(prices = data.prices.map { price =>
+        val swing = 0.004 * math.sin(price.time.getEpochSecond / 3600.0 * 2 * math.Pi / 30)
+        price.copy(open = price.open + swing, high = price.high + swing, low = price.low + swing, close = price.close + swing)
+      })
+
+    // The zone of the window's latest candle, straight from the kernel
+    def zoneOf(data: MarketTimeSeriesData): MomentumZone =
+      val value = MomentumOscillators.relativeStrengthIndex(data.prices.toList.map(_.close), 5).head
+      if value >= 70 then MomentumZone.Overbought else if value <= 30 then MomentumZone.Oversold else MomentumZone.Neutral
+
+    "store after every bar the zone that the bar's own window gives, since the candle it last changed on" in {
+      val result = for
+        windows  <- MarketDataProvider.read[IO](fixture, CandleCount.fromUnsafe(20)).map(withSwings).compile.toList
+        services <- TestServices.make[IO](TestSettings.make(pair, swings, List(rsi)))
+        states   <- Stream
+          .emits(windows)
+          .covary[IO]
+          .through(services.processMarketData(SignalDetector.pure))
+          .evalMap(_ => services.marketState)
+          .compile
+          .toList
+        orders <- services.getAllOrders
+      yield (windows, states, orders)
+
+      result.asserting { (windows, states, orders) =>
+        val signalWindows = windows.init
+        val expected      = signalWindows
+          .foldLeft(List.empty[Reading.Zone]) { (seen, window) =>
+            val current = zoneOf(window)
+            seen.headOption.filter(_.zone == current).getOrElse(Reading.Zone(current, window.latestTime)) :: seen
+          }
+          .reverse
+
+        states.head.profile.momentum() mustBe None
+        states.tail.map(_.profile.momentum()) mustBe expected.map(Some(_))
+        expected.map(_.zone).toSet mustBe MomentumZone.values.toSet
+        expected.map(_.confirmedAt).distinct.size must be >= 12
+
+        // The zone the replay starts in is read from a level and is not an entry; every later visit to a zone is one.
+        val visits = expected.distinctBy(_.confirmedAt).map(_.zone)
+        val longs  = visits.tail.count(_ == MomentumZone.Oversold)
+        longs must be >= 3
+        describe(orders).map(_._1).count(_ == "Buy") mustBe longs
+        describe(orders).map(_._1).take(2) mustBe List("Buy", "Exit")
+      }
+    }
+  }
+
   "PeriodSimulation" should {
     "handle a closure in the data the same way in both list loops as in the stream" in {
       val data = List(
@@ -437,6 +576,51 @@ class TestServicesSpec extends IOWordSpec {
         expected.total mustBe 1
         direct mustBe expected
         prepared mustBe expected
+      }
+    }
+
+    "fill and account the same whatever the bar an order fills in goes on to do" in {
+      // The first close opens a long at the second bar's open, and the second close exits at the third bar's open
+      val entering = bar("2026-01-15T10:00:00Z", close = 1.1, interval = Interval.H1)
+      val exiting  = bar("2026-01-15T11:00:00Z", open = 1.1, close = 0.9, interval = Interval.H1)
+      val last     = bar("2026-01-15T12:00:00Z", open = 0.9, close = 0.9, interval = Interval.H1)
+      val strategy = settingsWith(List(longAbove), List(closeBelow))
+
+      (for
+        expected <- simulate(strategy, List(entering, exiting, last))
+        actual   <- simulate(strategy, List(entering, exiting, duringBar(last, high = 1.5, low = 0.2, close = 1.3, volume = 7)))
+      yield (expected, actual)).asserting { case ((orders, stats), (laterOrders, laterStats)) =>
+        describe(orders) mustBe List(
+          ("Buy", BigDecimal("1.1"), exiting.latestTime.plusSeconds(100)),
+          ("Exit", BigDecimal("0.9"), last.latestTime.plusSeconds(100))
+        )
+        describe(laterOrders) mustBe describe(orders)
+        laterStats mustBe stats
+      }
+    }
+
+    "fill and account the same whatever range and volume the bars of an open position have" in {
+      // The first close opens a long that is held to the end, so every later close is needed to value it
+      val entering = bar("2026-01-15T10:00:00Z", close = 1.1, interval = Interval.H1)
+      val held     = bar("2026-01-15T11:00:00Z", open = 1.1, close = 1.2, interval = Interval.H1)
+      val last     = bar("2026-01-15T12:00:00Z", open = 1.2, close = 1.3, interval = Interval.H1)
+      val strategy = settingsWith(List(longAbove))
+
+      (for
+        expected <- simulate(strategy, List(entering, held, last))
+        actual   <- simulate(
+          strategy,
+          List(
+            entering,
+            duringBar(held, high = 1.9, low = 0.3, close = 1.2, volume = 7),
+            duringBar(last, high = 1.8, low = 0.2, close = 1.3, volume = 9)
+          )
+        )
+      yield (expected, actual)).asserting { case ((orders, stats), (laterOrders, laterStats)) =>
+        describe(orders) mustBe List(("Buy", BigDecimal("1.1"), held.latestTime.plusSeconds(100)))
+        stats.forcedClosureCount mustBe 1
+        describe(laterOrders) mustBe describe(orders)
+        laterStats mustBe stats
       }
     }
 
@@ -568,6 +752,25 @@ class TestServicesSpec extends IOWordSpec {
   }
 
   "ExecutionInput" should {
+
+    "give the execution bar nothing but its open and leave earlier bars as they were" in {
+      val earlier = PriceRange(0.9, 1.0, 0.8, 0.85, 100, Instant.parse("2026-01-02T20:00:00Z"))
+      val current = bar("2026-01-02T21:00:00Z", open = 0.8, close = 0.7, interval = Interval.H1)
+      val window  = current.copy(prices = NonEmptyList.of(current.prices.head, earlier))
+      val staged  = ExecutionInput.from(window)
+
+      staged.data.prices mustBe NonEmptyList.of(PriceRange(0.8, 0.8, 0.8, 0.8, 0, current.latestTime), earlier)
+      // The real close is kept only to value the account once the bar has ended
+      staged.mark mustBe MarketMark(BigDecimal("0.7"), closeTime(current))
+    }
+
+    "stage the same execution data whatever the bar goes on to do" in {
+      val current = bar("2026-01-02T21:00:00Z", open = 0.8, close = 0.7, interval = Interval.H1)
+      val later   = duringBar(current, high = 1.5, low = 0.2, close = 1.3, volume = 7)
+
+      ExecutionInput.from(later).data mustBe ExecutionInput.from(current).data
+      ExecutionInput.from(later).copy(mark = ExecutionInput.from(current).mark) mustBe ExecutionInput.from(current)
+    }
 
     "have no closure when the execution bar opens as the signal bar ends" in {
       val signal  = friday(close = 0.9)

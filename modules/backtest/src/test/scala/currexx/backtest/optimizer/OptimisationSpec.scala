@@ -4,6 +4,7 @@ import currexx.algorithms.Parameters
 import currexx.backtest.{OrderStats, TestStrategy}
 import currexx.backtest.MarketDataProvider.{Corpus, Dataset, DateRange}
 import currexx.backtest.optimizer.ScoringFunction
+import currexx.backtest.services.PeriodSimulation
 import currexx.core.trade.{Rule, TradeAction, TradeStrategy}
 import currexx.domain.market.CandleCount
 import currexx.domain.signal.{Indicator, ValueRole, ValueSource, ValueTransformation as VT}
@@ -78,6 +79,25 @@ class OptimisationSpec extends IOWordSpec {
   }
 
   "The round-configured optimisation dispatcher" should {
+    "refuse a round that reads fewer candles than the volatility regime of its base or of a seed needs" in {
+      given Random = Random(91)
+      val params   = Parameters.GA(2, 0, 0.0, 0.0, 0.0, shuffle = false)
+      // The base regime, ATR(10) under SMA(20), needs 30 candles. The seed's, ATR(25) under SMA(50), needs 75 once it is no longer fixed.
+      val shortForBase = round("short-for-base", params).copy(candleCount = CandleCount.fromUnsafe(29))
+      val shortForSeed = round("short-for-seed", params).copy(candleCount = CandleCount.fromUnsafe(74), fixedIndicators = Set.empty)
+
+      val result = Files.forAsync[IO].tempDirectory.use { outputDirectory =>
+        List(shortForBase, shortForSeed).traverse(Optimisation.make[IO](_, 1, outputDirectory = outputDirectory).attempt)
+      }
+
+      result.asserting { outcomes =>
+        outcomes.map(_.swap.toOption.map(_.getMessage)) mustBe List(
+          Some("Round short-for-base reads 29 candles, but the volatility regime of its base strategy needs 30"),
+          Some("Round short-for-seed reads 74 candles, but the volatility regime of one of its seeds needs 75")
+        )
+      }
+    }
+
     "reject a population that cannot retain the base and accepted seeds" in {
       given Random = Random(91)
       val params   = Parameters.GA(1, 0, 0.0, 0.0, 0.0, shuffle = false)
@@ -97,6 +117,8 @@ class OptimisationSpec extends IOWordSpec {
         outcome.swap.toOption.get.getMessage must include("seed")
         reports must have size 1
         reports.head._2.linesIterator.toList must contain("Candle count: 250")
+        // The report of a run that did not finish still says which simulation it was made with
+        reports.head._2.linesIterator.toList must contain(s"Simulation version: ${PeriodSimulation.simulationVersion}")
         (reports.head._2 must not).include("## Final Results")
       }
     }

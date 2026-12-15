@@ -19,11 +19,13 @@ trait OrderStatusRepository[F[_]] extends Repository[F]:
   def getStatistics(uid: UserId, sp: SearchParams): F[OrderStatistics]
 
 final private class LiveOrderStatusRepository[F[_]: Async](
-    private val collection: MongoCollection[F, OrderStatusEntity]
+    private val collection: MongoCollection[F, OrderStatusEntity],
+    // The version this instance was deployed as, recorded with every status it stores
+    private val build: Option[String]
 ) extends OrderStatusRepository[F]:
 
   def save(top: TradeOrderPlacement, status: OrderPlacementStatus): F[Unit] =
-    collection.insertOne(OrderStatusEntity.from(top, status)).void
+    collection.insertOne(OrderStatusEntity.from(top, status, build)).void
 
   def getStatistics(uid: UserId, sp: SearchParams): F[OrderStatistics] =
     collection
@@ -82,11 +84,15 @@ object OrderStatusRepository extends MongoJsonCodecs:
   private val indexByTime   = Index.ascending(Field.Time)
   private val indexByStatus = Index.ascending(Field.Status)
 
+  // The same variable the health endpoint reports as the application version
   def make[F[_]](db: MongoDatabase[F])(using F: Async[F]): F[OrderStatusRepository[F]] =
+    F.delay(sys.env.get("VERSION").filter(_.nonEmpty)).flatMap(make(db, _))
+
+  def make[F[_]](db: MongoDatabase[F], build: Option[String])(using F: Async[F]): F[OrderStatusRepository[F]] =
     for
       coll <- db.getCollectionWithCodec[OrderStatusEntity](Repository.Collection.OrderStatus)
       _    <- coll.createIndex(indexByUid)
       _    <- coll.createIndex(indexByCp)
       _    <- coll.createIndex(indexByTime)
       _    <- coll.createIndex(indexByStatus)
-    yield LiveOrderStatusRepository[F](coll.withAddedCodec[CurrencyPair])
+    yield LiveOrderStatusRepository[F](coll.withAddedCodec[CurrencyPair], build)

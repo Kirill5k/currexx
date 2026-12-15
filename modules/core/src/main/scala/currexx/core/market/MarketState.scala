@@ -39,6 +39,9 @@ final case class MarketState(
     configRevision: Option[Long] = None,
     interval: Option[Interval] = None,
     invalidated: Set[IndicatorId] = Set.empty,
+    // Readings that the candle window was too short for when it was last read. A short window is reported when a reading joins them,
+    // not on every candle that it stays short for.
+    unreadable: Set[IndicatorId] = Set.empty,
     sources: Map[IndicatorId, Indicator] = Map.empty,
     // An order the broker has not confirmed yet. It is sent again until it is, and it is cleared by the write that applies
     // the placement made for it, or discarded when it can no longer be sent.

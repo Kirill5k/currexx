@@ -61,6 +61,7 @@ class StrategyCatalogueSpec extends AnyWordSpec with Matchers {
       import StrategyCatalogue.Entry
 
       val candles100 = List(CandleCount.fromUnsafe(100))
+      val candles104 = List(CandleCount.fromUnsafe(104))
       val candles150 = List(CandleCount.fromUnsafe(150))
       val expected   = List(
         Entry("s2_optimized", TestStrategy.s2_optimized),
@@ -75,7 +76,7 @@ class StrategyCatalogueSpec extends AnyWordSpec with Matchers {
         Entry("s1_v2_optimized", TestStrategy.s1_v2_optimized),
         Entry("s1_v2_optimized_v2", TestStrategy.s1_v2_optimized_v2),
         Entry("s4_optimized_v2", TestStrategy.s4_optimized_v2),
-        Entry("s4_optimized_v20", TestStrategy.s4_optimized_v20, batchCandleCounts = candles100),
+        Entry("s4_optimized_v20", TestStrategy.s4_optimized_v20, batchCandleCounts = candles104),
         Entry("s6_optimized", TestStrategy.s6_optimized),
         Entry("s6_optimized_v25", TestStrategy.s6_optimized_v25, batchCandleCounts = candles100),
         Entry("s6_optimized_v28", TestStrategy.s6_optimized_v28, batchCandleCounts = candles100),
@@ -91,6 +92,16 @@ class StrategyCatalogueSpec extends AnyWordSpec with Matchers {
 
     "include every retained strategy in batch evaluation" in {
       StrategyCatalogue.entries.filterNot(_.includeInBatch) mustBe empty
+    }
+
+    "read every strategy from a window long enough for its volatility regime" in {
+      val uncovered = for
+        entry <- StrategyCatalogue.entries
+        count <- entry.batchCandleCounts
+        if entry.strategy.indicator.requiredCandles > count.value
+      yield s"${entry.name} needs ${entry.strategy.indicator.requiredCandles} candles and is run at ${count.value}"
+
+      uncovered mustBe empty
     }
   }
 }

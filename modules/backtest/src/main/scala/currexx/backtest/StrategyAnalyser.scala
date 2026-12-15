@@ -22,8 +22,8 @@ import scala.math.BigDecimal.RoundingMode
   * closures (unrealized marks propped it up), per-month and per-pair spread (it worked in one regime or on one pair), and the long/short
   * split (it was a directional bet on the account currency wearing a strategy's clothes).
   *
-  * Usage: `sbt "backtest/runMain currexx.backtest.StrategyAnalyser [name ...]"`, where each name is a key of
-  * [[BatchBacktester.strategies]]. With no names it analyses every strategy registered there.
+  * Usage: `sbt "backtest/runMain currexx.backtest.StrategyAnalyser [name ...]"`, where each name is the name of an entry in
+  * [[StrategyCatalogue.batch]]. With no names it analyses every strategy registered there.
   */
 object StrategyAnalyser extends IOApp {
   inline given logger: Logger[IO] = Slf4jLogger.getLogger[IO]
@@ -76,6 +76,15 @@ object StrategyAnalyser extends IOApp {
         f"biggestWin=${money(stats.biggestWin)}%s  biggestLoss=${money(stats.biggestLoss)}%s  " +
         f"maxConsecLosses=${stats.maxConsecutiveLosses}%d  maxConsecWins=${stats.maxConsecutiveWins}%d"
     )
+
+  /** The headline pools one balance per pair, so its drawdown percentage is a fraction of what one account trading the same pairs would
+    * have seen. This line is that account, for the demo account's pairs that were simulated.
+    */
+  private def oneAccount(account: Option[BatchBacktester.DemoAccount]): String =
+    account.fold("none of the demo account's pairs was simulated") { case BatchBacktester.DemoAccount(pairs, stats) =>
+      f"net=${money(stats.totalProfit)}%s  DD=${stats.maxDrawdownPercent.toDouble}%.2f%%  " +
+        s"(one ${money(stats.initialBalance)} balance trading ${pairs.mkString(", ")})"
+    }
 
   /** How much of the net a few trades carried. A strategy whose net survives the removal of its best trades is repeatable; one whose does
     * not was a handful of lucky entries wearing 200 trades as camouflage.
@@ -136,6 +145,7 @@ object StrategyAnalyser extends IOApp {
     val portfolio = OrderStats.combine(statsPerPair.map(_._2))
     val sections  = List(
       ""              -> headline(portfolio),
+      "one account"   -> List(oneAccount(BatchBacktester.demoAccount(statsPerPair, riskSettings.initialBalance))),
       "concentration" -> concentration(portfolio),
       "forced"        -> List(forcedClosures(portfolio)),
       "monthly"       -> monthly(portfolio),
@@ -157,8 +167,14 @@ object StrategyAnalyser extends IOApp {
     else {
       val selected = if (args.isEmpty) catalogue else catalogue.filter(entry => args.contains(entry.name))
       selected
-        .traverse(entry => statsPerPair(entry.strategy).map(stats => report(entry.name, stats)))
-        .flatMap(reports => IO.println("\n===== STRATEGY ANALYSIS =====\n" + reports.mkString("\n\n")))
+        .flatTraverse { entry =>
+          entry.batchCandleCounts.traverse(count => statsPerPair(entry.strategy, count).map(stats => report(entry.name, stats, count)))
+        }
+        .flatMap(reports =>
+          IO.println(
+            s"\n===== STRATEGY ANALYSIS (simulation version ${PeriodSimulation.simulationVersion}) =====\n" + reports.mkString("\n\n")
+          )
+        )
         .as(ExitCode.Success)
     }
   }

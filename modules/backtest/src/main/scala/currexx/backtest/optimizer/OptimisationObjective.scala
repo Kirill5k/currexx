@@ -42,18 +42,19 @@ object OptimisationObjective {
       backtests <- OptimisationBacktest.make(corpus, strategy, poolSize, candleCount, otherIndicators, signalDetector, diagnostics)
       canonicalise = (candidate: TestStrategy) =>
         searchSpace.fold[Either[Throwable, TestStrategy]](Right(candidate))(_.canonicalise(candidate))
-      baseline  <- prepareBaseline(backtests, scoringFunction, searchObjective, strategy, canonicalise, diagnostics)
+      scoringFor = (candidate: TestStrategy) => scoringWithinWindow(scoringFunction, candidate, candleCount, otherIndicators)
+      baseline  <- prepareBaseline(backtests, scoringFor, searchObjective, strategy, canonicalise, diagnostics)
       selection <- memoize[F, TestStrategy, SelectionEvidence] { candidate =>
         for
           _        <- diagnostics.traverse_(_.foldStarted(RunDiagnostics.Stage.Validation))
           stats    <- backtests.validationWithPairs(candidate, RunDiagnostics.Stage.Validation)
-          evidence <- Async[F].fromEither(SelectionEvidence.fromStats(candidate, stats, scoringFunction))
+          evidence <- Async[F].fromEither(SelectionEvidence.fromStats(candidate, stats, scoringFor(candidate)))
           _        <- diagnostics.traverse_(_.foldCompleted(RunDiagnostics.Stage.Validation))
         yield evidence
       }
       objective = new OptimisationObjective(
         backtests,
-        scoringFunction,
+        scoringFor,
         searchSpace,
         diagnostics,
         selection,
@@ -66,7 +67,10 @@ object OptimisationObjective {
       }
       evaluator <- FoldRotatingEvaluator.cachedScores[F](
         backtests.searchFoldsWithPairs(RunDiagnostics.Stage.Search).zipWithIndex.map { case (run, fold) =>
-          candidate => run(candidate).flatMap(stats => Async[F].fromEither(objective.searchScore(candidate, stats, fold)))
+          candidate =>
+            // Nothing a simulation could add: the candidate scores zero whatever it trades.
+            if candleWindowViolation(candidate, candleCount, otherIndicators).nonEmpty then Async[F].pure(0.0)
+            else run(candidate).flatMap(stats => Async[F].fromEither(objective.searchScore(candidate, stats, fold)))
         },
         objective.canonicalise,
         diagnostics.map(_.evaluatorObserver),
@@ -81,9 +85,42 @@ object OptimisationObjective {
       objective.selectionEvidence
     )
 
+  /** A window shorter than a candidate's volatility regime needs leaves that regime unreadable, so the rules that read it never fire and
+    * whatever the candidate then scores describes a different strategy. The same holds for a regime among the indicators that are simulated
+    * beside the candidate's own.
+    */
+  private[optimizer] def candleWindowViolation(
+      candidate: TestStrategy,
+      candleCount: CandleCount,
+      otherIndicators: List[Indicator] = Nil
+  ): Option[ScoringFunction.Violation] =
+    val required = (candidate.indicator :: otherIndicators).map(_.requiredCandles).max
+    Option.when(required > candleCount.value)(
+      ScoringFunction.Violation("candle count", candleCount.value.toString, s"at least $required for the volatility regime")
+    )
+
+  /** The round's scoring, or one that scores zero and reports why when the round's window cannot hold the candidate's regime. A zero score
+    * also fails the upgrade policy, so such a candidate is never approved.
+    */
+  private def scoringWithinWindow(
+      scoring: ScoringFunction,
+      candidate: TestStrategy,
+      candleCount: CandleCount,
+      otherIndicators: List[Indicator]
+  ): ScoringFunction =
+    candleWindowViolation(candidate, candleCount, otherIndicators).fold(scoring) { violation =>
+      new ScoringFunction {
+        override val description: String                                                  = scoring.description
+        override def score(stats: List[OrderStats]): Double                               = 0.0
+        override def violations(stats: List[OrderStats]): List[ScoringFunction.Violation] = violation :: scoring.violations(stats)
+      }
+    }
+
+  // The base is scored as any candidate is: the evaluator answers for it from these scores, so a base that the window cannot hold must
+  // score zero here as well.
   private def prepareBaseline[F[_]: Async](
       backtests: OptimisationBacktest[F],
-      scoring: ScoringFunction,
+      scoringFor: TestStrategy => ScoringFunction,
       objective: SearchObjectiveConfig,
       baseCandidate: TestStrategy,
       canonicalise: TestStrategy => Either[Throwable, TestStrategy],
@@ -100,7 +137,7 @@ object OptimisationObjective {
           for
             _        <- observer.traverse_(_.foldStarted)
             stats    <- run(canonical)
-            measured <- Async[F].fromEither(SelectionEvidence.fromStats(canonical, stats, scoring))
+            measured <- Async[F].fromEither(SelectionEvidence.fromStats(canonical, stats, scoringFor(canonical)))
             _        <- observer.traverse_(_.foldCompleted)
           yield fold -> measured
         }
@@ -111,7 +148,8 @@ object OptimisationObjective {
 /** Candidate-level operations share canonicalisation, scoring and explicit workload ownership. */
 final class OptimisationObjective[F[_]: Async] private (
     backtests: OptimisationBacktest[F],
-    scoringFunction: ScoringFunction,
+    // Canonical candidates only: the window check reads the indicator a candidate is actually simulated with.
+    scoringFor: TestStrategy => ScoringFunction,
     searchSpace: Option[OptimisationSearchSpace],
     diagnostics: Option[RunDiagnostics[F]],
     cachedSelection: TestStrategy => F[SelectionEvidence],
@@ -137,7 +175,10 @@ final class OptimisationObjective[F[_]: Async] private (
 
   def validationFitness(candidate: TestStrategy): F[Fitness] =
     if (backtests.hasValidation) selectionEvidence(candidate).map(evidence => Fitness(evidence.score.value))
-    else validate(candidate).map(stats => Fitness(scoringFunction.score(stats)))
+    else
+      withCandidate(candidate, Stage.Validation) { canonical =>
+        validationResults(canonical, Stage.Validation).map(stats => Fitness(scoringFor(canonical).score(stats)))
+      }
 
   def selectionEvidence(candidate: TestStrategy): F[SelectionEvidence] =
     withCandidate(candidate, Stage.Validation)(cachedSelection)
@@ -147,7 +188,7 @@ final class OptimisationObjective[F[_]: Async] private (
       for
         search <- backtests.searchFoldsWithPairs(Stage.Reporting).zipWithIndex.traverse { case (run, fold) =>
           observedFold(Stage.Reporting)(run(canonical)).flatMap { stats =>
-            Async[F].fromEither(searchScore(canonical, stats, fold)).map(score => summarise(stats.map(_._2), score))
+            Async[F].fromEither(searchScore(canonical, stats, fold)).map(score => summarise(canonical, stats.map(_._2), score))
           }
         }
         validation <-
@@ -168,12 +209,13 @@ final class OptimisationObjective[F[_]: Async] private (
     diagnostics.traverse_(_.foldStarted(stage)).flatMap(_ => run.flatTap(_ => diagnostics.traverse_(_.foldCompleted(stage))))
 
   private def searchScore(candidate: TestStrategy, stats: List[(CurrencyPair, OrderStats)], fold: Int): Either[Throwable, Double] =
+    val scoring = scoringFor(candidate)
     searchObjective match
-      case SearchObjectiveConfig.Current             => Right(scoringFunction.score(stats.map(_._2)))
+      case SearchObjectiveConfig.Current             => Right(scoring.score(stats.map(_._2)))
       case SearchObjectiveConfig.BaselineRelative(_) =>
         for
           base     <- baselines.get(fold).toRight(new IllegalArgumentException(s"Missing baseline evidence for search fold $fold"))
-          evidence <- SelectionEvidence.fromStats(candidate, stats, scoringFunction)
+          evidence <- SelectionEvidence.fromStats(candidate, stats, scoring)
           _        <- Either.cond(
             evidence.coverage == base.coverage,
             (),
@@ -192,7 +234,7 @@ final class OptimisationObjective[F[_]: Async] private (
       violations = evidence.violations
     )
 
-  private def summarise(stats: List[OrderStats], score: Double): FoldDiagnostics = {
+  private def summarise(candidate: TestStrategy, stats: List[OrderStats], score: Double): FoldDiagnostics = {
     val portfolio = OrderStats.combine(stats)
     FoldDiagnostics(
       score = score,
@@ -201,7 +243,7 @@ final class OptimisationObjective[F[_]: Async] private (
       forcedClosures = portfolio.forcedClosureCount,
       costs = portfolio.totalCosts,
       maxDrawdownPercent = portfolio.maxDrawdownPercent,
-      violations = scoringFunction.violations(stats)
+      violations = scoringFor(candidate).violations(stats)
     )
   }
 }

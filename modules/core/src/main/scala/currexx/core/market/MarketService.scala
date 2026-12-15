@@ -12,6 +12,7 @@ import currexx.core.signal.SignalBatch
 import currexx.core.trade.{BrokerPosition, PendingOrder, PendingSettlement, TradeOrderPlacement}
 import currexx.domain.errors.AppError
 import currexx.domain.market.{CurrencyPair, TradeOrder}
+import currexx.domain.signal.IndicatorId
 import currexx.domain.user.UserId
 import kirill5k.common.cats.Clock
 import org.typelevel.log4cats.Logger
@@ -209,19 +210,30 @@ final private class LiveMarketService[F[_]](
           logger.info(s"rejecting signal batch for $uid/$cp at ${batch.candleTime}: indicator definitions changed").as(None)
         else
           val transition = ProfileTransition(state, batch)
-          F.pure(Some(transition.state -> transition.outcome))
+          F.pure(Some(transition.state -> transition))
       }
-    }.flatMap(_.traverse_ { (_, outcome) =>
-      outcome match
+    }.flatMap(_.traverse_ { (_, transition) =>
+      warnOfWithdrawnReadings(uid, cp, batch, transition.withdrawn) >> (transition.outcome match
         case ProfileTransition.Outcome.Changed   => dispatcher.dispatch(Action.ProcessMarketStateUpdate(uid, cp))
         case ProfileTransition.Outcome.Unchanged => F.unit
         case ProfileTransition.Outcome.Skipped   =>
-          F.whenA(batch.signals.nonEmpty)(
+          // A candle that is polled again restates its levels, which is not worth a line: only skipped events are
+          F.whenA(batch.events.nonEmpty)(
             logger.info(
               s"skipping signal application for $uid/$cp at ${batch.candleTime}: candle was already applied or is older than the latest poll"
             )
-          )
+          ))
     })
+
+  // Logged once, on the first candle whose window is too short for the reading: until it is read again its rules stay silent, which
+  // nothing else reports.
+  private def warnOfWithdrawnReadings(uid: UserId, cp: CurrencyPair, batch: SignalBatch, withdrawn: Set[IndicatorId]): F[Unit] =
+    withdrawn.flatMap(batch.sources.get).map(_.requiredCandles).maxOption.traverse_ { required =>
+      logger.warn(
+        s"the candle window for $uid/$cp at ${batch.candleTime} is too short to read ${withdrawn.map(_.value).toList.sorted.mkString(", ")}. " +
+          s"Rules that read it will not fire until the monitor requests at least $required candles"
+      )
+    }
 
   // Returns Some(state) whenever `f` returns Some, even if the state is unchanged (skips saving without losing the caller's follow-up,
   // e.g. `resumePendingOrder` still dispatches retries when a pure Close needs no modification). Returns None only when `f` returns None.

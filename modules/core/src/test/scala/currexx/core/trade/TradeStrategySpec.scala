@@ -77,6 +77,34 @@ class TradeStrategySpec extends AnyWordSpec with Matchers {
       ) mustBe true
     }
 
+    "keep rules on an unavailable volatility regime from firing while a price stop still does" in {
+      val price   = IndicatorId.forValue(ValueRole.Price)
+      val atr     = IndicatorId.forValue(ValueRole.Volatility)
+      val current = state.copy(
+        invalidated = Set(IndicatorId.VolatilityRegime),
+        currentPosition = Some(PositionState(TradeOrder.Position.Buy, ts, Some(BigDecimal("1.2")))),
+        profile = MarketProfile().updated(price, Reading.Value(BigDecimal("1.1"))).updated(atr, Reading.Value(BigDecimal("0.01"))),
+        previousProfile = Some(MarketProfile())
+      )
+      val stop = Condition.PriceMovedAgainstEntry(2)
+      VolatilityRegime.values.foreach { regime =>
+        val is = Condition.VolatilityIs(regime)
+        firesReady(is, current) mustBe false
+        firesReady(Condition.Not(is), current) mustBe false
+        firesReady(Condition.PreviousVolatilityIs(regime), current) mustBe false
+        firesReady(Condition.allOf(Condition.NoPosition, is), current.copy(currentPosition = None)) mustBe false
+        firesReady(Condition.allOf(Condition.Not(is), stop), current) mustBe false
+        firesReady(Condition.anyOf(Condition.Not(is), stop), current) mustBe true
+      }
+      firesReady(stop, current) mustBe true
+
+      // Once the regime is read again its rules answer, while its previous value stays unknown until it has been read twice.
+      val restored = current.copy(profile = current.profile.updated(IndicatorId.VolatilityRegime, Reading.Regime(VolatilityRegime.Low, ts)))
+      firesReady(Condition.VolatilityIs(VolatilityRegime.Low), restored) mustBe true
+      firesReady(Condition.Not(Condition.VolatilityIs(VolatilityRegime.High)), restored) mustBe true
+      firesReady(Condition.PreviousVolatilityIs(VolatilityRegime.Low), restored) mustBe false
+    }
+
     "withhold history conditions until comparable history exists" in {
       val current = state.copy(
         profile = MarketProfile().updated(momentum, Reading.Value(BigDecimal("0.1"))),
@@ -130,8 +158,25 @@ class TradeStrategySpec extends AnyWordSpec with Matchers {
     }
 
     "evaluate MomentumEntered condition" in {
+      val rule                           = Rule(tradeAction, Condition.MomentumEntered(MomentumZone.Overbought))
+      def previously(zone: MomentumZone) = previousProfile.updated(IndicatorId.MomentumZone, Reading.Zone(zone, ts.minusSeconds(3600)))
+
+      Rule.findTriggeredAction(List(rule), momentumEnteredState, previously(MomentumZone.Neutral)) mustBe Some(tradeAction)
+      Rule.findTriggeredAction(List(rule), momentumEnteredState, previously(MomentumZone.Oversold)) mustBe Some(tradeAction)
+      Rule.findTriggeredAction(List(rule), momentumEnteredState, previously(MomentumZone.Overbought)) mustBe None
+      Rule.findTriggeredAction(List(rule), trendChangedState, previously(MomentumZone.Neutral)) mustBe None
+    }
+
+    "not take a zone read for the first time as entered" in {
       val rule = Rule(tradeAction, Condition.MomentumEntered(MomentumZone.Overbought))
-      Rule.findTriggeredAction(List(rule), momentumEnteredState, previousProfile) mustBe Some(tradeAction)
+      previousProfile.momentum() mustBe None
+      Rule.findTriggeredAction(List(rule), momentumEnteredState, previousProfile) mustBe None
+      Rule.findTriggeredAction(
+        List(Rule(tradeAction, Condition.MomentumIsIn(MomentumZone.Overbought))),
+        momentumEnteredState,
+        previousProfile
+      ) mustBe
+        Some(tradeAction)
     }
 
     "evaluate MomentumIsIn condition" in {

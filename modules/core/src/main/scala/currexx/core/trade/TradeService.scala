@@ -183,7 +183,11 @@ final private class LiveTradeService[F[_]](
     ExitGuard.from(tradeIds, exit.order.price) match
       case Some(guard) =>
         dispatcher.dispatch(
-          Action.StorePendingOrder(exit.userId, exit.order.currencyPair, PendingOrder.Close(exit.time, exit.broker.account, guard))
+          Action.StorePendingOrder(
+            exit.userId,
+            exit.order.currencyPair,
+            PendingOrder.Close(exit.time, exit.broker.account, guard, exit.trigger)
+          )
         )
       case None =>
         logger.error(s"Cannot identify the trades for ${exit.userId}/${exit.order.currencyPair}; check the broker position manually")
@@ -213,16 +217,18 @@ final private class LiveTradeService[F[_]](
 
   private def executeFreshRule(state: MarketState, settings: TradeSettings, action: TradeAction): F[Unit] =
     val (uid, cp) = (state.userId, state.currencyPair)
+    // Every order the rule leads to records the action, and the candle and configuration the rule was evaluated under
+    val trigger = Some(OrderTrigger(action, state.lastTimeStateCandle, state.configRevision))
     for
       time  <- clock.now
       price <- marketDataClient.latestPrice(cp).map(p => BigDecimal(p.close))
       _     <- action match
         case TradeAction.ClosePosition =>
-          submitExit(TradeOrderPlacement(uid, TradeOrder.Exit(cp, price), settings.broker, time))
-        case TradeAction.OpenLong    => openFresh(state, settings, TradeOrder.Position.Buy, time, price)
-        case TradeAction.OpenShort   => openFresh(state, settings, TradeOrder.Position.Sell, time, price)
-        case TradeAction.FlipToLong  => flipFresh(state, settings, TradeOrder.Position.Buy, time, price)
-        case TradeAction.FlipToShort => flipFresh(state, settings, TradeOrder.Position.Sell, time, price)
+          submitExit(TradeOrderPlacement(uid, TradeOrder.Exit(cp, price), settings.broker, time, trigger = trigger))
+        case TradeAction.OpenLong    => openFresh(state, settings, TradeOrder.Position.Buy, time, price, trigger)
+        case TradeAction.OpenShort   => openFresh(state, settings, TradeOrder.Position.Sell, time, price, trigger)
+        case TradeAction.FlipToLong  => flipFresh(state, settings, TradeOrder.Position.Buy, time, price, trigger)
+        case TradeAction.FlipToShort => flipFresh(state, settings, TradeOrder.Position.Sell, time, price, trigger)
     yield ()
 
   private def openFresh(
@@ -230,10 +236,11 @@ final private class LiveTradeService[F[_]](
       settings: TradeSettings,
       side: TradeOrder.Position,
       time: Instant,
-      price: BigDecimal
+      price: BigDecimal,
+      trigger: Option[OrderTrigger]
   ): F[Unit] =
     val (uid, cp, broker) = (state.userId, state.currencyPair, settings.broker)
-    val entry             = TradeOrderPlacement(uid, settings.trading.toOrder(side, cp, price), broker, time)
+    val entry             = TradeOrderPlacement(uid, settings.trading.toOrder(side, cp, price), broker, time, trigger = trigger)
     brokerClient.find(broker, NonEmptyList.one(cp)).map(_.find(_.currencyPair == cp)).flatMap {
       case Some(opened) if opened.position == side =>
         recordOpened(uid, broker, opened, time, PendingSettlement.Direct)
@@ -251,12 +258,13 @@ final private class LiveTradeService[F[_]](
       settings: TradeSettings,
       side: TradeOrder.Position,
       time: Instant,
-      price: BigDecimal
+      price: BigDecimal,
+      trigger: Option[OrderTrigger]
   ): F[Unit] =
     val (uid, cp, broker) = (state.userId, state.currencyPair, settings.broker)
     val entrySignal       = EntrySignal(side, state.lastTimeStateCandle, state.configRevision)
-    val exit              = TradeOrderPlacement(uid, TradeOrder.Exit(cp, price), broker, time)
-    val entry             = TradeOrderPlacement(uid, settings.trading.toOrder(side, cp, price), broker, time)
+    val exit              = TradeOrderPlacement(uid, TradeOrder.Exit(cp, price), broker, time, trigger = trigger)
+    val entry             = TradeOrderPlacement(uid, settings.trading.toOrder(side, cp, price), broker, time, trigger = trigger)
     brokerClient.find(broker, NonEmptyList.one(cp)).map(_.find(_.currencyPair == cp)).flatMap {
       case Some(opened) if opened.position == side =>
         recordOpened(uid, broker, opened, time, PendingSettlement.Direct)
@@ -333,7 +341,13 @@ final private class LiveTradeService[F[_]](
   // Oanda closes by instrument, not price. Use the original reference quote directly so weekend retries never hit market-data feeds.
   private def retryClose(state: MarketState, settings: TradeSettings, close: PendingOrder.Close): F[RetryResult] =
     clock.now.flatMap { time =>
-      val exit = TradeOrderPlacement(state.userId, TradeOrder.Exit(state.currencyPair, close.exit.referencePrice), settings.broker, time)
+      val exit = TradeOrderPlacement(
+        state.userId,
+        TradeOrder.Exit(state.currencyPair, close.exit.referencePrice),
+        settings.broker,
+        time,
+        trigger = close.trigger
+      )
       submitClose(exit, PublishMode.Publish(PendingSettlement.Settled(close.requestedAt)), Some(close.exit.tradeIds)).flatMap {
         case CloseOutcome.Closed(_)         => F.pure(RetryResult.Done)
         case CloseOutcome.MarketClosed(_)   => F.pure(RetryResult.MarketClosed)
@@ -358,7 +372,7 @@ final private class LiveTradeService[F[_]](
         for
           time  <- clock.now
           price <- fetchEntryPrice(cp)
-          entry = TradeOrderPlacement(uid, settings.trading.toOrder(side, cp, price), broker, time)
+          entry = TradeOrderPlacement(uid, settings.trading.toOrder(side, cp, price), broker, time, trigger = OrderTrigger.from(open))
           (_, result) <- placeWithBroker(entry, PublishMode.Publish(settlement))
         yield result.status match
           case OrderPlacementStatus.MarketClosed => RetryResult.MarketClosed
@@ -376,7 +390,8 @@ final private class LiveTradeService[F[_]](
         else clock.now.flatMap(time => recordOpened(uid, broker, opened, time, settlement)).as(RetryResult.Done)
       case _ =>
         clock.now.flatMap { time =>
-          val exit = TradeOrderPlacement(uid, TradeOrder.Exit(cp, flip.exit.referencePrice), broker, time)
+          val exit =
+            TradeOrderPlacement(uid, TradeOrder.Exit(cp, flip.exit.referencePrice), broker, time, trigger = OrderTrigger.from(flip))
           submitClose(exit, PublishMode.DeferEvent(isRetry = true), Some(flip.exit.tradeIds)).flatMap {
             case CloseOutcome.Closed(placedExit) =>
               enterAfterRetriedFlipClose(placedExit, settings, flip).as(RetryResult.Done)
@@ -409,7 +424,13 @@ final private class LiveTradeService[F[_]](
         logger.warn(error)(s"Closing $uid/$cp without a fresh quote; skipping the flip entry") >>
           publishExitOnly
       case Right(price) =>
-        val entry = TradeOrderPlacement(uid, settings.trading.toOrder(flip.entry.side, cp, price), broker, exit.time)
+        val entry = TradeOrderPlacement(
+          uid,
+          settings.trading.toOrder(flip.entry.side, cp, price),
+          broker,
+          exit.time,
+          trigger = OrderTrigger.from(flip)
+        )
         placeWithBroker(entry, PublishMode.Publish(settlement))
           .map(_._2.status)
           .redeemWith(

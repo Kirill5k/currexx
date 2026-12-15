@@ -31,9 +31,12 @@ final case class EntrySignal(
   *
   * The order is only ever sent again for what it was requested for: to the same account, for the same trades, and with its entry leg only
   * under the candle and the configuration that signalled it.
+  *
+  * A close keeps the trigger of the order it was held for, so the order sent again is recorded as made by the same rule. It has none when
+  * no rule made it (a manual or a profit-limit close), and none when it was stored before triggers were recorded.
   */
 enum PendingOrder derives ConfiguredCodec:
-  case Close(requestedAt: Instant, account: BrokerAccount, exit: ExitGuard)
+  case Close(requestedAt: Instant, account: BrokerAccount, exit: ExitGuard, trigger: Option[OrderTrigger] = None)
   case Open(requestedAt: Instant, account: BrokerAccount, entry: EntrySignal)
   case Flip(requestedAt: Instant, account: BrokerAccount, exit: ExitGuard, entry: EntrySignal)
 
@@ -58,9 +61,9 @@ enum PendingOrder derives ConfiguredCodec:
     case _: PendingOrder.Close             => None
 
   def exitGuard: Option[ExitGuard] = this match
-    case PendingOrder.Close(_, _, exit)   => Some(exit)
-    case PendingOrder.Flip(_, _, exit, _) => Some(exit)
-    case _: PendingOrder.Open             => None
+    case PendingOrder.Close(_, _, exit, _) => Some(exit)
+    case PendingOrder.Flip(_, _, exit, _)  => Some(exit)
+    case _: PendingOrder.Open              => None
 
   def at(time: Instant): PendingOrder = this match
     case c: PendingOrder.Close => c.copy(requestedAt = time)
@@ -68,10 +71,11 @@ enum PendingOrder derives ConfiguredCodec:
     case f: PendingOrder.Flip  => f.copy(requestedAt = time)
 
   // An entry belongs to the candle and the configuration that signalled it: a flip is reduced to its close, an entry is discarded.
+  // The close is still the flip that the rules asked for, and is recorded as such when it is sent.
   def withoutEntry: Option[PendingOrder.Close] = this match
-    case c: PendingOrder.Close                   => Some(c)
-    case PendingOrder.Flip(at, account, exit, _) => Some(PendingOrder.Close(at, account, exit))
-    case _: PendingOrder.Open                    => None
+    case c: PendingOrder.Close => Some(c)
+    case f: PendingOrder.Flip  => Some(PendingOrder.Close(f.requestedAt, f.account, f.exit, OrderTrigger.from(f)))
+    case _: PendingOrder.Open  => None
 
   // The order as it may be sent for a market state that has this latest candle and this configuration revision.
   def validFor(candleTime: Option[Instant], configRevision: Option[Long]): Option[PendingOrder] = this match
@@ -83,7 +87,7 @@ enum PendingOrder derives ConfiguredCodec:
 
   // Whether sending this order again already does what `other` was requested for.
   def covers(other: PendingOrder): Boolean = (this, other) match
-    case (PendingOrder.Close(_, a1, e1), PendingOrder.Close(_, a2, e2)) =>
+    case (PendingOrder.Close(_, a1, e1, _), PendingOrder.Close(_, a2, e2, _)) =>
       a1 == a2 && e1.sameTrades(e2)
     case (PendingOrder.Open(_, a1, n1), PendingOrder.Open(_, a2, n2)) =>
       a1 == a2 && n1.side == n2.side

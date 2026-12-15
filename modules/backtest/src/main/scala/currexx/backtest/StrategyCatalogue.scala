@@ -13,6 +13,8 @@ object StrategyCatalogue {
 
   private val optimisationCandleCounts      = List(CandleCount.fromUnsafe(150))
   private val oandaOptimisationCandleCounts = List(CandleCount.fromUnsafe(100))
+  // ATR(22) under SMA(81) needs 103 candles: 102 for the current regime and one more to compare it with the previous candle's.
+  private val s4OptimizedV20CandleCounts = List(CandleCount.fromUnsafe(104))
 
   val entries: List[Entry] = List(
     Entry("s2_optimized", TestStrategy.s2_optimized),
@@ -27,7 +29,7 @@ object StrategyCatalogue {
     Entry("s1_v2_optimized", TestStrategy.s1_v2_optimized),
     Entry("s1_v2_optimized_v2", TestStrategy.s1_v2_optimized_v2),
     Entry("s4_optimized_v2", TestStrategy.s4_optimized_v2),
-    Entry("s4_optimized_v20", TestStrategy.s4_optimized_v20, batchCandleCounts = oandaOptimisationCandleCounts),
+    Entry("s4_optimized_v20", TestStrategy.s4_optimized_v20, batchCandleCounts = s4OptimizedV20CandleCounts),
     Entry("s6_optimized", TestStrategy.s6_optimized),
     Entry("s6_optimized_v25", TestStrategy.s6_optimized_v25, batchCandleCounts = oandaOptimisationCandleCounts),
     Entry("s6_optimized_v28", TestStrategy.s6_optimized_v28, batchCandleCounts = oandaOptimisationCandleCounts),

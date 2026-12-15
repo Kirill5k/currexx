@@ -212,6 +212,20 @@ class MarketDataProviderSpec extends IOWordSpec {
         .traverse(period => failsReading(Dataset(fullFixture, period), "range must be nonempty and increasing"))
         .asserting(_ => succeed)
 
+    "carry the candle window over the June boundary of the two search years" in {
+      val eur = MarketDataProvider.oanda.majors1hSearched.find(_.currencyPair == CurrencyPair.fromUnsafe("EURUSD")).get
+      MarketDataProvider.read[IO](eur, CandleCount.Default).map(_.latestTime).compile.toList.asserting { traded =>
+        val boundary = Instant.parse("2024-07-01T00:00:00Z")
+        val before   = traded.takeWhile(_.isBefore(boundary))
+
+        before.nonEmpty mustBe true
+        // The first bar of July 2024 is traded straight after the last bar of June, not a candle window later
+        traded.drop(before.size).head mustBe boundary
+        traded mustBe traded.sorted
+        monthsOf(traded) must have size 24
+      }
+    }
+
     "group all three annual exports per pair and retain history over the June boundary" in {
       val histories = MarketDataProvider.dukascopy.majors1hHistory
       val eur       = histories.find(_.currencyPair == CurrencyPair.fromUnsafe("EURUSD")).get
@@ -242,14 +256,25 @@ class MarketDataProviderSpec extends IOWordSpec {
       val dukascopyPeriods = dukascopyYears ::: dukascopy.majors1h_202512_202606
       val oandaPeriods     = oandaYears ::: oanda.majors1h_202512_202606
 
-      dukascopy.majors1hSearched mustBe dukascopyYears
-      oanda.majors1hSearched mustBe oandaYears
       oandaPeriods.map(d => (d.currencyPair, d.range)) mustBe dukascopyPeriods.map(d => (d.currencyPair, d.range))
       dukascopyPeriods.forall(_.filePaths.head.startsWith("dukascopy-historic-data/")) mustBe true
       oandaPeriods.forall(_.filePaths.head.startsWith("oanda-historic-data/")) mustBe true
       dukascopy.majors1h_202607_202611 mustBe None
       oanda.majors1h_202607_202611.map(_.map(_.currencyPair)) mustBe Some(dukascopy.majors1h_202307_202406.map(_.currencyPair))
       oanda.majors1h_202607_202611.exists(_.forall(_.filePaths.head.endsWith("-2026-07-2026-11.csv"))) mustBe true
+    }
+
+    "join the two search years into one series per pair" in {
+      List(dukascopy, oanda).foreach { provider =>
+        val years = provider.majors1h_202307_202406.lazyZip(provider.majors1h_202407_202506).toList
+
+        provider.majors1hSearched.map(_.currencyPair) mustBe years.map(_._1.currencyPair)
+        provider.majors1hSearched.map(_.filePaths.toList) mustBe years.map((first, second) =>
+          first.filePaths.toList ::: second.filePaths.toList
+        )
+        provider.majors1hSearched.flatMap(_.range) mustBe Nil
+      }
+      succeed
     }
 
     "build matching search and validation folds for both providers" in {

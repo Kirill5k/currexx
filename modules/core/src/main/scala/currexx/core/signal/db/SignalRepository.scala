@@ -6,7 +6,7 @@ import cats.syntax.flatMap.*
 import currexx.core.common.db.Repository
 import currexx.core.common.db.Repository.Field
 import currexx.core.common.http.SearchParams
-import currexx.core.signal.Signal
+import currexx.core.signal.{Signal, SignalOrigin}
 import currexx.domain.market.CurrencyPair
 import currexx.domain.signal.Indicator
 import currexx.domain.user.UserId
@@ -18,15 +18,16 @@ import mongo4cats.models.database.CreateCollectionOptions
 import mongo4cats.operations.Index
 
 trait SignalRepository[F[_]] extends Repository[F]:
-  def saveAll(signals: List[Signal]): F[Unit]
+  /** Stores the signals of one candle together with what they were read from. The origin is kept for audit and is not read back. */
+  def saveAll(signals: List[Signal], origin: SignalOrigin): F[Unit]
   def getAll(userId: UserId, sp: SearchParams): F[List[Signal]]
 
 final private class LiveSignalRepository[F[_]: Async](
     private val collection: MongoCollection[F, SignalEntity]
 ) extends SignalRepository[F] {
 
-  override def saveAll(signals: List[Signal]): F[Unit] =
-    collection.insertMany(signals.map(SignalEntity.from)).void
+  override def saveAll(signals: List[Signal], origin: SignalOrigin): F[Unit] =
+    collection.insertMany(signals.map(SignalEntity.from(_, origin))).void
 
   override def getAll(uid: UserId, sp: SearchParams): F[List[Signal]] =
     collection

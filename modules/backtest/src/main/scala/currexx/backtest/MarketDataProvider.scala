@@ -27,14 +27,17 @@ final class MarketDataProvider(provider: DataProvider):
   val majors1h_202507_202606: List[Dataset]         = datasetsFor(provider.july2025)
   val majors1h_202607_202611: Option[List[Dataset]] = provider.july2026.map(datasetsFor)
 
-  /** The two annual exports covering the original search dates, with each export scored independently. */
-  val majors1hSearched: List[Dataset] = majors1h_202307_202406 ::: majors1h_202407_202506
+  private def continuous(suffixes: NonEmptyList[String]): List[Dataset] =
+    majorPairs.map(pair => Dataset(suffixes.map(suffix => provider.filePath(pair, suffix))))
+
+  /** The original search dates as one chronological series per pair. The candle window stays filled and an open position is carried across
+    * the boundary between the two annual exports, so the 24 months run as one account would have traded them.
+    */
+  val majors1hSearched: List[Dataset] = continuous(NonEmptyList.of(provider.july2023, provider.july2024))
 
   /** One chronological series per pair, with prior bars available to warm up a selected range. */
-  val majors1hHistory: List[Dataset] = {
-    val suffixes = NonEmptyList(provider.july2023, List(provider.july2024, provider.july2025) ++ provider.july2026)
-    majorPairs.map(pair => Dataset(suffixes.map(suffix => provider.filePath(pair, suffix))))
-  }
+  val majors1hHistory: List[Dataset] =
+    continuous(NonEmptyList(provider.july2023, List(provider.july2024, provider.july2025) ++ provider.july2026))
 
   private def within(datasets: List[Dataset], range: DateRange): List[Dataset] =
     datasets.map(_.copy(range = Some(range)))

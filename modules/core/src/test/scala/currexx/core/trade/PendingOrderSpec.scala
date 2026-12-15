@@ -27,11 +27,41 @@ class PendingOrderSpec extends AnyWordSpec with Matchers {
     case TradeAction.FlipToLong    => PendingOrder.Flip(requestedAt, account, exitGuard, entrySignal(TradeOrder.Position.Buy))
     case TradeAction.FlipToShort   => PendingOrder.Flip(requestedAt, account, exitGuard, entrySignal(TradeOrder.Position.Sell))
 
+  // What an order is recorded as made by when a rule read from `candleTime` under revision 3 asked for the action
+  private def triggeredBy(action: TradeAction): Option[OrderTrigger] =
+    Some(OrderTrigger(action, Some(candleTime), Some(3L)))
+
+  // The close that is left of a flip when its entry is removed
+  private def closeOf(flip: TradeAction): PendingOrder.Close =
+    PendingOrder.Close(requestedAt, account, exitGuard, triggeredBy(flip))
+
   "An ExitGuard" should {
     "require a non-empty list of non-blank trade IDs" in {
       ExitGuard.from(Nil, BigDecimal("1.2")) mustBe None
       ExitGuard.from(List("7", " "), BigDecimal("1.2")) mustBe None
       ExitGuard.from(List("7", "9"), BigDecimal("1.2")) mustBe Some(ExitGuard(NonEmptyList.of("7", "9"), BigDecimal("1.2")))
+    }
+  }
+
+  "An OrderTrigger" should {
+    "name the action of a pending entry, with the candle and revision that signalled it" in
+      List(TradeAction.OpenLong, TradeAction.OpenShort, TradeAction.FlipToLong, TradeAction.FlipToShort).foreach { action =>
+        OrderTrigger.from(pending(action)) mustBe triggeredBy(action)
+      }
+
+    "be the one a pending close was stored with, and absent when no rule made the close" in {
+      val ruleClose = PendingOrder.Close(requestedAt, account, exitGuard, triggeredBy(TradeAction.ClosePosition))
+      OrderTrigger.from(ruleClose) mustBe triggeredBy(TradeAction.ClosePosition)
+      OrderTrigger.from(closeOf(TradeAction.FlipToShort)) mustBe triggeredBy(TradeAction.FlipToShort)
+      OrderTrigger.from(pending(TradeAction.ClosePosition)) mustBe None
+    }
+
+    "be stored with the action as the rules name it" in {
+      val trigger = OrderTrigger(TradeAction.FlipToShort, Some(candleTime), Some(3L))
+      val json    = """{"action":"flip-to-short","signalCandle":"2026-01-02T21:00:00Z","configRevision":3}"""
+      trigger.asJson.noSpaces mustBe json
+      decode[OrderTrigger](json) mustBe Right(trigger)
+      decode[OrderTrigger]("""{"action":"close-position"}""") mustBe Right(OrderTrigger(TradeAction.ClosePosition, None, None))
     }
   }
 
@@ -49,22 +79,27 @@ class PendingOrderSpec extends AnyWordSpec with Matchers {
       TradeAction.values.foreach(action => pending(action).action mustBe action)
 
     "be reduced to its exit, or to nothing, when its entry is removed" in {
-      val close = Some(PendingOrder.Close(requestedAt, account, exitGuard))
-      pending(TradeAction.ClosePosition).withoutEntry mustBe close
-      pending(TradeAction.FlipToLong).withoutEntry mustBe close
-      pending(TradeAction.FlipToShort).withoutEntry mustBe close
+      pending(TradeAction.ClosePosition).withoutEntry mustBe Some(pending(TradeAction.ClosePosition))
+      pending(TradeAction.FlipToLong).withoutEntry mustBe Some(closeOf(TradeAction.FlipToLong))
+      pending(TradeAction.FlipToShort).withoutEntry mustBe Some(closeOf(TradeAction.FlipToShort))
       pending(TradeAction.OpenLong).withoutEntry mustBe None
       pending(TradeAction.OpenShort).withoutEntry mustBe None
     }
 
+    "remain the flip that the rules asked for when it is reduced to its exit" in {
+      val reduced = pending(TradeAction.FlipToShort).withoutEntry
+      reduced.map(_.action) mustBe Some(TradeAction.ClosePosition)
+      reduced.flatMap(_.trigger) mustBe triggeredBy(TradeAction.FlipToShort)
+      reduced.flatMap(_.withoutEntry) mustBe reduced
+    }
+
     "retain the exit's reference price when the entry expires" in {
       val flip = PendingOrder.Flip(requestedAt, account, exitGuard, entrySignal(TradeOrder.Position.Sell))
-      flip.validFor(Some(candleTime.plusSeconds(3600)), Some(3L)) mustBe Some(PendingOrder.Close(requestedAt, account, exitGuard))
+      flip.validFor(Some(candleTime.plusSeconds(3600)), Some(3L)).flatMap(_.exitGuard) mustBe Some(exitGuard)
     }
 
     "keep its entry only under the candle and the configuration that signalled it" in {
       val newerCandle = Some(candleTime.plusSeconds(3600))
-      val close       = Some(PendingOrder.Close(requestedAt, account, exitGuard))
 
       List(TradeAction.OpenLong, TradeAction.OpenShort).foreach { action =>
         pending(action).validFor(Some(candleTime), Some(3L)) mustBe Some(pending(action))
@@ -74,8 +109,8 @@ class PendingOrderSpec extends AnyWordSpec with Matchers {
       }
       List(TradeAction.FlipToLong, TradeAction.FlipToShort).foreach { action =>
         pending(action).validFor(Some(candleTime), Some(3L)) mustBe Some(pending(action))
-        pending(action).validFor(newerCandle, Some(3L)) mustBe close
-        pending(action).validFor(Some(candleTime), Some(4L)) mustBe close
+        pending(action).validFor(newerCandle, Some(3L)) mustBe Some(closeOf(action))
+        pending(action).validFor(Some(candleTime), Some(4L)) mustBe Some(closeOf(action))
       }
     }
 
@@ -91,6 +126,7 @@ class PendingOrderSpec extends AnyWordSpec with Matchers {
       held.covers(held.copy(requestedAt = requestedAt.plusSeconds(60))) mustBe true
       held.covers(held.copy(exit = exitGuard.copy(referencePrice = BigDecimal("1.5")))) mustBe true
       held.covers(held.copy(exit = exitGuard.copy(tradeIds = NonEmptyList.of("9", "7")))) mustBe true
+      held.covers(closeOf(TradeAction.FlipToShort)) mustBe true
       held.covers(pending(TradeAction.FlipToLong)) mustBe false
       held.covers(held.copy(account = account.copy(id = "another"))) mustBe false
       held.covers(held.copy(account = account.copy(demo = false))) mustBe false
@@ -113,6 +149,15 @@ class PendingOrderSpec extends AnyWordSpec with Matchers {
         encoded.hcursor.get[String]("kind") mustBe Right(expectedKind)
         decode[PendingOrder](encoded.noSpaces) mustBe Right(order)
       }
+
+    "keep the trigger of a close through a JSON round trip, and read a close that was stored without one" in {
+      val close: PendingOrder = closeOf(TradeAction.FlipToShort)
+      decode[PendingOrder](close.asJson.noSpaces) mustBe Right(close)
+
+      val stored = pending(TradeAction.ClosePosition).asJson.mapObject(_.remove("trigger"))
+      stored.hcursor.downField("trigger").succeeded mustBe false
+      decode[PendingOrder](stored.noSpaces) mustBe Right(pending(TradeAction.ClosePosition))
+    }
 
     "be sent again after 30 seconds at first, then after twice as long each time, up to 5 minutes" in {
       (1 to 7).map(PendingOrder.retryDelay).toList mustBe

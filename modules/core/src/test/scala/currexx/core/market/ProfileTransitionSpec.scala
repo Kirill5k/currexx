@@ -3,9 +3,19 @@ package currexx.core.market
 import cats.data.NonEmptyList
 import currexx.core.fixtures.{Markets, Trades, Users}
 import currexx.core.signal.{Signal, SignalBatch}
-import currexx.core.trade.{EntrySignal, ExitGuard, PendingOrder, Rule, TradeAction}
+import currexx.core.trade.{EntrySignal, ExitGuard, OrderTrigger, PendingOrder, Rule, TradeAction}
 import currexx.domain.market.{Interval, TradeOrder}
-import currexx.domain.signal.{Boundary, Condition, Direction, Indicator, IndicatorId, ValueRole, ValueSource, ValueTransformation as VT}
+import currexx.domain.signal.{
+  Boundary,
+  Condition,
+  Direction,
+  Indicator,
+  IndicatorId,
+  ValueRole,
+  ValueSource,
+  ValueTransformation as VT,
+  VolatilityRegime
+}
 import io.circe.parser.decode
 import io.circe.syntax.*
 import org.scalatest.OptionValues
@@ -191,6 +201,225 @@ class ProfileTransitionSpec extends AnyWordSpec with Matchers with OptionValues:
     }
   }
 
+  "A volatility regime in the profile transition" should {
+    val regime                                              = Indicator.VolatilityRegimeDetection(22, VT.SMA(81))
+    val regimeId                                            = IndicatorId.VolatilityRegime
+    val regimeSources                                       = sources.updated(regimeId, regime)
+    def hours(n: Int): Instant                              = time.plusSeconds(n * 3600L)
+    def level(current: VolatilityRegime, hour: Int): Signal = signal(regime, Condition.VolatilityLevel(current), hours(hour))
+    def candle(hour: Int, signals: List[Signal] = Nil, unavailable: Set[IndicatorId] = Set.empty): SignalBatch =
+      batch(signals).copy(candleTime = hours(hour), sources = regimeSources, unavailable = unavailable)
+    val known = state.copy(
+      sources = regimeSources,
+      profile = state.profile.updated(regimeId, Reading.Regime(VolatilityRegime.High, time)),
+      previousProfile = state.previousProfile.map(_.updated(regimeId, Reading.Regime(VolatilityRegime.Low, time.minusSeconds(3600))))
+    )
+
+    "leave a regime that a level confirms as it was, including the time it was read at" in {
+      val result = ProfileTransition(known, candle(1, List(level(VolatilityRegime.High, 1))))
+      result.outcome mustBe ProfileTransition.Outcome.Unchanged
+      result.state.profile mustBe known.profile
+      result.state.previousProfile mustBe known.previousProfile
+      result.state.lastCandleTime mustBe Some(hours(1))
+    }
+
+    "correct a regime that a level contradicts and have the rules evaluated" in {
+      val result = ProfileTransition(known, candle(1, List(level(VolatilityRegime.Low, 1))))
+      result.outcome mustBe ProfileTransition.Outcome.Changed
+      result.state.profile.volatility() mustBe Some(Reading.Regime(VolatilityRegime.Low, hours(1)))
+      result.state.previousProfile mustBe Some(known.profile)
+    }
+
+    "withdraw a regime the candle window cannot produce and restore it from a later level" in {
+      val withdrawn = ProfileTransition(known, candle(1, unavailable = Set(regimeId)))
+      withdrawn.outcome mustBe ProfileTransition.Outcome.Unchanged
+      withdrawn.withdrawn mustBe Set(regimeId)
+      withdrawn.state.profile mustBe state.profile
+      withdrawn.state.previousProfile mustBe state.previousProfile
+      withdrawn.state.invalidated mustBe Set(regimeId)
+      withdrawn.state.unreadable mustBe Set(regimeId)
+      fires(Rule.Condition.VolatilityIs(VolatilityRegime.High), withdrawn.state) mustBe false
+      fires(Rule.Condition.Not(Rule.Condition.VolatilityIs(VolatilityRegime.High)), withdrawn.state) mustBe false
+
+      val stillShort = ProfileTransition(withdrawn.state, candle(2, unavailable = Set(regimeId)))
+      stillShort.outcome mustBe ProfileTransition.Outcome.Unchanged
+      stillShort.withdrawn mustBe empty
+      stillShort.state.profile mustBe state.profile
+      stillShort.state.invalidated mustBe Set(regimeId)
+      stillShort.state.unreadable mustBe Set(regimeId)
+
+      val restored = ProfileTransition(stillShort.state, candle(3, List(level(VolatilityRegime.Low, 3))))
+      restored.outcome mustBe ProfileTransition.Outcome.Changed
+      restored.withdrawn mustBe empty
+      restored.state.profile.volatility() mustBe Some(Reading.Regime(VolatilityRegime.Low, hours(3)))
+      restored.state.previousProfile.value.volatility() mustBe None
+      // The regime before the gap is not known, so a rule about the previous regime waits for a second reading.
+      restored.state.invalidated mustBe Set(regimeId)
+      restored.state.unreadable mustBe empty
+      fires(Rule.Condition.VolatilityIs(VolatilityRegime.Low), restored.state) mustBe true
+      VolatilityRegime.values.foreach(previous => fires(Rule.Condition.PreviousVolatilityIs(previous), restored.state) mustBe false)
+
+      val update = signal(cmf, Condition.ValueUpdated(ValueRole.Momentum, BigDecimal("0.3")), hours(4))
+      val next   = ProfileTransition(restored.state, candle(4, List(level(VolatilityRegime.Low, 4), update)))
+      next.state.profile.volatility() mustBe Some(Reading.Regime(VolatilityRegime.Low, hours(3)))
+      next.state.invalidated mustBe empty
+      fires(Rule.Condition.PreviousVolatilityIs(VolatilityRegime.Low), next.state) mustBe true
+    }
+
+    "take the readings a candle does bring while withdrawing the one it cannot" in {
+      val update = signal(cmf, Condition.ValueUpdated(ValueRole.Momentum, BigDecimal("0.3")))
+      val result = ProfileTransition(known, candle(1, List(update), Set(regimeId)))
+      result.outcome mustBe ProfileTransition.Outcome.Changed
+      result.state.profile mustBe state.profile.updated(momentum, Reading.Value(BigDecimal("0.3")))
+      result.state.previousProfile mustBe Some(state.profile)
+      result.state.invalidated mustBe Set(regimeId)
+    }
+
+    "keep the regime when the candle was already applied, or when the unavailable id is not one of the sources" in {
+      val applied = ProfileTransition(known, candle(0, unavailable = Set(regimeId)))
+      applied.outcome mustBe ProfileTransition.Outcome.Skipped
+      applied.withdrawn mustBe empty
+      applied.state.profile mustBe known.profile
+
+      val unrelated = ProfileTransition(known, candle(1, unavailable = Set(IndicatorId("retired"))))
+      unrelated.withdrawn mustBe empty
+      unrelated.state.profile mustBe known.profile
+      unrelated.state.invalidated mustBe empty
+    }
+
+    "report a regime as withdrawn when its definition changes to one the window cannot cover" in {
+      val longer = regimeSources.updated(regimeId, Indicator.VolatilityRegimeDetection(22, VT.SMA(120)))
+      val result = ProfileTransition(known, candle(1, unavailable = Set(regimeId)).copy(revision = 3L, sources = longer))
+      result.withdrawn mustBe Set(regimeId)
+      result.state.profile.volatility() mustBe None
+      result.state.invalidated must contain(regimeId)
+    }
+
+    "report a window found too short for a regime that was already being waited for" in {
+      val longer = regimeSources.updated(regimeId, Indicator.VolatilityRegimeDetection(22, VT.SMA(120)))
+      def reconfigured(hour: Int, unavailable: IndicatorId*) =
+        candle(hour, unavailable = unavailable.toSet).copy(revision = 3L, sources = longer)
+
+      // The new definition arrives with a candle that was already applied: the regime read from the old one is dropped and waited for
+      val changed = ProfileTransition(known, reconfigured(0))
+      changed.outcome mustBe ProfileTransition.Outcome.Skipped
+      changed.withdrawn mustBe empty
+      changed.state.profile.volatility() mustBe None
+      changed.state.invalidated mustBe Set(regimeId)
+      changed.state.unreadable mustBe empty
+
+      // The next candle is the first whose window is found too short, although the regime was missing before it
+      val short = ProfileTransition(changed.state, reconfigured(1, regimeId))
+      short.withdrawn mustBe Set(regimeId)
+      short.state.unreadable mustBe Set(regimeId)
+      ProfileTransition(short.state, reconfigured(2, regimeId)).withdrawn mustBe empty
+    }
+
+    "report a short window again for another definition, another interval, and after the regime has been read" in {
+      val short = ProfileTransition(known, candle(1, unavailable = Set(regimeId))).state
+      short.unreadable mustBe Set(regimeId)
+
+      val longer    = regimeSources.updated(regimeId, Indicator.VolatilityRegimeDetection(22, VT.SMA(120)))
+      val redefined = ProfileTransition(short, candle(2, unavailable = Set(regimeId)).copy(revision = 3L, sources = longer))
+      redefined.withdrawn mustBe Set(regimeId)
+
+      val resampled = ProfileTransition(short, candle(2, unavailable = Set(regimeId)).copy(interval = Interval.M5))
+      resampled.withdrawn mustBe Set(regimeId)
+
+      // Another indicator changing leaves the regime the same reading, so the window is not reported for it again
+      val other     = regimeSources.updated(momentum, cmf.copy(transformation = VT.CMF(25)))
+      val unrelated = ProfileTransition(short, candle(2, unavailable = Set(regimeId)).copy(revision = 3L, sources = other))
+      unrelated.withdrawn mustBe empty
+      unrelated.state.unreadable mustBe Set(regimeId)
+
+      val read       = ProfileTransition(short, candle(2, List(level(VolatilityRegime.Low, 2)))).state
+      val shortAgain = ProfileTransition(read, candle(3, unavailable = Set(regimeId)))
+      read.unreadable mustBe empty
+      shortAgain.withdrawn mustBe Set(regimeId)
+    }
+
+    "forget a short window for a regime that is no longer configured" in {
+      val short   = ProfileTransition(known, candle(1, unavailable = Set(regimeId))).state
+      val removed = ProfileTransition(short, candle(2).copy(revision = 3L, sources = sources))
+      removed.state.unreadable mustBe empty
+      removed.state.invalidated mustBe empty
+    }
+  }
+
+  "A momentum zone in the profile transition" should {
+    def hours(n: Int): Instant                                   = time.plusSeconds(n * 3600L)
+    def level(value: Int, boundary: Option[Boundary], hour: Int) = signal(zone, Condition.ThresholdLevel(value, boundary), hours(hour))
+    def candle(hour: Int, signals: Signal*): SignalBatch         = batch(signals.toList).copy(candleTime = hours(hour))
+    def entered(in: MomentumZone, current: MarketState): Boolean = fires(Rule.Condition.MomentumEntered(in), current)
+
+    "read the zone from the first level without taking it as entered" in {
+      val first = ProfileTransition(state, candle(1, level(75, Some(Boundary.Upper), 1)))
+      first.outcome mustBe ProfileTransition.Outcome.Changed
+      first.state.profile.momentum() mustBe Some(Reading.Zone(MomentumZone.Overbought, hours(1)))
+      first.state.previousProfile.value.momentum() mustBe None
+      fires(Rule.Condition.MomentumIsIn(MomentumZone.Overbought), first.state) mustBe true
+      entered(MomentumZone.Overbought, first.state) mustBe false
+    }
+
+    "leave a zone that a level confirms as it was, and move it when a level or a crossing says otherwise" in {
+      val known = ProfileTransition(state, candle(1, level(75, Some(Boundary.Upper), 1))).state
+
+      val confirmed = ProfileTransition(known, candle(2, level(78, Some(Boundary.Upper), 2)))
+      confirmed.outcome mustBe ProfileTransition.Outcome.Unchanged
+      confirmed.state.profile mustBe known.profile
+      confirmed.state.lastCandleTime mustBe Some(hours(2))
+
+      // No crossing was reported for the move out of the zone, as when its candle was never polled.
+      val corrected = ProfileTransition(confirmed.state, candle(3, level(50, None, 3)))
+      corrected.outcome mustBe ProfileTransition.Outcome.Changed
+      corrected.state.profile.momentum() mustBe Some(Reading.Zone(MomentumZone.Neutral, hours(3)))
+      entered(MomentumZone.Neutral, corrected.state) mustBe true
+      entered(MomentumZone.Overbought, corrected.state) mustBe false
+
+      val crossing = signal(zone, Condition.ThresholdCrossing(30, 25, Direction.Downward, Boundary.Lower), hours(4))
+      val crossed  = ProfileTransition(corrected.state, candle(4, crossing))
+      crossed.state.profile.momentum() mustBe Some(Reading.Zone(MomentumZone.Oversold, hours(4)))
+      entered(MomentumZone.Oversold, crossed.state) mustBe true
+
+      val held = ProfileTransition(crossed.state, candle(5, level(20, Some(Boundary.Lower), 5)))
+      held.outcome mustBe ProfileTransition.Outcome.Unchanged
+      held.state.profile.momentum() mustBe Some(Reading.Zone(MomentumZone.Oversold, hours(4)))
+    }
+
+    "not tell whether a zone was entered, either way, until the zone before it is known again" in {
+      val zoneId     = zone.resolvedId.value
+      val notEntered = Rule.Condition.Not(Rule.Condition.MomentumEntered(MomentumZone.Overbought))
+      val neutral    = ProfileTransition(state, candle(1, level(50, None, 1))).state
+      val known      = ProfileTransition(neutral, candle(2, level(75, Some(Boundary.Upper), 2))).state
+      entered(MomentumZone.Overbought, known) mustBe true
+      fires(notEntered, known) mustBe false
+
+      // RSI is redefined: the zone that was read from the old definition says nothing about the new one
+      val faster                                    = Indicator.ThresholdCrossing(ValueSource.Close, VT.RSI(9), 70, 30)
+      def reconfigured(hour: Int, signals: Signal*) = candle(hour, signals*).copy(revision = 3L, sources = sources.updated(zoneId, faster))
+      def overbought(value: Int, hour: Int): Signal = signal(faster, Condition.ThresholdLevel(value, Some(Boundary.Upper)), hours(hour))
+      def unknown(current: MarketState): org.scalatest.Assertion =
+        current.invalidated must contain(zoneId)
+        entered(MomentumZone.Overbought, current) mustBe false
+        fires(notEntered, current) mustBe false
+
+      val dropped = ProfileTransition(known, reconfigured(3)).state
+      dropped.profile.momentum() mustBe None
+      unknown(dropped)
+
+      // The zone is read again, but not the one before it: it may or may not have been entered on this candle
+      val first = ProfileTransition(dropped, reconfigured(4, overbought(75, 4))).state
+      fires(Rule.Condition.MomentumIsIn(MomentumZone.Overbought), first) mustBe true
+      unknown(first)
+
+      val update = signal(cmf, Condition.ValueUpdated(ValueRole.Momentum, BigDecimal("0.3")), hours(5))
+      val second = ProfileTransition(first, reconfigured(5, overbought(78, 5), update)).state
+      second.invalidated mustBe empty
+      entered(MomentumZone.Overbought, second) mustBe false
+      fires(notEntered, second) mustBe true
+    }
+  }
+
   "A pending order in the profile transition" should {
     val exitGuard                                  = ExitGuard(NonEmptyList.one("43"), BigDecimal("1.23"))
     def pending(action: TradeAction): PendingOrder = action match
@@ -203,6 +432,9 @@ class ProfileTransitionSpec extends AnyWordSpec with Matchers with OptionValues:
         PendingOrder.Flip(time.plusSeconds(60), Trades.account, exitGuard, EntrySignal(TradeOrder.Position.Sell))
     val entries = List(TradeAction.OpenLong, TradeAction.OpenShort)
     val flips   = List(TradeAction.FlipToLong, TradeAction.FlipToShort)
+    // The close that is left of a flip: it is still recorded as the flip when it is sent
+    def closeOf(flip: TradeAction): PendingOrder =
+      PendingOrder.Close(time.plusSeconds(60), Trades.account, exitGuard, Some(OrderTrigger(flip, None, None)))
     // The candle the state has already applied, so nothing about the candle itself is new
     val sameCandle = batch().copy(candleTime = time)
 
@@ -216,7 +448,7 @@ class ProfileTransitionSpec extends AnyWordSpec with Matchers with OptionValues:
       val update = signal(cmf, Condition.ValueUpdated(ValueRole.Momentum, BigDecimal("0.3")))
       List(batch(), batch(List(update))).foreach { newer =>
         entries.foreach(action => after(action, newer) mustBe None)
-        flips.foreach(action => after(action, newer) mustBe Some(pending(TradeAction.ClosePosition)))
+        flips.foreach(action => after(action, newer) mustBe Some(closeOf(action)))
       }
     }
 
@@ -228,7 +460,7 @@ class ProfileTransitionSpec extends AnyWordSpec with Matchers with OptionValues:
       )
       reconfigured.foreach { next =>
         entries.foreach(action => after(action, next) mustBe None)
-        flips.foreach(action => after(action, next) mustBe Some(pending(TradeAction.ClosePosition)))
+        flips.foreach(action => after(action, next) mustBe Some(closeOf(action)))
       }
     }
 

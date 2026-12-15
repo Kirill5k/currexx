@@ -38,6 +38,7 @@ object Optimisation {
       baselines <- Async[F].fromEither(
         FinalistAssembler.protectedBaselines(space, round.extraSeeds.map(_.strategy), round.shortlistSize)
       )
+      _           <- Async[F].fromEither(checkCandleWindow(round, baselines))
       diagnostics <- RunDiagnostics.make[F]
       search      <- OptimisationSearchOperators.make[F](space, round.extraSeeds.map(_.strategy))
       objective   <- OptimisationObjective.make[F](
@@ -77,6 +78,20 @@ object Optimisation {
         case params: Parameters.GA   => ga[F](round, params, space, baselines, search, objective, progressTracker, diagnostics, catalogue)
         case params: Parameters.SCGA => scga[F](round, params, space, baselines, search, objective, progressTracker, diagnostics, catalogue)
     yield algorithm
+
+  // The base and the seeds are validated whatever they score, so a window too short for one of them would otherwise surface only as a
+  // base that cannot trade once the whole search has run.
+  private def checkCandleWindow(round: OptimisationRound, baselines: FinalistAssembler.Baselines): Either[IllegalArgumentException, Unit] =
+    baselines.candidates.zipWithIndex
+      .collectFirst {
+        case (candidate, index) if candidate.indicator.requiredCandles > round.candleCount.value =>
+          val owner = if index == 0 then "its base strategy" else "one of its seeds"
+          new IllegalArgumentException(
+            s"Round ${round.name} reads ${round.candleCount.value} candles, but the volatility regime of $owner needs " +
+              s"${candidate.indicator.requiredCandles}"
+          )
+      }
+      .toLeft(())
 
   private def ga[F[_]: Async](
       round: OptimisationRound,

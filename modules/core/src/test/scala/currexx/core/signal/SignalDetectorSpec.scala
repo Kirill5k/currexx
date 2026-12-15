@@ -1,7 +1,9 @@
 package currexx.core.signal
 
 import cats.data.NonEmptyList
+import currexx.calculations.{MomentumOscillators, Volatility}
 import currexx.core.fixtures.{Markets, Users}
+import currexx.core.market.{MarketProfile, MarketProfileUpdater, MomentumZone, Reading}
 import currexx.domain.market.{MarketTimeSeriesData, PriceRange}
 import currexx.domain.signal.IndicatorId
 import currexx.domain.signal.{
@@ -68,11 +70,45 @@ class SignalDetectorSpec extends AnyWordSpec with Matchers {
         )
       }
 
-      "not do anything when current value is within limits" in {
+      "report the zone as a level when the value has not crossed a boundary" in {
         val timeSeriesData = Markets.timeSeriesData.copy(prices = Markets.priceRanges.drop(10))
         val signal         = SignalDetector.pure.detect(Users.uid, timeSeriesData)(indicator)
 
-        signal mustBe Nil
+        signal mustBe List(expectedSignal(timeSeriesData, indicator, Condition.ThresholdLevel(BigDecimal(31.170158405722876), None)))
+      }
+
+      "report on every candle a crossing or a level that puts the zone where the value is" in {
+        def zoneOf(value: Double): MomentumZone =
+          if value >= 80 then MomentumZone.Overbought else if value <= 20 then MomentumZone.Oversold else MomentumZone.Neutral
+
+        val reported = (0 to Markets.priceRanges.size - 16).toList.map { dropped =>
+          val timeSeriesData = Markets.timeSeriesData.copy(prices = Markets.priceRanges.drop(dropped))
+          val prices         = timeSeriesData.prices.toList
+          val line           = MomentumOscillators.stochastic(prices.map(_.close), prices.map(_.high), prices.map(_.low), 14).toArray
+          val boundary       = zoneOf(line(0)) match
+            case MomentumZone.Overbought => Some(Boundary.Upper)
+            case MomentumZone.Oversold   => Some(Boundary.Lower)
+            case MomentumZone.Neutral    => None
+          val expected =
+            Condition.thresholdCrossing(line, 20, 80).getOrElse(Condition.ThresholdLevel(BigDecimal.valueOf(line(0)), boundary))
+
+          withClue(s"without the latest $dropped candles: ") {
+            val signals = SignalDetector.pure.detect(Users.uid, timeSeriesData)(indicator)
+            signals mustBe List(expectedSignal(timeSeriesData, indicator, expected))
+            // Whatever zone was stored before, the candle leaves it where the value is.
+            MomentumZone.values.foreach { before =>
+              val stored =
+                MarketProfile().updated(IndicatorId.MomentumZone, Reading.Zone(before, timeSeriesData.latestTime.minusSeconds(86400)))
+              MarketProfileUpdater.update(stored, signals.head).momentum().map(_.zone) mustBe Some(zoneOf(line(0)))
+            }
+          }
+          expected
+        }
+
+        reported.count(_.isLevel) must be > reported.count(!_.isLevel)
+        reported.count(!_.isLevel) must be >= 10
+        reported.collect { case Condition.ThresholdLevel(_, boundary) => boundary }.toSet mustBe
+          Set(None, Some(Boundary.Upper), Some(Boundary.Lower))
       }
     }
 
@@ -94,11 +130,20 @@ class SignalDetectorSpec extends AnyWordSpec with Matchers {
 
       }
 
-      "not return anything when only one indicator generated signal" in {
+      "return only the level when the indicators did not all fire" in {
         val timeSeriesData = Markets.timeSeriesData.copy(prices = Markets.priceRanges.drop(2))
         val signal         = SignalDetector.pure.detect(Users.uid, timeSeriesData)(indicator)
 
-        signal mustBe Nil
+        signal.map(_.condition) mustBe List(Condition.ThresholdLevel(BigDecimal(11.473855323760734), Some(Boundary.Lower)))
+        signal.map(_.triggeredBy) mustBe indicator.leaves.take(1)
+      }
+
+      "hold a crossing back when another indicator did not fire" in {
+        val timeSeriesData = Markets.timeSeriesData.copy(prices = Markets.priceRanges.drop(1))
+        SignalDetector.pure.detect(Users.uid, timeSeriesData)(indicator.leaves.head).map(_.condition) mustBe List(
+          Condition.ThresholdCrossing(20d, BigDecimal(32.868467410452254), Direction.Upward, Boundary.Lower)
+        )
+        SignalDetector.pure.detect(Users.uid, timeSeriesData)(indicator) mustBe Nil
       }
     }
 
@@ -194,11 +239,75 @@ class SignalDetectorSpec extends AnyWordSpec with Matchers {
       )
     }
 
-    "not create signal when volatility regime has not changed" in {
+    "report the regime as a level when it has not changed" in {
       val timeSeriesData = Markets.timeSeriesData.copy(prices = Markets.priceRanges.drop(3))
       val signal         = SignalDetector.pure.detect(Users.uid, timeSeriesData)(indicator)
 
-      signal mustBe Nil
+      signal mustBe List(expectedSignal(timeSeriesData, indicator, Condition.VolatilityLevel(regimeAt(timeSeriesData, 0))))
+    }
+
+    "report the regime on every candle the window covers" in {
+      val reported = (0 to Markets.priceRanges.size - indicator.requiredCandles).toList.map { dropped =>
+        val timeSeriesData = Markets.timeSeriesData.copy(prices = Markets.priceRanges.drop(dropped))
+        val current        = regimeAt(timeSeriesData, 0)
+        val previous       = regimeAt(timeSeriesData, 1)
+        val expected       =
+          if previous == current then Condition.VolatilityLevel(current) else Condition.VolatilityRegimeChange(Some(previous), current)
+        withClue(s"without the latest $dropped candles: ") {
+          SignalDetector.pure.detect(Users.uid, timeSeriesData)(indicator) mustBe List(expectedSignal(timeSeriesData, indicator, expected))
+        }
+        expected
+      }
+
+      reported.count(_.isLevel) must be > reported.count(!_.isLevel)
+      reported.collect { case Condition.VolatilityLevel(regime) => regime }.toSet mustBe VolatilityRegime.values.toSet
+      reported.collect { case Condition.VolatilityRegimeChange(_, regime) => regime }.toSet mustBe VolatilityRegime.values.toSet
+    }
+
+    "report nothing from a window that cannot tell whether the regime has changed" in {
+      indicator.requiredCandles mustBe 10
+
+      // Ten candles show the regime changing on the latest one. Nine can average the latest candle but not the one before it:
+      // they would restate the regime as if it had stood, so they report nothing.
+      val candles = Markets.priceRanges.toList.tail
+      val ten     = Markets.timeSeriesData.copy(prices = NonEmptyList.fromListUnsafe(candles.take(10)))
+      val nine    = Markets.timeSeriesData.copy(prices = NonEmptyList.fromListUnsafe(candles.take(9)))
+      SignalDetector.pure.detect(Users.uid, ten)(indicator) mustBe
+        List(expectedSignal(ten, indicator, Condition.VolatilityRegimeChange(Some(VolatilityRegime.Low), VolatilityRegime.High)))
+      SignalDetector.pure.detect(Users.uid, nine)(indicator) mustBe Nil
+    }
+
+    "not average the candles the true range has no value for" in {
+      // On 14 candles ATR(5) has 10 values: SMA(9) needs the newest 9 for the latest candle and the oldest 9 for the one before it.
+      val long = Indicator.VolatilityRegimeDetection(5, VT.SMA(9))
+      val data = Markets.timeSeriesData.copy(prices = latest(14))
+      val atr  = trueRanges(data, 5)
+      atr must have size 10
+      def regime(back: Int) = if atr(back) > atr.slice(back, back + 9).sum / 9 then VolatilityRegime.High else VolatilityRegime.Low
+      val expected          =
+        if regime(1) == regime(0) then Condition.VolatilityLevel(regime(0))
+        else Condition.VolatilityRegimeChange(Some(regime(1)), regime(0))
+
+      long.requiredCandles mustBe 14
+      SignalDetector.pure.detect(Users.uid, data)(long) mustBe List(expectedSignal(data, long, expected))
+      SignalDetector.pure.detect(Users.uid, Markets.timeSeriesData.copy(prices = latest(13)))(long) mustBe Nil
+    }
+
+    "pass a level through an All composite without it counting as an event" in {
+      val data    = Markets.timeSeriesData.copy(prices = Markets.priceRanges.drop(3))
+      val level   = expectedSignal(data, indicator, Condition.VolatilityLevel(regimeAt(data, 0)))
+      val tracker = Indicator.ValueTracking(ValueRole.Price, ValueSource.Close, VT.SMA(1))
+
+      // The regime did not change here, so it cannot complete the composite: its level is reported and the tracker is held back.
+      SignalDetector.pure.detect(Users.uid, data)(Indicator.compositeAllOf(indicator, tracker)) mustBe List(level)
+      SignalDetector.pure.detect(Users.uid, data)(Indicator.compositeAllOf(indicator, silent)) mustBe List(level)
+      SignalDetector.pure.detect(Users.uid, data)(Indicator.compositeAnyOf(indicator, silent)) mustBe List(level)
+
+      val changed = Markets.timeSeriesData.copy(prices = Markets.priceRanges)
+      SignalDetector.pure.detect(Users.uid, changed)(Indicator.compositeAllOf(indicator, tracker)).map(_.condition) mustBe List(
+        Condition.VolatilityRegimeChange(Some(VolatilityRegime.High), VolatilityRegime.Low),
+        Condition.ValueUpdated(ValueRole.Price, BigDecimal(changed.prices.head.close))
+      )
     }
   }
 
@@ -330,7 +439,7 @@ class SignalDetectorSpec extends AnyWordSpec with Matchers {
     "retain leaf order while omitting children without a signal" in {
       val data      = dataFor(List(4.0, 2.0, 10.0, 0.0))
       val indicator = Indicator.compositeAnyOf(
-        Indicator.ThresholdCrossing(ValueSource.Close, VT.SMA(1), 20.0, -20.0),
+        silent,
         Indicator.ValueTracking(ValueRole.Price, ValueSource.Close, VT.SMA(1)),
         Indicator.compositeAllOf(
           Indicator.ValueTracking(ValueRole.Momentum, ValueSource.Close, VT.SMA(2)),
@@ -358,7 +467,6 @@ class SignalDetectorSpec extends AnyWordSpec with Matchers {
         IndicatorId("flow"),
         Indicator.ValueTracking(ValueRole.Momentum, ValueSource.Close, VT.SMA(2))
       )
-      val silent = Indicator.ThresholdCrossing(ValueSource.Close, VT.SMA(1), 20, -20)
       val nested = Indicator.compositeAllOf(Indicator.compositeAnyOf(price, flow), silent)
       SignalDetector.pure.detect(Users.uid, data)(nested) mustBe Nil
       val successful = Indicator.compositeAllOf(Indicator.compositeAnyOf(price, silent), flow)
@@ -398,6 +506,21 @@ class SignalDetectorSpec extends AnyWordSpec with Matchers {
     }
     Markets.timeSeriesData.copy(prices = NonEmptyList.fromListUnsafe(prices))
   }
+
+  // A line never crosses itself, so this indicator reports nothing on any candle.
+  private val silent: Indicator = Indicator.LinesCrossing(ValueSource.Close, VT.SMA(1), VT.SMA(1))
+
+  private def latest(candles: Int): NonEmptyList[PriceRange] = NonEmptyList.fromListUnsafe(Markets.priceRanges.toList.take(candles))
+
+  // The ATR(5) values that exist for the data, newest first: the kernel pads the oldest candles, which have none, with zeros.
+  private def trueRanges(data: MarketTimeSeriesData, length: Int): List[Double] =
+    val prices = data.prices.toList
+    Volatility.averageTrueRange(prices.map(_.close), prices.map(_.high), prices.map(_.low), length).dropRight(length - 1)
+
+  // The regime of ATR(5) against its SMA(5), read straight from the kernel for the candle `back` candles before the latest.
+  private def regimeAt(data: MarketTimeSeriesData, back: Int): VolatilityRegime =
+    val atr = trueRanges(data, 5)
+    if atr(back) > atr.slice(back, back + 5).sum / 5 then VolatilityRegime.High else VolatilityRegime.Low
 
   private def expectedSignal(data: MarketTimeSeriesData, indicator: Indicator, condition: Condition): Signal =
     Signal(Users.uid, data.currencyPair, data.interval, condition, indicator, data.latestTime)

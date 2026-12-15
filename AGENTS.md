@@ -118,6 +118,10 @@ Indicators define what to detect in market data: (Defined in `modules/domain/src
 - **ValueTracking** - Track specific calculated values (momentum, velocity, volatility)
 - **PriceLineCrossing** - Price crossing a calculated line
 
+A signal is either an event (something happened on this candle) or a level (what an indicator currently reads, restated on a candle where nothing happened to it). `VolatilityRegimeDetection` reports on every closed candle: `VolatilityRegimeChange` when the regime differs from the previous candle's, `VolatilityLevel` otherwise. `ThresholdCrossing` does the same with `ThresholdLevel`, which names the boundary the value stands at or beyond. Levels (`Condition.isLevel`) update the market state but are not saved to `signals` and do not count as fired in an `All` composite. `MomentumEntered` needs a known previous zone: a zone read for the first time has not been entered, and after the zone's source changes neither the condition nor its negation fires until the zone has been read twice.
+
+`Indicator.requiredCandles` is the shortest candle window a volatility regime can be read from: the candles before its first ATR value, the values its average reads, and one more to compare the regime with the previous candle's. A recursive average (EMA, JMA, Kalman) reads no fixed number of values and is counted as reading none, so for it this is where a comparison becomes possible, not where the average has settled. It counts no other indicator and is zero for an indicator without a regime. With a shorter window the regime is listed in `SignalBatch.unavailable` and withdrawn from the market state: rules that read it do not fire, exits that do not read it still do, and the optimiser scores such a candidate zero. `MarketService` warns when a window is first found too short; `MarketState.unreadable` holds the readings already reported. A monitor's `candleCount` must cover it (S4 v20 needs 103 and is run at 104).
+
 ### Value Transformations (`ValueTransformation`)
 
 Mathematical functions applied to price data to calculate indicators: (Defined in `modules/domain/src/main/scala/currexx/domain/signal/Indicator.scala`)
@@ -205,11 +209,17 @@ MongoDB collections (database name: "currexx"):
 - **users** - User accounts with authentication
 - **sessions** - Active user sessions
 - **monitors** - Scheduled market monitoring jobs
-- **signals** - Detected trading signals
+- **signals** - Detected trading signals (events only, not levels)
 - **marketState** - Current semantic market state per currency pair
 - **tradeOrders** - Executed trade orders
+- **orderStatuses** - The broker's answer to every order sent, whether or not it was placed
 - **settings** - Signal and trade configuration per user
 - **logEvents** - Application logs
+
+Audit fields, all optional so that older documents still decode, and none returned by an endpoint:
+- A stored signal has an `origin`: the market-data feed, the number of candles in the window and the configuration revision it was read from. `SignalRepository.saveAll` takes it with the signals; it is not part of `Signal`.
+- An order status has a `trigger` when a trading rule made the order: the trade action, the signal candle and the configuration revision. A pending order keeps them, so a retried order has the trigger of the order it retries, and a flip that was reduced to its close is still recorded as the flip. The entry left over when only a flip's close went through is retried as an open, under the flip's candle and revision. Manual orders, profit-limit closes, their retries and positions found already open at the broker have no trigger.
+- An order status has a `build`: the `VERSION` environment variable, which the health endpoint also reports.
 
 ## Application Startup
 

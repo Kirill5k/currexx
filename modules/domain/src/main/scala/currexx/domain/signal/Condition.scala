@@ -22,10 +22,20 @@ enum Condition derives ConfiguredCodec:
   case LowerBandCrossing(direction: Direction)
   case LinesCrossing(direction: Direction)
   case ThresholdCrossing(threshold: BigDecimal, value: BigDecimal, direction: Direction, boundary: Boundary)
+  // The boundary the value stands at or beyond, or none while it is between the two
+  case ThresholdLevel(value: BigDecimal, boundary: Option[Boundary])
   case TrendDirectionChange(from: Direction, to: Direction, previousTrendLength: Option[Int] = None)
   case VolatilityRegimeChange(from: Option[VolatilityRegime], to: VolatilityRegime)
+  case VolatilityLevel(regime: VolatilityRegime)
   case ValueUpdated(role: ValueRole, value: BigDecimal)
   case PriceCrossedLine(lineRole: ValueRole, direction: Direction)
+
+  /** A level says where an indicator stands on a candle on which nothing about it changed. It keeps the stored reading right when the
+    * change itself was never seen, and is not kept as a signal.
+    */
+  def isLevel: Boolean = this match
+    case _: VolatilityLevel | _: ThresholdLevel => true
+    case _                                      => false
 
 object Condition {
   given Configuration = Configuration.default
@@ -138,15 +148,38 @@ object Condition {
       else None
     }
 
-  def volatilityRegimeChange(primaryLine: Array[Double], smoothedLine: Array[Double]): Option[Condition] =
-    if (primaryLine.length < 2 || smoothedLine.length < 2) None
+  /** Where the newest value stands, by the comparisons `thresholdCrossing` makes: a value on a boundary is beyond it, and the upper
+    * boundary is looked at first. A crossing therefore leaves the value where the level of the same candle says it is.
+    *
+    * @param line
+    *   Values sorted from latest to earliest.
+    * @return
+    *   `None` when there is no value, or the newest one is not a number.
+    */
+  def thresholdLevel(line: Array[Double], lowerBoundary: Double, upperBoundary: Double): Option[Condition] =
+    line.headOption.filter(current => !current.isNaN && !current.isInfinite).map { current =>
+      val boundary =
+        if (current >= upperBoundary) Some(Boundary.Upper)
+        else if (current <= lowerBoundary) Some(Boundary.Lower)
+        else None
+      Condition.ThresholdLevel(BigDecimal.valueOf(current), boundary)
+    }
+
+  /** The volatility regime on the newest candle: a change when the candle before it stood in the other regime, and a level otherwise.
+    *
+    * Both lines run from latest to earliest and hold only complete values. The candle before the newest is compared when both lines have
+    * it; without it the regime is reported as a level.
+    */
+  def volatilityRegime(primaryLine: Array[Double], smoothedLine: Array[Double]): Option[Condition] =
+    if (primaryLine.isEmpty || smoothedLine.isEmpty) None
     else {
-      val currentRegime  = if (primaryLine(0) > smoothedLine(0)) VolatilityRegime.High else VolatilityRegime.Low
-      val previousRegime = Option.when(primaryLine.length > 2 && smoothedLine.length > 2) {
-        if (primaryLine(1) > smoothedLine(1)) VolatilityRegime.High else VolatilityRegime.Low
-      }
-      Option.when(!previousRegime.contains(currentRegime)) {
-        Condition.VolatilityRegimeChange(previousRegime, currentRegime)
-      }
+      def regimeAt(index: Int) = if (primaryLine(index) > smoothedLine(index)) VolatilityRegime.High else VolatilityRegime.Low
+      val current              = regimeAt(0)
+      val previous             = Option.when(primaryLine.length > 1 && smoothedLine.length > 1)(regimeAt(1))
+      Some(
+        previous
+          .filter(_ != current)
+          .fold[Condition](Condition.VolatilityLevel(current))(from => Condition.VolatilityRegimeChange(Some(from), current))
+      )
     }
 }

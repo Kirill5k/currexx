@@ -6,7 +6,7 @@ import currexx.core.MongoSpec
 import currexx.core.common.db.Repository
 import currexx.core.common.http.SearchParams
 import currexx.core.fixtures.{Markets, Trades, Users}
-import currexx.core.trade.{CurrencyStatistics, EnterOrderStats, OrderStatistics}
+import currexx.core.trade.{CurrencyStatistics, EnterOrderStats, OrderStatistics, OrderTrigger, TradeAction}
 import currexx.domain.market.{OrderPlacementStatus, TradeOrder}
 import mongo4cats.client.MongoClient
 import mongo4cats.database.MongoDatabase
@@ -43,6 +43,36 @@ class OrderStatusRepositorySpec extends MongoSpec {
         yield (stored.toList.map(_.contains("executions")), stats.successfulOrders)
 
         result.map(_ mustBe (List(false, true), 2))
+      }
+
+      "store the trigger and the build and still read statuses stored without them" in withEmbeddedMongoDb { db =>
+        val trigger = OrderTrigger(TradeAction.FlipToShort, Some(Trades.ts.minusSeconds(3600)), Some(7L))
+        val result  = for
+          repo       <- OrderStatusRepository.make(db, Some("v1.2.3"))
+          _          <- repo.save(Trades.order, OrderPlacementStatus.Success)
+          collection <- db.getCollection(Repository.Collection.OrderStatus)
+          _          <- collection.updateMany(Filter.empty, Update.unset("trigger").unset("build"))
+          _          <- repo.save(Trades.order.copy(trigger = Some(trigger)), OrderPlacementStatus.Success)
+          stored     <- collection.find.all
+          entities   <- db.getCollectionWithCodec[OrderStatusEntity](Repository.Collection.OrderStatus).flatMap(_.find.all)
+          stats      <- repo.getStatistics(Users.uid, emptySearchParams)
+        yield (stored.toList.map(doc => doc.contains("trigger") -> doc.contains("build")), entities.toList, stats.successfulOrders)
+
+        result.map { (stored, entities, successful) =>
+          stored mustBe List(false -> false, true -> true)
+          entities.map(entity => entity.trigger -> entity.build) mustBe List(None -> None, Some(trigger) -> Some("v1.2.3"))
+          successful mustBe 2
+        }
+      }
+
+      "store no trigger for an order that no trading rule made and no build when the deployment names none" in withEmbeddedMongoDb { db =>
+        val result = for
+          repo     <- OrderStatusRepository.make(db, None)
+          _        <- repo.save(Trades.order, OrderPlacementStatus.Success)
+          entities <- db.getCollectionWithCodec[OrderStatusEntity](Repository.Collection.OrderStatus).flatMap(_.find.all)
+        yield entities.toList.map(entity => entity.trigger -> entity.build)
+
+        result.map(_ mustBe List(None -> None))
       }
     }
 

@@ -194,4 +194,43 @@ class IndicatorSpec extends AnyWordSpec with Matchers {
       decode[Indicator]("""{"kind":"unknown"}""").isLeft mustBe true
     }
   }
+
+  "Indicator.requiredCandles" should {
+    "be the ATR length, the values its moving average reads before the newest, and a candle to compare the regime with" in {
+      // 21 candles before the first ATR value, 81 values for the newest average and 1 more for the previous candle's
+      Indicator.VolatilityRegimeDetection(22, ValueTransformation.SMA(81)).requiredCandles mustBe 103
+      Indicator.VolatilityRegimeDetection(22, ValueTransformation.WMA(81)).requiredCandles mustBe 103
+      // HMA(81) is a 9-value weighted average over weighted averages of up to 81 values.
+      Indicator.VolatilityRegimeDetection(22, ValueTransformation.HMA(81)).requiredCandles mustBe 111
+      Indicator.VolatilityRegimeDetection(22, ValueTransformation.NMA(40, 10, 4.2, MovingAverage.Simple)).requiredCandles mustBe 71
+      Indicator
+        .VolatilityRegimeDetection(22, ValueTransformation.sequenced(ValueTransformation.SMA(10), ValueTransformation.SMA(5)))
+        .requiredCandles mustBe 36
+    }
+
+    "count only the ATR and the candle to compare with for a recursive smoother" in {
+      Indicator.VolatilityRegimeDetection(22, ValueTransformation.EMA(81)).requiredCandles mustBe 23
+      Indicator.VolatilityRegimeDetection(22, ValueTransformation.JMA(81, 0, 2)).requiredCandles mustBe 23
+      Indicator.VolatilityRegimeDetection(22, ValueTransformation.NMA(40, 10, 4.2, MovingAverage.Exponential)).requiredCandles mustBe 23
+    }
+
+    "need a candle before the first ATR value even for a 1-candle ATR" in {
+      ValueTransformation.atrWarmUp(1) mustBe 1
+      ValueTransformation.atrWarmUp(2) mustBe 1
+      ValueTransformation.atrWarmUp(22) mustBe 21
+      Indicator.VolatilityRegimeDetection(1, ValueTransformation.SMA(1)).requiredCandles mustBe 3
+    }
+
+    "take the largest regime under a composite, through explicit names, and ignore every other indicator" in {
+      val regime = Indicator.VolatilityRegimeDetection(22, ValueTransformation.SMA(81))
+      Indicator
+        .compositeAnyOf(
+          Indicator.TrendChangeDetection(ValueSource.Close, ValueTransformation.SMA(200)),
+          Indicator.VolatilityRegimeDetection(10, ValueTransformation.SMA(20)),
+          Indicator.Named(IndicatorId("slow-regime"), regime)
+        )
+        .requiredCandles mustBe 103
+      Indicator.TrendChangeDetection(ValueSource.Close, ValueTransformation.SMA(200)).requiredCandles mustBe 0
+    }
+  }
 }

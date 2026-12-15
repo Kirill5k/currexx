@@ -3,6 +3,7 @@ package currexx.core.trade
 import currexx.clients.broker.BrokerParameters
 import currexx.domain.market.{OpenedTradeOrder, OrderExecution, TradeOrder}
 import currexx.domain.user.UserId
+import io.circe.Codec
 
 import java.time.Instant
 
@@ -14,8 +15,28 @@ final case class TradeOrderPlacement(
     time: Instant,
     executions: List[OrderExecution] = Nil,
     // The broker's position once the order filled; None while it has not
-    brokerPosition: Option[BrokerPosition] = None
+    brokerPosition: Option[BrokerPosition] = None,
+    // What made the order when a trading rule did; None for manual orders, profit-limit closes and positions found at the broker
+    trigger: Option[OrderTrigger] = None
 )
+
+/** The action the rules chose, with the candle and the configuration revision they were evaluated under. */
+final case class OrderTrigger(
+    action: TradeAction,
+    signalCandle: Option[Instant],
+    configRevision: Option[Long]
+) derives Codec.AsObject
+
+object OrderTrigger:
+  /** What an order that is sent again was made by. Only a rule leaves an entry pending; a pending close says for itself what made it.
+    *
+    * The entry that is left when only the close of a flip went through is stored as an open, and is recorded as one: the pair is flat by
+    * then. It has the candle and the revision of the flip, which is what ties it to the close.
+    */
+  def from(order: PendingOrder): Option[OrderTrigger] = order match
+    case close: PendingOrder.Close         => close.trigger
+    case PendingOrder.Open(_, _, entry)    => Some(OrderTrigger(order.action, entry.candleTime, entry.configRevision))
+    case PendingOrder.Flip(_, _, _, entry) => Some(OrderTrigger(order.action, entry.candleTime, entry.configRevision))
 
 enum BrokerPosition:
   case Flat

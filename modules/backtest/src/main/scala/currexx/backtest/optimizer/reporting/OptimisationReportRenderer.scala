@@ -11,6 +11,7 @@ import currexx.backtest.optimizer.{
   UpgradeDecision
 }
 import currexx.backtest.TestStrategy
+import currexx.backtest.services.PeriodSimulation
 import currexx.domain.market.CandleCount
 import io.circe.syntax.*
 
@@ -24,8 +25,12 @@ object OptimisationReportRenderer:
 
   private def candleCountLine(count: CandleCount): String = s"Candle count: ${count.value}"
 
+  private val simulationVersionLine: String = s"Simulation version: ${PeriodSimulation.simulationVersion}"
+
+  // Written before the search starts, so a report of a run that did not finish still says what it simulated with
   def runOverview(candleCount: CandleCount): List[String] = List(
     candleCountLine(candleCount),
+    simulationVersionLine,
     "",
     "Top-member fitness uses the generation's rotating search folds; values across generations are not directly comparable.",
     "Stable progress uses all search folds. First seen means the first successful search evaluation; initial population is generation 0."
@@ -105,6 +110,7 @@ object OptimisationReportRenderer:
   private def upgradeLines(report: OptimisationReport): List[String] =
     List(
       s"Format version: ${UpgradeDecisionRenderer.formatVersion}",
+      simulationVersionLine,
       s"Absolute scoring: ${report.scoringDescription}",
       s"Search objective: ${UpgradeDecisionRenderer.objective(report.searchObjective).noSpaces}",
       s"Upgrade policy: ${UpgradeDecisionRenderer.policy(report.upgradePolicy).noSpaces}"

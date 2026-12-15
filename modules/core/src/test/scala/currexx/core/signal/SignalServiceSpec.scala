@@ -9,7 +9,8 @@ import currexx.core.fixtures.{Indicators, Markets, Processing, Settings, Signals
 import currexx.core.settings.{GlobalSettings, SignalSettings, StrategyConfiguration}
 import currexx.core.signal.db.SignalRepository
 import currexx.domain.errors.AppError
-import currexx.domain.signal.{Condition, Direction}
+import currexx.domain.market.MarketTimeSeriesData
+import currexx.domain.signal.{Condition, Direction, Indicator, IndicatorId, ValueTransformation, VolatilityRegime}
 import currexx.domain.user.UserId
 import kirill5k.common.cats.Clock
 import kirill5k.common.cats.test.IOWordSpec
@@ -122,7 +123,7 @@ class SignalServiceSpec extends IOWordSpec {
         given Clock[IO]                = Clock.mock(timeSeriesData.prices.head.time)
         val (signRepo, settRepo, disp) = mocks
         when(settRepo.apply(any[UserId])).thenReturnIO(Settings.signal)
-        when(signRepo.saveAll(anyList[Signal])).thenReturnUnit
+        when(signRepo.saveAll(anyList[Signal], any[SignalOrigin])).thenReturnUnit
 
         val result = for
           svc <- SignalService
@@ -141,7 +142,8 @@ class SignalServiceSpec extends IOWordSpec {
           )
 
           verify(settRepo).apply(Users.uid)
-          verify(signRepo).saveAll(List(expectedSignal))
+          // The signal is stored with what it was read from; the batch carries the signal alone
+          verify(signRepo).saveAll(List(expectedSignal), originOf(timeSeriesData))
           verifyNoMoreInteractions(signRepo)
           disp.submittedActions mustBe List(
             Action.ProcessSignals(
@@ -181,6 +183,98 @@ class SignalServiceSpec extends IOWordSpec {
         }
       }
 
+      "dispatch a level with the batch but save only what happened on the candle" in {
+        val timeSeriesData = Markets.timeSeriesData.copy(prices = Markets.priceRanges)
+        val settings       = SignalSettings(List(Indicators.trendChangeDetection, regime))
+
+        given Clock[IO]                = Clock.mock(timeSeriesData.latestTime)
+        val (signRepo, settRepo, disp) = mocks
+        when(settRepo.apply(any[UserId])).thenReturnIO(settings)
+        when(signRepo.saveAll(anyList[Signal], any[SignalOrigin])).thenReturnUnit
+
+        val result = for
+          svc <- SignalService.make[IO](signRepo, Processing.signals(settRepo), disp)
+          _   <- svc.processMarketData(Users.uid, timeSeriesData)
+        yield ()
+
+        result.asserting { _ =>
+          val trendChange = Signal(
+            userId = Users.uid,
+            interval = timeSeriesData.interval,
+            currencyPair = Markets.gbpeur,
+            condition = Condition.TrendDirectionChange(Direction.Downward, Direction.Upward, Some(13)),
+            triggeredBy = Indicators.trendChangeDetection,
+            time = timeSeriesData.latestTime
+          )
+          val level = trendChange.copy(condition = Condition.VolatilityLevel(VolatilityRegime.High), triggeredBy = regime)
+
+          verify(signRepo).saveAll(List(trendChange), originOf(timeSeriesData))
+          verifyNoMoreInteractions(signRepo)
+          disp.submittedActions mustBe List(
+            Action.ProcessSignals(
+              Users.uid,
+              Markets.gbpeur,
+              expectedBatch(timeSeriesData.latestTime, List(trendChange, level), settings.indicators)
+                .copy(closureGap = SignalBatch.closureGap(timeSeriesData))
+            )
+          )
+        }
+      }
+
+      "save nothing when the candle brings only a level" in {
+        val timeSeriesData = Markets.timeSeriesData.copy(prices = Markets.priceRanges.drop(3))
+        val settings       = SignalSettings(List(Indicators.trendChangeDetection, regime))
+
+        given Clock[IO]                = Clock.mock(timeSeriesData.latestTime)
+        val (signRepo, settRepo, disp) = mocks
+        when(settRepo.apply(any[UserId])).thenReturnIO(settings)
+
+        val result = for
+          svc <- SignalService.make[IO](signRepo, Processing.signals(settRepo), disp)
+          _   <- svc.processMarketData(Users.uid, timeSeriesData)
+        yield ()
+
+        result.asserting { _ =>
+          verifyNoInteractions(signRepo)
+          disp.submittedActions.collect { case Action.ProcessSignals(_, _, batch) =>
+            batch.signals.map(_.condition) -> batch.unavailable
+          } mustBe
+            List(List(Condition.VolatilityLevel(VolatilityRegime.High)) -> Set.empty)
+        }
+      }
+
+      "report a regime the candle window is too short for as unavailable, unless the candle is stale" in {
+        val regimeId       = regime.resolvedId.get
+        val settings       = SignalSettings(List(Indicators.trendChangeDetection, regime))
+        val timeSeriesData = Markets.timeSeriesData.copy(prices = NonEmptyList.fromListUnsafe(Markets.priceRanges.toList.take(42)))
+        regime.requiredCandles mustBe 43
+
+        // What each dispatched batch says about the regime: the conditions it reports for it and whether it is unavailable
+        def regimeAt(now: Instant, data: MarketTimeSeriesData): IO[List[(List[Condition], Set[IndicatorId])]] =
+          given Clock[IO]                = Clock.mock(now)
+          val (signRepo, settRepo, disp) = mocks
+          when(settRepo.apply(any[UserId])).thenReturnIO(settings)
+          when(signRepo.saveAll(anyList[Signal], any[SignalOrigin])).thenReturnUnit
+          for
+            svc <- SignalService.make[IO](signRepo, Processing.signals(settRepo), disp)
+            _   <- svc.processMarketData(Users.uid, data)
+          yield disp.submittedActions.toList.collect { case Action.ProcessSignals(_, _, batch) =>
+            batch.signals.filter(_.triggeredBy == regime).map(_.condition) -> batch.unavailable
+          }
+
+        val result = for
+          short   <- regimeAt(timeSeriesData.latestTime, timeSeriesData)
+          stale   <- regimeAt(timeSeriesData.latestTime.plus(2, ChronoUnit.DAYS), timeSeriesData)
+          covered <- regimeAt(Markets.priceRanges.head.time, Markets.timeSeriesData.copy(prices = Markets.priceRanges))
+        yield (short, stale, covered)
+
+        result.asserting { (short, stale, covered) =>
+          short mustBe List(Nil -> Set(regimeId))
+          stale mustBe List(Nil -> Set.empty)
+          covered mustBe List(List(Condition.VolatilityLevel(VolatilityRegime.High)) -> Set.empty)
+        }
+      }
+
       "dispatch an empty batch for stale data" in {
         val timeSeriesData = Markets.timeSeriesData
 
@@ -211,13 +305,23 @@ class SignalServiceSpec extends IOWordSpec {
     }
   }
 
-  private def expectedBatch(time: Instant, signals: List[Signal] = Nil): SignalBatch =
+  private val regime = Indicator.VolatilityRegimeDetection(13, ValueTransformation.SMA(30))
+
+  // The feed, window and configuration revision that the signals of `data` were read from
+  private def originOf(data: MarketTimeSeriesData): SignalOrigin =
+    SignalOrigin(feed = data.source, candleCount = data.prices.size, configRevision = 0L)
+
+  private def expectedBatch(
+      time: Instant,
+      signals: List[Signal] = Nil,
+      indicators: List[Indicator] = List(Indicators.trendChangeDetection)
+  ): SignalBatch =
     SignalBatch(
       interval = Markets.timeSeriesData.interval,
       revision = 0L,
       candleTime = time,
       closureGap = None,
-      sources = Map(Indicators.trendChangeDetection.resolvedId.get -> Indicators.trendChangeDetection),
+      sources = indicators.map(indicator => indicator.resolvedId.get -> indicator).toMap,
       signals = signals
     )
 

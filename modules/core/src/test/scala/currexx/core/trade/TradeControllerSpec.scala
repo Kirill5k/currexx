@@ -112,7 +112,10 @@ class TradeControllerSpec extends HttpRoutesWordSpec {
     "GET /trade/orders" should {
       "return placed orders with their executions" in {
         val svc = mock[TradeService[IO]]
-        when(svc.getAllOrders(any[UserId], any[SearchParams])).thenReturnIO(List(Trades.order.copy(executions = List(Trades.execution))))
+        // The trigger of an order is kept for audit and is not part of the response
+        val trigger = OrderTrigger(TradeAction.OpenLong, Some(Trades.ts.minusSeconds(3600)), Some(7L))
+        val placed  = Trades.order.copy(executions = List(Trades.execution), trigger = Some(trigger))
+        when(svc.getAllOrders(any[UserId], any[SearchParams])).thenReturnIO(List(placed))
 
         val req = Request[IO](Method.GET, uri"/trade/orders?from=2020-01-01&currencyPair=GBP/EUR").withAuthHeader()
         val res = send(svc, req)

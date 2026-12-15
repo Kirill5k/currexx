@@ -43,6 +43,37 @@ object ValueTransformation {
   def sequenced(vt: ValueTransformation, vtSequence: ValueTransformation*): ValueTransformation =
     ValueTransformation.Sequenced(vt :: vtSequence.toList)
 
+  /** How many values older than the newest a moving average reads before its newest output is a full average.
+    *
+    * Only the windowed moving averages are counted. A recursive smoother has no fixed window, and the remaining transformations are not
+    * moving averages, so both count as zero.
+    */
+  def lookback(transformation: ValueTransformation): Int = transformation match
+    case Sequenced(sequence)                   => sequence.map(lookback).sum
+    case SMA(length)                           => windowLookback(length)
+    case WMA(length)                           => windowLookback(length)
+    case HMA(length)                           => hullLookback(length)
+    case NMA(length, signalLength, _, average) => averageLookback(average, length) + averageLookback(average, signalLength)
+    case _                                     => 0
+
+  /** How many of the oldest candles of a window ATR has no value for.
+    *
+    * It averages `length` true ranges, so it starts at the candle that completes the first average. The oldest candle has no previous close
+    * to measure a true range against, so even a 1-candle ATR starts at the second.
+    */
+  def atrWarmUp(length: Int): Int = math.max(length, 2) - 1
+
+  private def windowLookback(length: Int): Int = math.max(0, length - 1)
+
+  // A Hull average is a weighted average of length sqrt(n) over two weighted averages of the values, the longer of length n.
+  private def hullLookback(length: Int): Int =
+    windowLookback(length) + windowLookback(math.round(math.sqrt(length.toDouble)).toInt)
+
+  private def averageLookback(average: MovingAverage, length: Int): Int = average match
+    case MovingAverage.Simple | MovingAverage.Weighted => windowLookback(length)
+    case MovingAverage.Hull                            => hullLookback(length)
+    case MovingAverage.Exponential                     => 0
+
   private val customMappings: Map[String, String] = Map(
     "StandardDeviation" -> "stdev",
     "IchimokuKijunSen"  -> "ichimoku-kijun"
@@ -129,6 +160,28 @@ enum Indicator derives ConfiguredCodec:
   def leaves: List[Indicator]         = this match
     case Composite(children, _) => children.toList.flatMap(_.leaves)
     case leaf                   => List(leaf)
+
+  /** The fewest candles from which every volatility regime under this indicator can be read, or zero when it has none.
+    *
+    * A regime compares ATR with an average of ATR values, on the newest candle and on the one before it: the second comparison tells
+    * whether the regime has changed. ATR has no value for the oldest candles of a window, so a shorter window averages candles that have no
+    * ATR yet.
+    *
+    * A recursive average (see [[ValueTransformation.lookback]]) is counted as reading no earlier values, so for a regime smoothed by one
+    * this is only where the two comparisons become possible. The average starts from the oldest ATR value, and that close to its start it
+    * says little: an EMA equals the first value it is compared with.
+    *
+    * Only volatility regimes are counted. Every other indicator reports from whatever window it is given, so this is not the window a whole
+    * strategy needs to be read correctly.
+    */
+  def requiredCandles: Int = this match
+    case Named(_, indicator)                             => indicator.requiredCandles
+    case Composite(children, _)                          => children.toList.map(_.requiredCandles).max
+    case VolatilityRegimeDetection(atrLength, smoothing) =>
+      // The newest candle's average, and one more ATR value for the average of the candle before it
+      val averagedAtrValues = ValueTransformation.lookback(smoothing) + 2
+      ValueTransformation.atrWarmUp(atrLength) + averagedAtrValues
+    case _ => 0
 
 object Indicator:
   given Configuration = Configuration.default

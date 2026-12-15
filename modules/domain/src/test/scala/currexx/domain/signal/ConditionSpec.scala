@@ -77,6 +77,26 @@ class ConditionSpec extends AnyWordSpec with Matchers {
         decode[Condition](jsonWithoutFrom) mustBe Right(conditionWithoutFrom)
       }
 
+      "decode threshold-level condition from json" in {
+        val beyond: Condition = Condition.ThresholdLevel(BigDecimal("71.5"), Some(Boundary.Upper))
+        val beyondJson        = """{"value":71.5,"boundary":"upper","kind":"threshold-level"}"""
+        beyond.asJson.noSpaces mustBe beyondJson
+        decode[Condition](beyondJson) mustBe Right(beyond)
+
+        val between: Condition = Condition.ThresholdLevel(BigDecimal("50"), None)
+        val betweenJson        = """{"value":50,"boundary":null,"kind":"threshold-level"}"""
+        between.asJson.noSpaces mustBe betweenJson
+        decode[Condition](betweenJson) mustBe Right(between)
+      }
+
+      "decode volatility-level condition from json" in {
+        val condition: Condition = Condition.VolatilityLevel(VolatilityRegime.Low)
+        val json                 = """{"regime":"low","kind":"volatility-level"}"""
+
+        condition.asJson.noSpaces mustBe json
+        decode[Condition](json) mustBe Right(condition)
+      }
+
       "decode value-updated condition from json" in {
         val condition: Condition = Condition.ValueUpdated(ValueRole.Momentum, BigDecimal(42.5))
         val json                 = """{"role":"momentum","value":42.5,"kind":"value-updated"}"""
@@ -95,6 +115,50 @@ class ConditionSpec extends AnyWordSpec with Matchers {
 
       "fail to decode unknown condition kind" in {
         decode[Condition]("""{"kind":"unknown-kind"}""").isLeft mustBe true
+      }
+    }
+
+    "thresholdLevel" should {
+      "place a value on a boundary beyond it, and a value between the boundaries at neither" in {
+        val levels = List(
+          90.0 -> Some(Boundary.Upper),
+          80.0 -> Some(Boundary.Upper),
+          79.9 -> None,
+          50.0 -> None,
+          20.1 -> None,
+          20.0 -> Some(Boundary.Lower),
+          10.0 -> Some(Boundary.Lower)
+        )
+        levels.foreach { (current, boundary) =>
+          Condition.thresholdLevel(Array(current, 50.0), 20.0, 80.0) mustBe
+            Some(Condition.ThresholdLevel(BigDecimal.valueOf(current), boundary))
+        }
+        Condition.thresholdLevel(Array(80.0), 20.0, 80.0) mustBe Some(Condition.ThresholdLevel(BigDecimal(80), Some(Boundary.Upper)))
+      }
+
+      "report nothing without a value that is a number" in {
+        Condition.thresholdLevel(Array.empty[Double], 20.0, 80.0) mustBe None
+        List(Double.NaN, Double.PositiveInfinity, Double.NegativeInfinity).foreach { current =>
+          Condition.thresholdLevel(Array(current, 50.0), 20.0, 80.0) mustBe None
+        }
+      }
+
+      "stand where a crossing on the same candle leaves the value" in {
+        val values = List(0.0, 10.0, 20.0, 20.1, 50.0, 79.9, 80.0, 90.0, 100.0)
+        for
+          previous <- values
+          current  <- values
+        do
+          val level = Condition.thresholdLevel(Array(current, previous), 20.0, 80.0)
+          Condition.thresholdCrossing(Array(current, previous), 20.0, 80.0).foreach {
+            case Condition.ThresholdCrossing(_, _, direction, boundary) =>
+              val entered = (direction, boundary) match
+                case (Direction.Upward, Boundary.Upper)   => Some(Boundary.Upper)
+                case (Direction.Downward, Boundary.Lower) => Some(Boundary.Lower)
+                case _                                    => None
+              withClue(s"$previous -> $current: ")(level mustBe Some(Condition.ThresholdLevel(BigDecimal.valueOf(current), entered)))
+            case other => fail(s"unexpected $other")
+          }
       }
     }
 
@@ -289,36 +353,43 @@ class ConditionSpec extends AnyWordSpec with Matchers {
       }
     }
 
-    "volatilityRegimeChange" should {
-      "report an initial regime with two observations on either line" in {
-        Condition.volatilityRegimeChange(Array(2.0, 2.0), Array(1.0, 1.0)) mustBe
-          Some(Condition.VolatilityRegimeChange(None, VolatilityRegime.High))
-        Condition.volatilityRegimeChange(Array(1.0, 1.0), Array(1.0, 1.0)) mustBe
-          Some(Condition.VolatilityRegimeChange(None, VolatilityRegime.Low))
-        Condition.volatilityRegimeChange(Array(2.0, 2.0, 2.0), Array(1.0, 1.0)) mustBe
-          Some(Condition.VolatilityRegimeChange(None, VolatilityRegime.High))
-        Condition.volatilityRegimeChange(Array(2.0, 2.0), Array(1.0, 1.0, 1.0)) mustBe
-          Some(Condition.VolatilityRegimeChange(None, VolatilityRegime.High))
+    "volatilityRegime" should {
+      "report the regime as a level when either line lacks the previous candle" in {
+        Condition.volatilityRegime(Array(2.0), Array(1.0)) mustBe Some(Condition.VolatilityLevel(VolatilityRegime.High))
+        Condition.volatilityRegime(Array(1.0), Array(1.0)) mustBe Some(Condition.VolatilityLevel(VolatilityRegime.Low))
+        Condition.volatilityRegime(Array(2.0, 0.0), Array(1.0)) mustBe Some(Condition.VolatilityLevel(VolatilityRegime.High))
+        Condition.volatilityRegime(Array(2.0), Array(1.0, 3.0)) mustBe Some(Condition.VolatilityLevel(VolatilityRegime.High))
       }
 
-      "report only changed regimes when both lines have at least three observations" in {
-        val smoothed = Array(1.0, 1.0, 1.0)
-        Condition.volatilityRegimeChange(Array(2.0, 0.0, 0.0), smoothed) mustBe
+      "report a change from the previous candle's regime, and a level when the regime is the same" in {
+        val smoothed = Array(1.0, 1.0)
+        Condition.volatilityRegime(Array(2.0, 0.0), smoothed) mustBe
           Some(Condition.VolatilityRegimeChange(Some(VolatilityRegime.Low), VolatilityRegime.High))
-        Condition.volatilityRegimeChange(Array(0.0, 2.0, 2.0), smoothed) mustBe
+        Condition.volatilityRegime(Array(0.0, 2.0), smoothed) mustBe
           Some(Condition.VolatilityRegimeChange(Some(VolatilityRegime.High), VolatilityRegime.Low))
-        Condition.volatilityRegimeChange(Array(2.0, 2.0, 2.0), smoothed) mustBe None
-        Condition.volatilityRegimeChange(Array(1.0, 1.0, 1.0), smoothed) mustBe None
+        Condition.volatilityRegime(Array(2.0, 2.0), smoothed) mustBe Some(Condition.VolatilityLevel(VolatilityRegime.High))
+        Condition.volatilityRegime(Array(1.0, 1.0), smoothed) mustBe Some(Condition.VolatilityLevel(VolatilityRegime.Low))
       }
 
-      "require two values on each line and treat equality or undefined comparisons as low volatility" in {
-        val smoothed = Array(1.0, 1.0, 1.0)
-        Condition.volatilityRegimeChange(Array.empty[Double], smoothed) mustBe None
-        Condition.volatilityRegimeChange(smoothed, Array(1.0)) mustBe None
-        Condition.volatilityRegimeChange(Array(1.0, 2.0, 2.0), smoothed) mustBe
+      "require a value on each line and treat equality or undefined comparisons as low volatility" in {
+        val smoothed = Array(1.0, 1.0)
+        Condition.volatilityRegime(Array.empty[Double], smoothed) mustBe None
+        Condition.volatilityRegime(smoothed, Array.empty[Double]) mustBe None
+        Condition.volatilityRegime(Array(1.0, 2.0), smoothed) mustBe
           Some(Condition.VolatilityRegimeChange(Some(VolatilityRegime.High), VolatilityRegime.Low))
-        Condition.volatilityRegimeChange(Array(Double.NaN, 2.0, 2.0), smoothed) mustBe
+        Condition.volatilityRegime(Array(Double.NaN, 2.0), smoothed) mustBe
           Some(Condition.VolatilityRegimeChange(Some(VolatilityRegime.High), VolatilityRegime.Low))
+      }
+    }
+
+    "isLevel" should {
+      "hold for a level and for nothing that reports a change or a tracked value" in {
+        Condition.VolatilityLevel(VolatilityRegime.Low).isLevel mustBe true
+        Condition.ThresholdLevel(BigDecimal(50), None).isLevel mustBe true
+        Condition.ThresholdCrossing(BigDecimal(80), BigDecimal(85), Direction.Upward, Boundary.Upper).isLevel mustBe false
+        Condition.VolatilityRegimeChange(Some(VolatilityRegime.High), VolatilityRegime.Low).isLevel mustBe false
+        Condition.VolatilityRegimeChange(None, VolatilityRegime.Low).isLevel mustBe false
+        Condition.ValueUpdated(ValueRole.Volatility, BigDecimal(1)).isLevel mustBe false
       }
     }
 
@@ -336,7 +407,7 @@ class ConditionSpec extends AnyWordSpec with Matchers {
         Condition.bandCrossing(line, upper, lower)
         Condition.thresholdCrossing(line, 0.0, 2.0)
         Condition.trendDirectionChange(line)
-        Condition.volatilityRegimeChange(line, other)
+        Condition.volatilityRegime(line, other)
 
         inputs.map(_.map(java.lang.Double.doubleToRawLongBits).toList) mustBe before
       }

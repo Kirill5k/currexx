@@ -108,7 +108,8 @@ final private class LiveActionProcessor[F[_]](
       logger.info(s"processing market data for $uid/${data.currencyPair} (time=${data.latestTime}, source=${data.source})") *>
         signalService.processMarketData(uid, data)
     case Action.ProcessSignals(uid, cp, batch) =>
-      F.whenA(batch.signals.nonEmpty)(logger.info(s"processing ${batch.signals.size} signals for $uid/$cp")) *>
+      // Levels come with every candle, so only what happened on this one is worth a line
+      F.whenA(batch.events.nonEmpty)(logger.info(s"processing ${batch.events.size} signals for $uid/$cp")) *>
         tradeService.withPairLock(uid, cp)(marketService.processSignals(uid, cp, batch))
     case Action.AssertProfit(uid, cps, limits) =>
       logger.info(s"verifying current position for $uid/$cps") *>

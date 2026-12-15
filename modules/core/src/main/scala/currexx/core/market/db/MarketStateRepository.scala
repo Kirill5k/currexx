@@ -64,6 +64,7 @@ final private class LiveMarketStateRepository[F[_]](
           .set("configRevision", state.configRevision)
           .set("interval", state.interval)
           .set("invalidated", state.invalidated.toList.map(_.value))
+          .set("unreadable", state.unreadable.toList.map(_.value))
           .set("sources", state.sources.asJson.toBson.asJava)
           .set("currentPosition", state.currentPosition)
           .set("lastCandleTime", state.lastCandleTime)

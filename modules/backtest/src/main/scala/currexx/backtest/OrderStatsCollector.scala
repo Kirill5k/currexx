@@ -246,15 +246,26 @@ object OrderStats {
     val initialBalance = stats.map(_.initialBalance).sum match
       case pooled if pooled > 0 => pooled
       case _                    => RiskSettings().initialBalance.value
-    val pooled = aggregateTrades(
+    merge(stats, initialBalance)
+  }
+
+  /** The same trades and merged equity path as `combine`, measured against one balance: what the datasets would have done to a single
+    * account trading all of them. Trade sizes stay as simulated, so only the figures relative to the balance differ from `combine`
+    * (drawdown percent, per-trade returns, Sharpe and Sortino). For reports only; scoring and upgrade thresholds use `combine`.
+    */
+  def combineAsAccount(stats: List[OrderStats], balance: PosBigDecimal): OrderStats =
+    merge(stats, balance.value)
+
+  private def merge(stats: List[OrderStats], initialBalance: BigDecimal): OrderStats = {
+    val merged = aggregateTrades(
       trades = stats.flatMap(_.completedTrades),
       initialBalance = initialBalance,
       invalidOrderCount = stats.map(_.invalidOrderCount).sum,
-      // The pooled window has to span every member's, or a month one dataset was given and another was not would be
-      // missing from the pooled record of a run that did cover it.
+      // The merged window has to span every member's, or a month one dataset was given and another was not would be
+      // missing from the merged record of a run that did cover it.
       dataWindow = stats.flatMap(_.dataWindow).reduceOption(_.union(_))
     )
-    withEquityCurve(pooled, EquityCurve.combine(stats, pooled.initialBalance))
+    withEquityCurve(merged, EquityCurve.combine(stats, merged.initialBalance))
   }
 
   private[backtest] def withEquityCurve(stats: OrderStats, curve: List[EquityPoint]): OrderStats = {

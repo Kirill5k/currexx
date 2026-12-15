@@ -9,6 +9,15 @@ import fs2.{Pull, Stream}
 
 /** Executes one already prepared pair series without resetting at physical CSV boundaries. */
 object PeriodSimulation:
+
+  /** Printed in every report. Raise it whenever a change to signal detection, market state, order execution or accounting makes the same
+    * strategy produce different results on the same data, so figures from either side of the change are not compared by mistake.
+    *
+    * Reports without a version are version 1. Version 2 reports the volatility regime and the momentum zone on every candle, where version
+    * 1 reported them only when they changed inside the candle window.
+    */
+  val simulationVersion: Int = 2
+
   def run[F[_]: Temporal](
       services: TestServices[F],
       data: List[MarketTimeSeriesData],

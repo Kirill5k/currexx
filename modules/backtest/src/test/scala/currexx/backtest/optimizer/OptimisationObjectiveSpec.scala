@@ -84,6 +84,87 @@ class OptimisationObjectiveSpec extends IOWordSpec {
       }).asserting(identity)
     }
 
+    "score a candidate zero, without simulating its search folds, when its volatility regime needs more candles than are read" in {
+      val calls    = new AtomicInteger(0)
+      val detector = new SignalDetector {
+        override def detect(uid: UserId, data: MarketTimeSeriesData)(indicator: Indicator): List[Signal] = {
+          calls.incrementAndGet()
+          Nil
+        }
+      }
+      val dataset = MarketDataProvider.Dataset("eur-usd-1h-walk-forward-full.csv")
+      // ATR(22) under SMA(81) needs 103 candles.
+      val candidate = TestStrategy(Indicator.VolatilityRegimeDetection(22, ValueTransformation.SMA(81)), TradeStrategy(Nil, Nil))
+      def objectiveAt(candles: Int) = OptimisationObjective.make[IO](
+        corpus = Corpus(List(List(dataset)), List(dataset)),
+        strategy = candidate,
+        poolSize = 1,
+        candleCount = CandleCount.fromUnsafe(candles),
+        signalDetector = detector
+      )
+      (for
+        short     <- objectiveAt(102)
+        fitness   <- short.evaluator.evaluateIndividual(candidate, EvaluationPhase.Rescore)
+        skipped   <- IO(calls.get())
+        evidence  <- short.selectionEvidence(candidate)
+        _         <- IO(calls.set(0))
+        covered   <- objectiveAt(103)
+        _         <- covered.evaluator.evaluateIndividual(candidate, EvaluationPhase.Rescore)
+        simulated <- IO(calls.get())
+        accepted  <- covered.selectionEvidence(candidate)
+      yield {
+        fitness._2.value mustBe 0.0
+        skipped mustBe 0
+        evidence.score.value mustBe 0.0
+        evidence.violations.map(_.toString) must contain("candle count is 102, required at least 103 for the volatility regime")
+        simulated must be > 0
+        (accepted.violations.map(_.constraint) must not).contain("candle count")
+      }).asserting(identity)
+    }
+
+    "score the base of a baseline-relative search zero when its volatility regime needs more candles than are read" in {
+      val detector = new SignalDetector {
+        override def detect(uid: UserId, data: MarketTimeSeriesData)(indicator: Indicator): List[Signal] = Nil
+      }
+      val quality = new ScoringFunction {
+        override def score(stats: List[OrderStats]): Double                               = 1.0
+        override def violations(stats: List[OrderStats]): List[ScoringFunction.Violation] = Nil
+      }
+      val dataset = MarketDataProvider.Dataset("eur-usd-1h-walk-forward-full.csv")
+      // ATR(22) under SMA(81) needs 103 candles.
+      val base = TestStrategy(Indicator.VolatilityRegimeDetection(22, ValueTransformation.SMA(81)), TradeStrategy(Nil, Nil))
+      // The base is scored while the objective is made, and the evaluator answers for it from that score.
+      def baseScoreAt(candles: Int) = OptimisationObjective
+        .make[IO](
+          corpus = Corpus(List(List(dataset)), List(dataset)),
+          strategy = base,
+          poolSize = 1,
+          candleCount = CandleCount.fromUnsafe(candles),
+          signalDetector = detector,
+          scoringFunction = quality,
+          searchObjective = SearchObjectiveConfig.BaselineRelative()
+        )
+        .flatMap(_.evaluator.evaluateIndividual(base, EvaluationPhase.Rescore))
+        .map(_._2.value)
+
+      (baseScoreAt(102), baseScoreAt(103)).tupled.asserting { case (short, covered) =>
+        short mustBe 0.0
+        covered mustBe FoldAggregation.combine(List(1.0))
+      }
+    }
+
+    "count the indicators simulated beside the candidate's own when checking the candle window" in {
+      val regime    = Indicator.VolatilityRegimeDetection(22, ValueTransformation.SMA(81))
+      val candidate = strategy.copy(indicator = Indicator.TrendChangeDetection(ValueSource.Close, ValueTransformation.SMA(20)))
+      val short     = CandleCount.fromUnsafe(102)
+
+      OptimisationObjective.candleWindowViolation(candidate, short) mustBe None
+      OptimisationObjective.candleWindowViolation(candidate, short, List(regime)).map(_.toString) mustBe Some(
+        "candle count is 102, required at least 103 for the volatility regime"
+      )
+      OptimisationObjective.candleWindowViolation(candidate, CandleCount.fromUnsafe(103), List(regime)) mustBe None
+    }
+
     "reject insufficient history before creating the evaluator pool" in {
       val dataset = MarketDataProvider.Dataset("eur-usd-1h-walk-forward-full.csv")
       OptimisationObjective

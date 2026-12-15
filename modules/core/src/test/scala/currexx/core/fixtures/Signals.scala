@@ -36,13 +36,13 @@ object Signals {
     make(uid, time, cp, condition, indicatorFor(condition))
 
   private def indicatorFor(condition: Condition): Indicator = condition match
-    case _: Condition.TrendDirectionChange                               => Processing.sources(IndicatorId.Trend)
-    case _: Condition.LinesCrossing                                      => Processing.sources(IndicatorId.Crossover)
-    case _: Condition.VolatilityRegimeChange                             => Processing.sources(IndicatorId.VolatilityRegime)
-    case _: Condition.ThresholdCrossing                                  => Processing.sources(IndicatorId.MomentumZone)
-    case _: Condition.UpperBandCrossing | _: Condition.LowerBandCrossing => Processing.sources(IndicatorId.Band)
-    case Condition.ValueUpdated(role, _)                                 => Processing.sources(IndicatorId.forValue(role))
-    case Condition.PriceCrossedLine(role, _)                             => Processing.sources(IndicatorId.forLine(role))
+    case _: Condition.TrendDirectionChange                                  => Processing.sources(IndicatorId.Trend)
+    case _: Condition.LinesCrossing                                         => Processing.sources(IndicatorId.Crossover)
+    case _: Condition.VolatilityRegimeChange | _: Condition.VolatilityLevel => Processing.sources(IndicatorId.VolatilityRegime)
+    case _: Condition.ThresholdCrossing | _: Condition.ThresholdLevel       => Processing.sources(IndicatorId.MomentumZone)
+    case _: Condition.UpperBandCrossing | _: Condition.LowerBandCrossing    => Processing.sources(IndicatorId.Band)
+    case Condition.ValueUpdated(role, _)                                    => Processing.sources(IndicatorId.forValue(role))
+    case Condition.PriceCrossedLine(role, _)                                => Processing.sources(IndicatorId.forLine(role))
     case Condition.Composite(conditions) => Indicator.Composite(conditions.map(indicatorFor), CombinationLogic.All)
 
   def make(

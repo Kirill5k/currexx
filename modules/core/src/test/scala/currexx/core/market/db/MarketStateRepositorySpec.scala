@@ -10,7 +10,7 @@ import currexx.core.common.db.Repository
 import currexx.core.fixtures.{Markets, Processing, Signals, Trades, Users}
 import currexx.core.market.{MarketProfile, MarketService, MarketState, PositionState, ProfileTransition, Reading}
 import currexx.core.signal.SignalBatch
-import currexx.core.trade.{BrokerPosition, EntrySignal, ExitGuard, PendingOrder, PendingSettlement}
+import currexx.core.trade.{BrokerPosition, EntrySignal, ExitGuard, OrderTrigger, PendingOrder, PendingSettlement, TradeAction}
 import currexx.core.{MockActionDispatcher, MongoSpec}
 import currexx.domain.errors.AppError
 import currexx.domain.market.{CurrencyPair, Interval, TradeOrder}
@@ -40,8 +40,10 @@ class MarketStateRepositorySpec extends MongoSpec {
   val initial: MarketState = MarketState.initial(Users.uid, Markets.gbpeur, ts)
 
   // Stored with millisecond precision, which is what the database keeps
-  val exitGuard: ExitGuard             = ExitGuard(NonEmptyList.one("43"), BigDecimal("1.23"))
-  val pendingClose: PendingOrder.Close = PendingOrder.Close(ts.minusSeconds(30), Trades.account, exitGuard)
+  val exitGuard: ExitGuard = ExitGuard(NonEmptyList.one("43"), BigDecimal("1.23"))
+  // The close that is left of a flip, which keeps the rule that asked for it
+  val flipTrigger: OrderTrigger        = OrderTrigger(TradeAction.FlipToShort, Some(ts.minusSeconds(3600)), Some(3L))
+  val pendingClose: PendingOrder.Close = PendingOrder.Close(ts.minusSeconds(30), Trades.account, exitGuard, Some(flipTrigger))
 
   "A MarketStateRepository" when {
     "save" should {
@@ -55,6 +57,7 @@ class MarketStateRepositorySpec extends MongoSpec {
           configRevision = Some(3L),
           interval = Some(Interval.H1),
           invalidated = Set(IndicatorId.Trend),
+          unreadable = Set(IndicatorId.VolatilityRegime),
           sources = Map(id -> source)
         )
         (for
@@ -66,6 +69,25 @@ class MarketStateRepositorySpec extends MongoSpec {
         yield (loaded, raw)).map { (loaded, raw) =>
           loaded.map(_.withTime(ts)) mustBe Some(state.copy(version = Some(1L)))
           raw.get.asJson.hcursor.downField("profile").downField("trend").succeeded mustBe false
+        }
+      }
+
+      "read a state that was stored before short candle windows were recorded" in withEmbeddedMongoDb { db =>
+        val state = initial.copy(unreadable = Set(IndicatorId.VolatilityRegime))
+        (for
+          repo       <- MarketStateRepository.make(db)
+          _          <- repo.save(state)
+          recorded   <- repo.find(Users.uid, Markets.gbpeur)
+          collection <- db.getCollection(Repository.Collection.MarketState)
+          _          <- collection.updateOne(Filter.eq("userId", Users.uid.toObjectId), Update.unset("unreadable"))
+          legacy     <- repo.find(Users.uid, Markets.gbpeur)
+          accepted   <- repo.save(legacy.get.copy(unreadable = Set(IndicatorId.Trend)))
+          saved      <- repo.find(Users.uid, Markets.gbpeur)
+        yield (recorded, legacy, accepted, saved)).map { (recorded, legacy, accepted, saved) =>
+          recorded.map(_.unreadable) mustBe Some(Set(IndicatorId.VolatilityRegime))
+          legacy.map(_.unreadable) mustBe Some(Set.empty)
+          accepted mustBe true
+          saved.map(_.unreadable) mustBe Some(Set(IndicatorId.Trend))
         }
       }
 

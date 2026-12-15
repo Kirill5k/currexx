@@ -7,8 +7,8 @@ private[signal] object ValueTransformer {
   def extractFrom(window: NumericalWindow, vs: VS): Array[Double] =
     window.source(vs)
 
-  def averageTrueRange(values: Array[Double], window: NumericalWindow, length: Int): Array[Double] =
-    Volatility.averageTrueRange(values, window.highs, window.lows, length)
+  def averageTrueRange(values: Array[Double], window: NumericalWindow, length: Int, outputCount: Int = Int.MaxValue): Array[Double] =
+    Volatility.averageTrueRange(values, window.highs, window.lows, length, outputCount)
 
   def transformTo(values: Array[Double], window: NumericalWindow, vt: VT, outputCount: Int = Int.MaxValue): Array[Double] =
     vt match {

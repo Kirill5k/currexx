@@ -29,8 +29,9 @@ object StrategyCheck:
       case C.TrendActiveFor(_, of)    => input(of, IndicatorId.Trend, Capability.Trend)
       case C.TrendChangedTo(_, of)    => input(of, IndicatorId.Trend, Capability.Trend, Timing.Event)
       case C.CrossoverOccurred(_, of) => input(of, IndicatorId.Crossover, Capability.Crossover, Timing.Event)
-      case C.MomentumEntered(_, of)   => input(of, IndicatorId.MomentumZone, Capability.Zone, Timing.Event)
-      case C.MomentumIsIn(_, of)      => input(of, IndicatorId.MomentumZone, Capability.Zone)
+      // A zone is entered from the one before it, which is known only once the zone has been read twice.
+      case C.MomentumEntered(_, of) => input(of, IndicatorId.MomentumZone, Capability.Zone, Timing.History)
+      case C.MomentumIsIn(_, of)    => input(of, IndicatorId.MomentumZone, Capability.Zone)
       case C.MomentumIs(_, of) => input(of, IndicatorId.forValue(ValueRole.Momentum), Capability.Value(ValueRole.Momentum), Timing.History)
       case C.PreviousVolatilityIs(_, of)    => input(of, IndicatorId.VolatilityRegime, Capability.Regime, Timing.History)
       case C.VolatilityIs(_, of)            => input(of, IndicatorId.VolatilityRegime, Capability.Regime)

@@ -14,10 +14,18 @@ final case class SignalBatch(
     candleTime: Instant,
     closureGap: Option[FiniteDuration],
     sources: Map[IndicatorId, Indicator],
-    signals: List[Signal]
-)
+    // What changed on this candle, together with the levels that restate a reading on a candle where it did not change
+    signals: List[Signal],
+    // Readings the candle window was too short to produce. They are withdrawn rather than left at their last value.
+    unavailable: Set[IndicatorId] = Set.empty
+):
+  /** What happened on this candle, without the levels that every candle restates. */
+  def events: List[Signal] = signals.filterNot(_.condition.isLevel)
 
 object SignalBatch:
+  def unavailable(sources: Map[IndicatorId, Indicator], candles: Int): Set[IndicatorId] =
+    sources.collect { case (id, source) if source.requiredCandles > candles => id }.toSet
+
   def closureGap(data: MarketTimeSeriesData): Option[FiniteDuration] =
     val interval = data.interval.toDuration
     data.prices.tail.headOption.map(_.time.durationBetween(data.latestTime)).filter(_ > interval * 2).map(_ - interval)

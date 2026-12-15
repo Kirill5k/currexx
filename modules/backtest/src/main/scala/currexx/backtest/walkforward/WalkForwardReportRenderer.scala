@@ -5,6 +5,7 @@ import currexx.algorithms.operators.Validator
 import currexx.backtest.{RiskSettings, TestSettings}
 import currexx.backtest.MarketDataProvider.DateRange
 import currexx.backtest.optimizer.reporting.{RuleBoundsRenderer, UpgradeDecisionRenderer}
+import currexx.backtest.services.PeriodSimulation
 import io.circe.Json
 import io.circe.syntax.*
 
@@ -18,14 +19,15 @@ object WalkForwardReportRenderer:
     val round = experiment.round
     val risk  = RiskSettings()
     Json.obj(
-      "formatVersion"  -> UpgradeDecisionRenderer.formatVersion.asJson,
-      "experimentId"   -> experiment.id.asJson,
-      "evidence"       -> evidenceLabel.asJson,
-      "roundName"      -> round.name.asJson,
-      "masterSeed"     -> experiment.masterSeed.asJson,
-      "seedDerivation" -> WalkForwardWindow.seedVersion.asJson,
-      "baseStrategy"   -> round.strategy.asJson,
-      "search"         -> Json.obj(
+      "formatVersion"     -> UpgradeDecisionRenderer.formatVersion.asJson,
+      "simulationVersion" -> PeriodSimulation.simulationVersion.asJson,
+      "experimentId"      -> experiment.id.asJson,
+      "evidence"          -> evidenceLabel.asJson,
+      "roundName"         -> round.name.asJson,
+      "masterSeed"        -> experiment.masterSeed.asJson,
+      "seedDerivation"    -> WalkForwardWindow.seedVersion.asJson,
+      "baseStrategy"      -> round.strategy.asJson,
+      "search"            -> Json.obj(
         "target"          -> round.target.toString.asJson,
         "ruleBounds"      -> RuleBoundsRenderer.json(round.ruleBounds),
         "parameters"      -> parameters(round.parameters),
@@ -85,21 +87,23 @@ object WalkForwardReportRenderer:
 
   def frozen(window: WalkForwardWindow, seed: Long, selection: FrozenSelection): Json =
     Json.obj(
-      "formatVersion" -> UpgradeDecisionRenderer.formatVersion.asJson,
-      "evidence"      -> evidenceLabel.asJson,
-      "window"        -> windowJson(window, seed),
-      "selection"     -> selectionJson(selection)
+      "formatVersion"     -> UpgradeDecisionRenderer.formatVersion.asJson,
+      "simulationVersion" -> PeriodSimulation.simulationVersion.asJson,
+      "evidence"          -> evidenceLabel.asJson,
+      "window"            -> windowJson(window, seed),
+      "selection"         -> selectionJson(selection)
     )
 
   def completed(result: WindowResult): Json =
     frozen(result.window, result.seed, result.selection).deepMerge(Json.obj("forward" -> forwardJson(result.forward)))
 
   def failed(failure: Failure): Json = Json.obj(
-    "formatVersion" -> UpgradeDecisionRenderer.formatVersion.asJson,
-    "windowIndex"   -> failure.window.index.asJson,
-    "testPeriod"    -> rangeJson(failure.window.test),
-    "errorType"     -> failure.errorType.asJson,
-    "message"       -> failure.message.asJson
+    "formatVersion"     -> UpgradeDecisionRenderer.formatVersion.asJson,
+    "simulationVersion" -> PeriodSimulation.simulationVersion.asJson,
+    "windowIndex"       -> failure.window.index.asJson,
+    "testPeriod"        -> rangeJson(failure.window.test),
+    "errorType"         -> failure.errorType.asJson,
+    "message"           -> failure.message.asJson
   )
 
   def summary(value: WalkForwardSummary): Json = Json.obj(
@@ -115,13 +119,14 @@ object WalkForwardReportRenderer:
   )
 
   def progress(experiment: WalkForwardExperiment, totals: WalkForwardSummary, failure: Option[Failure]): Json = Json.obj(
-    "formatVersion"  -> UpgradeDecisionRenderer.formatVersion.asJson,
-    "experimentId"   -> experiment.id.asJson,
-    "evidence"       -> evidenceLabel.asJson,
-    "status"         -> status(experiment, totals.completedWindows, failure).asJson,
-    "plannedWindows" -> experiment.plan.windows.size.asJson,
-    "summary"        -> summary(totals),
-    "failure"        -> failure.map(failed).asJson
+    "formatVersion"     -> UpgradeDecisionRenderer.formatVersion.asJson,
+    "simulationVersion" -> PeriodSimulation.simulationVersion.asJson,
+    "experimentId"      -> experiment.id.asJson,
+    "evidence"          -> evidenceLabel.asJson,
+    "status"            -> status(experiment, totals.completedWindows, failure).asJson,
+    "plannedWindows"    -> experiment.plan.windows.size.asJson,
+    "summary"           -> summary(totals),
+    "failure"           -> failure.map(failed).asJson
   )
 
   def markdown(
@@ -179,6 +184,7 @@ object WalkForwardReportRenderer:
         s"Completed ${results.size} of ${experiment.plan.windows.size} windows. Full settings and source hashes: [manifest.json](manifest.json).",
         s"Optimisation target: ${experiment.round.target}.",
         s"Candle count: ${experiment.round.candleCount.value}.",
+        s"Simulation version: ${PeriodSimulation.simulationVersion}.",
         s"Search objective: `${UpgradeDecisionRenderer.objective(experiment.round.searchObjective).noSpaces}`.",
         s"Upgrade policy: `${UpgradeDecisionRenderer.policy(experiment.round.upgradePolicy).noSpaces}`.",
         "",

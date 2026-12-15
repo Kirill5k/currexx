@@ -183,8 +183,9 @@ object Rule extends JsonCodecs {
         val id           = of.getOrElse(IndicatorId.MomentumZone)
         val currentZone  = currentProfile.momentum(id).map(_.zone)
         val previousZone = previousProfile.momentum(id).map(_.zone)
-        // True if momentum is in the specified zone now, and was in a different zone before.
-        currentZone.contains(zone) && previousZone != currentZone
+        // True if momentum is in the specified zone now, and was known to be in a different zone before.
+        // A zone read for the first time has not been entered: it may have been there all along.
+        currentZone.contains(zone) && previousZone.exists(_ != zone)
 
       case Condition.MomentumIsIn(zone, of) =>
         currentProfile.momentum(of.getOrElse(IndicatorId.MomentumZone)).exists(_.zone == zone)

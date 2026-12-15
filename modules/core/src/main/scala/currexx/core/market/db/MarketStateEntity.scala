@@ -26,6 +26,7 @@ final case class MarketStateEntity(
     configRevision: Option[Long] = None,
     interval: Option[Interval] = None,
     invalidated: Option[Set[IndicatorId]] = None,
+    unreadable: Option[Set[IndicatorId]] = None,
     sources: Option[Map[IndicatorId, Indicator]] = None,
     pendingOrder: Option[PendingOrder] = None
 ) derives Codec.AsObject:
@@ -44,6 +45,7 @@ final case class MarketStateEntity(
     configRevision = configRevision,
     interval = interval,
     invalidated = invalidated.getOrElse(Set.empty),
+    unreadable = unreadable.getOrElse(Set.empty),
     sources = sources.getOrElse(Map.empty),
     pendingOrder = pendingOrder
   )

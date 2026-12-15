@@ -1,7 +1,7 @@
 package currexx.core.trade.db
 
 import currexx.clients.broker.Broker
-import currexx.core.trade.TradeOrderPlacement
+import currexx.core.trade.{OrderTrigger, TradeOrderPlacement}
 import currexx.domain.market.{CurrencyPair, OrderExecution, OrderPlacementStatus, TradeOrder}
 import io.circe.Codec
 import io.circe.generic.semiauto.deriveCodec
@@ -22,7 +22,11 @@ final case class OrderStatusEntity(
     status: OrderPlacementStatus,
     time: Instant,
     // Optional so that statuses stored before executions were recorded still decode
-    executions: Option[List[OrderExecution]]
+    executions: Option[List[OrderExecution]],
+    // What made an order placed by a trading rule. Absent on other orders and on statuses stored before it was recorded
+    trigger: Option[OrderTrigger],
+    // The application version that placed the order, when the deployment names one
+    build: Option[String]
 ) {
   val isEnter: Boolean = orderKind == "enter"
   val isExit: Boolean  = orderKind == "exit"
@@ -39,7 +43,7 @@ object OrderStatusEntity extends MongoJsonCodecs:
   given Codec[OrderStatusEntity]              = deriveCodec[OrderStatusEntity]
   given MongoCodecProvider[OrderStatusEntity] = deriveCirceCodecProvider[OrderStatusEntity]
 
-  def from(top: TradeOrderPlacement, status: OrderPlacementStatus): OrderStatusEntity =
+  def from(top: TradeOrderPlacement, status: OrderPlacementStatus, build: Option[String]): OrderStatusEntity =
     val (position, volume) = top.order match
       case enter: TradeOrder.Enter => (Some(enter.position), Some(enter.volume))
       case _: TradeOrder.Exit      => (None, None)
@@ -54,5 +58,7 @@ object OrderStatusEntity extends MongoJsonCodecs:
       broker = top.broker.broker,
       status = status,
       time = top.time,
-      executions = Some(top.executions)
+      executions = Some(top.executions),
+      trigger = top.trigger,
+      build = build
     )

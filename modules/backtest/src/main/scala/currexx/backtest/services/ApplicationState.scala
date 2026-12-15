@@ -42,8 +42,10 @@ private[services] object ExecutionInput:
     from(currentData).copy(closure = closure)
 
   def from(currentData: MarketTimeSeriesData): ExecutionInput =
-    val currentBar    = currentData.prices.head
-    val executionBar  = currentBar.copy(close = currentBar.open)
+    val currentBar = currentData.prices.head
+    // An order fills as the bar opens, when its open is the only thing known about it. Its range, close and volume are withheld,
+    // so nothing that runs at the fill can read them by accident.
+    val executionBar  = currentBar.copy(high = currentBar.open, low = currentBar.open, close = currentBar.open, volume = 0)
     val executionData = currentData.copy(prices = NonEmptyList(executionBar, currentData.prices.tail))
     val executionTime = currentBar.time.plus(fetchTimeOffset)
     val closeMark     = MarketMark(
@@ -72,7 +74,7 @@ final class ApplicationState[F[_]](
   // The simulator clock includes a fetch delay; accounting uses the open at which the order actually filled.
   def accountingTime(time: Instant): Instant = time.minusNanos(ExecutionInput.fetchTimeOffset.toNanos)
 
-  // Stages the current bar for execution: orders fill at the bar's open (close overwritten with open),
+  // Stages the current bar for execution: orders fill at the bar's open (the rest of the bar is overwritten with it),
   // records the real close for equity accounting, and advances the clock to the
   // fetch time. Signals still run against the fully closed previous candle, so fills never use a close
   // that is only known retrospectively.

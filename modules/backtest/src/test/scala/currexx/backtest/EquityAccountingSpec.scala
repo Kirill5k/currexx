@@ -245,6 +245,34 @@ class EquityAccountingSpec extends AnyWordSpec with Matchers {
       pooled.equityCurve.last.equity mustBe pooled.initialBalance + pooled.totalProfit
     }
 
+    "measure simultaneous losses against one balance when the datasets share an account" in {
+      val settings                            = noCosts.copy(initialBalance = BigDecimal(10000))
+      def member(low: BigDecimal): OrderStats = collectMarked(
+        List(enter(Position.Buy, 1000, hour(0))),
+        settings = settings,
+        marketMarks = List(mark(1000, hour(0)), mark(low, hour(1)), mark(1100, hour(2)))
+      )
+      val members = List(member(900), member(800))
+
+      val pooled  = OrderStats.combine(members)
+      val account = OrderStats.combineAsAccount(members, settings.initialBalance)
+
+      pooled.initialBalance mustBe BigDecimal(20000)
+      pooled.maxDrawdownPercent mustBe BigDecimal("1.5")
+
+      account.initialBalance mustBe BigDecimal(10000)
+      equityAt(account, hour(1)) mustBe Some(BigDecimal(9700))
+      account.maxDrawdown mustBe BigDecimal(300)
+      account.maxDrawdownPercent mustBe BigDecimal(3)
+      account.equityCurve.last.equity mustBe BigDecimal(10200)
+
+      // Only the balance differs: the trades and the money they made are the same
+      account.totalProfit mustBe pooled.totalProfit
+      account.completedTrades.map(_.copy(returnPct = BigDecimal(0))) mustBe pooled.completedTrades.map(_.copy(returnPct = BigDecimal(0)))
+      account.equityCurve.map(point => point.time -> (point.equity - account.initialBalance)) mustBe
+        pooled.equityCurve.map(point => point.time -> (point.equity - pooled.initialBalance))
+    }
+
     "apply simultaneous gains and losses as one portfolio valuation" in {
       def member(intermediate: BigDecimal): OrderStats = collectMarked(
         List(enter(Position.Buy, 100, hour(0)), exit(100, hour(2))),

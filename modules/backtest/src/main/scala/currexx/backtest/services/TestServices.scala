@@ -9,7 +9,7 @@ import currexx.backtest.{OrderStats, OrderStatsCollector, RiskSettings, TestSett
 import currexx.core.common.action.{Action, ActionDispatcher}
 import currexx.core.common.http.SearchParams
 import currexx.core.common.logging.Logger
-import currexx.core.market.MarketService
+import currexx.core.market.{MarketService, MarketState}
 import currexx.core.settings.{StrategyConfiguration, StrategyRuntime, TradeSettings}
 import currexx.domain.user.UserId
 import currexx.core.signal.{SignalDetector, SignalService}
@@ -112,6 +112,9 @@ final class TestServices[F[_]] private (
     appState.userIdRef.get.flatMap(userId => tradeService.getAllOrders(userId, SearchParams(None, None, None)))
 
   def getAllOrders: F[List[TradeOrderPlacement]] = loadAllOrders
+
+  // What the strategy currently believes about the market, for tests that replay data bar by bar
+  private[backtest] def marketState: F[MarketState] = appState.marketStateRef.get
 }
 
 object TestServices:

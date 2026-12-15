@@ -40,9 +40,12 @@ final private class LiveSignalService[F[_]](
         candleTime = data.latestTime,
         closureGap = SignalBatch.closureGap(data),
         sources = config.sources,
-        signals = signals
+        signals = signals,
+        unavailable = if fresh then SignalBatch.unavailable(config.sources, data.prices.size) else Set.empty
       )
-      _ <- F.whenA(signals.nonEmpty)(signalRepo.saveAll(signals))
+      // A level repeats on every candle and can be recomputed from the candles, so only what happened is kept.
+      origin = SignalOrigin(feed = data.source, candleCount = data.prices.size, configRevision = config.revision)
+      _ <- F.whenA(batch.events.nonEmpty)(signalRepo.saveAll(batch.events, origin))
       _ <- dispatcher.dispatch(Action.ProcessSignals(uid, data.currencyPair, batch))
     yield ()
 

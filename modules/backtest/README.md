@@ -44,6 +44,32 @@ that cannot provide a priming window and a following execution window. Raw reade
 still preserve a single partial window when a short export ends naturally, and
 suppress it when a date cutoff interrupts warm-up.
 
+## Batch and analyser figures
+
+`BatchBacktester` simulates each pair on its own 10,000 balance and pools the
+results, so `net`, `DD`, `PF` and `Sharpe` describe six accounts added together.
+A pooled drawdown percentage is therefore several times smaller than one account
+trading the same pairs would see.
+
+`acctNet` and `acctDD` at the end of each row are the net and drawdown of one
+10,000 balance trading `BatchBacktester.demoAccountPairs` together (the majors
+without NZD/USD), using the same trades at the same sizes. Only the pairs that
+were simulated share the balance; when none of them was, both figures read `N/A`.
+`StrategyAnalyser` prints the same two figures under `one account`. They come from
+`OrderStats.combineAsAccount`; scoring, selection and upgrade thresholds still use
+the pooled `OrderStats.combine`.
+
+The 24-month batch section reads `majors1hSearched`, one continuous series per
+pair. The candle window stays filled and an open position is carried across the
+boundary between the two annual exports. The two 12-month sections each start with
+fresh state.
+
+Batch, analyser, optimisation and walk-forward reports print
+`PeriodSimulation.simulationVersion`. Raise it when a change makes the same
+strategy produce different results on the same data, and compare figures only
+between reports with the same value. Version 2 reports the volatility regime and
+the momentum zone on every candle; reports without a version are version 1.
+
 ## Package layout
 
 - `currexx.backtest` contains CLI entry points, strategy definitions, market data,

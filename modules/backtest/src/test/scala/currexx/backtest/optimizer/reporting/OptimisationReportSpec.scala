@@ -7,6 +7,7 @@ import currexx.domain.market.CandleCount
 import currexx.algorithms.{EvaluationPhase, Fitness, Parameters, ValidatedPopulation}
 import currexx.backtest.{DataWindow, StrategyCatalogue, TestStrategy}
 import currexx.backtest.optimizer.ScoringFunction
+import currexx.backtest.services.PeriodSimulation
 import currexx.backtest.optimizer.{
   NamedStrategy,
   OptimisationResult,
@@ -551,6 +552,7 @@ class OptimisationReportSpec extends IOWordSpec {
       val text = OptimisationReportRenderer.sections(report).flatMap(_._2).mkString("\n")
       text must include("UPGRADE APPROVED")
       text must include("Format version: 3")
+      text must include(s"Simulation version: ${PeriodSimulation.simulationVersion}")
       text must include("BaselineRelative")
       text must include("trial-v1")
       text must include("Net improvement:")
