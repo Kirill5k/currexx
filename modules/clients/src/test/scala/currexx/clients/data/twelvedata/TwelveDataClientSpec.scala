@@ -16,6 +16,7 @@ import sttp.client4.testing.ResponseStub
 import sttp.model.StatusCode
 
 import java.time.Instant
+import java.util.concurrent.atomic.AtomicInteger
 import scala.concurrent.duration.*
 
 class TwelveDataClientSpec extends Sttp4WordSpec {
@@ -121,7 +122,7 @@ class TwelveDataClientSpec extends Sttp4WordSpec {
       yield (failed, data)
 
       result.timeout(5.seconds).asserting { case (failed, data) =>
-        failed mustBe Left(AppError.AccessDenied("twelve-data authentication has expired"))
+        failed mustBe Left(AppError.AccessDenied("twelve-data authentication has expired or is invalid"))
         data.prices must have size 100
       }
     }
@@ -391,6 +392,40 @@ class TwelveDataClientSpec extends Sttp4WordSpec {
 
       result.asserting { price =>
         price mustBe PriceRange(1.16284, 1.16284, 1.16269, 1.16272, 0.0, Instant.parse("2026-01-19T12:00:00Z"))
+      }
+    }
+
+    "fail after exhausting rate-limit retries instead of looping forever" in {
+      given Clock[IO] = Clock.mock[IO](Instant.parse("2022-11-08T10:15:30Z"))
+
+      val calls   = AtomicInteger(0)
+      val backend = fs2BackendStub.whenAnyRequest.thenRespond {
+        calls.incrementAndGet()
+        ResponseStub.adjust(readJson("twelvedata/limit-error.json"))
+      }
+
+      val result = makeClient(backend).flatMap(_.timeSeriesData(pair, Interval.D1, CandleCount.Default).attempt)
+
+      result.timeout(5.seconds).asserting { res =>
+        res mustBe Left(AppError.MarketDataUnavailable("twelve-data", "Rate limit exceeded after 3 retries"))
+        calls.get mustBe 4
+      }
+    }
+
+    "fail immediately on non-retryable HTTP client errors without looping" in {
+      given Clock[IO] = Clock.mock[IO](Instant.parse("2022-11-08T10:15:30Z"))
+
+      val calls   = AtomicInteger(0)
+      val backend = fs2BackendStub.whenAnyRequest.thenRespond {
+        calls.incrementAndGet()
+        ResponseStub.adjust("Bad Request", StatusCode.BadRequest)
+      }
+
+      val result = makeClient(backend).flatMap(_.timeSeriesData(pair, Interval.D1, CandleCount.Default).attempt)
+
+      result.timeout(2.seconds).asserting { res =>
+        res mustBe Left(AppError.MarketDataUnavailable("twelve-data", "HTTP 400: Bad Request"))
+        calls.get mustBe 1
       }
     }
   }

@@ -131,10 +131,9 @@ class TradeControllerSpec extends HttpRoutesWordSpec {
              |    "currencyPair" : "GBPEUR"
              |  },
              |  "broker" : {
-             |    "apiKey" : "key",
+             |    "broker" : "oanda",
              |    "accountId" : "account",
-             |    "demo" : true,
-             |    "broker" : "oanda"
+             |    "demo" : true
              |  },
              |  "time" : "${Trades.ts}",
              |  "executions" : [

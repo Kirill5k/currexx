@@ -3,7 +3,6 @@ package currexx.core.trade
 import cats.syntax.applicative.*
 import cats.effect.Async
 import cats.syntax.flatMap.*
-import currexx.clients.broker.BrokerParameters
 import currexx.core.auth.Authenticator
 import currexx.core.common.action.{Action, ActionDispatcher}
 import currexx.core.common.http.{Controller, TapirCodecs, TapirJson, TapirSchema}
@@ -75,14 +74,14 @@ object TradeController extends TapirSchema with TapirJson with TapirCodecs {
 
   final case class TradeOrderView(
       order: TradeOrder,
-      broker: BrokerParameters,
+      broker: BrokerView,
       time: Instant,
       executions: List[OrderExecution]
   ) derives Codec.AsObject
 
   object TradeOrderView:
     def from(top: TradeOrderPlacement): TradeOrderView =
-      TradeOrderView(top.order, top.broker, top.time, top.executions)
+      TradeOrderView(top.order, BrokerView.from(top.broker), top.time, top.executions)
 
   private val basePath   = "trade"
   private val ordersPath = basePath / "orders"

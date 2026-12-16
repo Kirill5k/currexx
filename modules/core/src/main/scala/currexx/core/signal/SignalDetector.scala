@@ -59,8 +59,10 @@ final private class PureSignalDetector extends SignalDetector {
   ): Option[Signal] =
     val source      = ValueTransformer.extractFrom(window, indicator.source)
     val transformed = ValueTransformer.transformTo(source, window, indicator.transformation)
+    // A candle without a reversal still reports the prevailing trend direction so state stays aligned across missed candles.
     Condition
       .trendDirectionChange(transformed)
+      .orElse(Condition.trendLevel(transformed))
       .map(makeSignal(uid, window, indicator))
 
   private def detectLinesCrossing(

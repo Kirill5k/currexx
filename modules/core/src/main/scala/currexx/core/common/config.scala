@@ -4,7 +4,7 @@ import cats.effect.Sync
 import currexx.clients.ClientsConfig
 import pureconfig.{ConfigReader, ConfigSource}
 
-import scala.concurrent.duration.FiniteDuration
+import scala.concurrent.duration.*
 
 object config {
 
@@ -17,11 +17,11 @@ object config {
 
   final case class JwtConfig(
       alg: String,
-      secret: Secret[String]
+      secret: Secret[String],
+      ttl: FiniteDuration
   ) derives ConfigReader
 
   final case class AuthConfig(
-      passwordSalt: Secret[String],
       jwt: JwtConfig
   ) derives ConfigReader
 

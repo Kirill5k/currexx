@@ -185,25 +185,30 @@ class MonitorRepositorySpec extends MongoSpec {
     }
 
     "update" should {
-      "update monitor in db and return previous monitor" in withEmbeddedMongoDb { client =>
+      "update monitor in db, return updated monitor, and preserve lastQueriedAt" in withEmbeddedMongoDb { client =>
         val count  = CandleCount.from(250).toOption.get
         val result = for
-          repo <- MonitorRepository.make(client)
-          mon  <- repo.create(Monitors.createMarketData())
-          old  <- repo.update(
-            Monitors.marketData
-              .copy(id = mon.id, interval = Interval.M1, currencyPairs = NonEmptyList.of(Markets.gbpusd), candleCount = count)
+          repo    <- MonitorRepository.make(client)
+          mon     <- repo.create(Monitors.createMarketData())
+          queried <- repo.updateQueriedTimestamp(Users.uid, mon.id)
+          ret     <- repo.update(
+            Monitors.updateMarketData(
+              mid = mon.id,
+              interval = Interval.M1,
+              pairs = NonEmptyList.of(Markets.gbpusd),
+              candleCount = count
+            )
           )
           upd <- repo.find(Users.uid, mon.id)
-        yield (old, upd)
+        yield (queried, ret, upd)
 
-        result.map { case (oldMon, updMon) =>
+        result.map { case (queried, retMon, updMon) =>
+          queried.lastQueriedAt mustBe defined
+          retMon mustBe updMon
+          updMon.lastQueriedAt mustBe queried.lastQueriedAt
           updMon.asInstanceOf[Monitor.MarketData].interval mustBe Interval.M1
-          oldMon.asInstanceOf[Monitor.MarketData].interval mustBe Interval.H1
           updMon.asInstanceOf[Monitor.MarketData].candleCount mustBe count
-          oldMon.asInstanceOf[Monitor.MarketData].candleCount mustBe CandleCount.Default
           updMon.currencyPairs mustBe NonEmptyList.of(Markets.gbpusd)
-          oldMon.currencyPairs mustBe NonEmptyList.of(Markets.gbpeur)
         }
       }
 
@@ -212,7 +217,7 @@ class MonitorRepositorySpec extends MongoSpec {
           repo <- MonitorRepository.make(client)
           mon  <- repo.create(Monitors.createMarketData())
           _    <- repo.create(Monitors.createMarketData(pairs = NonEmptyList.of(Markets.gbpusd)))
-          _    <- repo.update(Monitors.marketData.copy(id = mon.id, currencyPairs = NonEmptyList.of(Markets.gbpusd)))
+          _    <- repo.update(Monitors.updateMarketData(mid = mon.id, pairs = NonEmptyList.of(Markets.gbpusd)))
         yield ()
 
         result.attempt.map { res =>

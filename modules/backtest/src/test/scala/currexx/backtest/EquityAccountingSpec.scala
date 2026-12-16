@@ -1,7 +1,7 @@
 package currexx.backtest
 
 import currexx.backtest.types.given
-import currexx.clients.broker.BrokerParameters
+import currexx.clients.broker.{Broker, BrokerAccount}
 import currexx.core.trade.TradeOrderPlacement
 import currexx.domain.market.{Currency, CurrencyPair}
 import currexx.domain.market.TradeOrder.{Enter, Exit, Position}
@@ -14,7 +14,7 @@ import java.time.Instant
 class EquityAccountingSpec extends AnyWordSpec with Matchers {
 
   private val uid          = UserId("equity-accounting")
-  private val brokerParams = BrokerParameters.Oanda("key", true, "account")
+  private val brokerParams = BrokerAccount(Broker.Oanda, "account", true)
   private val eurUsd       = CurrencyPair(Currency.EUR, Currency.USD)
   private val start        = Instant.parse("2025-01-01T00:00:00Z")
   private val noCosts      = RiskSettings(

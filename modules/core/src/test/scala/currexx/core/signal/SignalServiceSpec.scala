@@ -10,7 +10,7 @@ import currexx.core.settings.{GlobalSettings, SignalSettings, StrategyConfigurat
 import currexx.core.signal.db.SignalRepository
 import currexx.domain.errors.AppError
 import currexx.domain.market.MarketTimeSeriesData
-import currexx.domain.signal.{Condition, Direction, Indicator, IndicatorId, ValueTransformation, VolatilityRegime}
+import currexx.domain.signal.{Condition, Direction, Indicator, IndicatorId, ValueRole, ValueSource, ValueTransformation, VolatilityRegime}
 import currexx.domain.user.UserId
 import kirill5k.common.cats.Clock
 import kirill5k.common.cats.test.IOWordSpec
@@ -91,11 +91,12 @@ class SignalServiceSpec extends IOWordSpec {
       }
 
       "dispatch an empty batch when no indicator fires" in {
-        val timeSeriesData = Markets.timeSeriesData.copy(prices = Markets.priceRanges.drop(3))
+        val timeSeriesData = Markets.timeSeriesData.copy(prices = Markets.priceRanges.drop(4))
+        val linesCrossing  = Indicator.LinesCrossing(ValueSource.Close, ValueTransformation.SMA(5), ValueTransformation.SMA(2))
 
         given Clock[IO]                = Clock.mock(timeSeriesData.prices.head.time)
         val (signRepo, settRepo, disp) = mocks
-        when(settRepo.apply(any[UserId])).thenReturnIO(Settings.signal)
+        when(settRepo.apply(any[UserId])).thenReturnIO(SignalSettings(List(linesCrossing)))
 
         val result = for
           svc <- SignalService
@@ -110,7 +111,8 @@ class SignalServiceSpec extends IOWordSpec {
             Action.ProcessSignals(
               Users.uid,
               Markets.gbpeur,
-              expectedBatch(timeSeriesData.latestTime).copy(closureGap = SignalBatch.closureGap(timeSeriesData))
+              expectedBatch(timeSeriesData.latestTime, indicators = List(linesCrossing))
+                .copy(closureGap = SignalBatch.closureGap(timeSeriesData))
             )
           )
           res mustBe ()
@@ -156,7 +158,7 @@ class SignalServiceSpec extends IOWordSpec {
         }
       }
 
-      "dispatch an empty batch when trend is unchanged" in {
+      "dispatch a trend level without saving when trend is unchanged" in {
         val timeSeriesData = Markets.timeSeriesData.copy(prices = Markets.priceRanges.drop(2))
 
         given Clock[IO]                = Clock.mock(timeSeriesData.prices.head.time)
@@ -170,13 +172,21 @@ class SignalServiceSpec extends IOWordSpec {
         yield res
 
         result.asserting { res =>
+          val expectedLevel = Signal(
+            userId = Users.uid,
+            interval = Markets.timeSeriesData.interval,
+            currencyPair = Markets.gbpeur,
+            condition = Condition.TrendLevel(Direction.Downward),
+            triggeredBy = Indicators.trendChangeDetection,
+            time = timeSeriesData.latestTime
+          )
           verify(settRepo).apply(Users.uid)
           verifyNoInteractions(signRepo)
           disp.submittedActions mustBe List(
             Action.ProcessSignals(
               Users.uid,
               Markets.gbpeur,
-              expectedBatch(timeSeriesData.latestTime).copy(closureGap = SignalBatch.closureGap(timeSeriesData))
+              expectedBatch(timeSeriesData.latestTime, List(expectedLevel)).copy(closureGap = SignalBatch.closureGap(timeSeriesData))
             )
           )
           res mustBe ()
@@ -239,7 +249,59 @@ class SignalServiceSpec extends IOWordSpec {
           disp.submittedActions.collect { case Action.ProcessSignals(_, _, batch) =>
             batch.signals.map(_.condition) -> batch.unavailable
           } mustBe
-            List(List(Condition.VolatilityLevel(VolatilityRegime.High)) -> Set.empty)
+            List(List(Condition.TrendLevel(Direction.Downward), Condition.VolatilityLevel(VolatilityRegime.High)) -> Set.empty)
+        }
+      }
+
+      "skip volume-dependent indicators and mark them unavailable when feed returns zero volume" in {
+        val cmf            = Indicator.ValueTracking(ValueRole.Momentum, ValueSource.Close, ValueTransformation.CMF(20))
+        val cmfId          = cmf.resolvedId.get
+        val zeroVolumeData = Markets.timeSeriesData.copy(
+          prices = Markets.priceRanges.map(_.copy(volume = 0d)),
+          source = "twelve-data"
+        )
+        val settings = SignalSettings(List(Indicators.trendChangeDetection, cmf))
+
+        given Clock[IO]                = Clock.mock(zeroVolumeData.latestTime)
+        val (signRepo, settRepo, disp) = mocks
+        when(settRepo.apply(any[UserId])).thenReturnIO(settings)
+        when(signRepo.saveAll(anyList[Signal], any[SignalOrigin])).thenReturnUnit
+
+        val result = for
+          svc <- SignalService.make[IO](signRepo, Processing.signals(settRepo), disp)
+          _   <- svc.processMarketData(Users.uid, zeroVolumeData)
+        yield ()
+
+        result.asserting { _ =>
+          disp.submittedActions.collect { case Action.ProcessSignals(_, _, batch) =>
+            (batch.signals.map(_.triggeredBy), batch.unavailable, batch.missingVolume)
+          } mustBe List((List(Indicators.trendChangeDetection), Set.empty, Set(cmfId)))
+        }
+      }
+
+      "mark all siblings of a dropped All composite as missingVolume when a child requires volume on zero-volume data" in {
+        val cmf            = Indicator.ValueTracking(ValueRole.Momentum, ValueSource.Close, ValueTransformation.CMF(20))
+        val gated          = Indicator.compositeAllOf(Indicators.trendChangeDetection, cmf)
+        val zeroVolumeData = Markets.timeSeriesData.copy(
+          prices = Markets.priceRanges.map(_.copy(volume = 0d)),
+          source = "twelve-data"
+        )
+        val settings = SignalSettings(List(gated))
+
+        given Clock[IO]                = Clock.mock(zeroVolumeData.latestTime)
+        val (signRepo, settRepo, disp) = mocks
+        when(settRepo.apply(any[UserId])).thenReturnIO(settings)
+
+        val result = for
+          svc <- SignalService.make[IO](signRepo, Processing.signals(settRepo), disp)
+          _   <- svc.processMarketData(Users.uid, zeroVolumeData)
+        yield ()
+
+        result.asserting { _ =>
+          verifyNoInteractions(signRepo)
+          disp.submittedActions.collect { case Action.ProcessSignals(_, _, batch) =>
+            (batch.signals, batch.unavailable, batch.missingVolume)
+          } mustBe List((Nil, Set.empty, Set(Indicators.trendChangeDetection.resolvedId.get, cmf.resolvedId.get)))
         }
       }
 

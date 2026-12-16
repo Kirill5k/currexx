@@ -19,5 +19,18 @@ class BrokerParametersSpec extends AnyWordSpec with Matchers {
     "fail to decode unknown broker kind" in {
       decode[BrokerParameters]("""{"apiKey":"my-key","demo":true,"accountId":"account-123","broker":"unknown"}""").isLeft mustBe true
     }
+
+    "redact non-blank keys and treat blank or whitespace keys as empty" in {
+      BrokerParameters.Oanda("my-key", demo = true, "acc").redacted mustBe
+        BrokerParameters.Oanda(BrokerParameters.RedactedApiKey, demo = true, "acc")
+      BrokerParameters.Oanda("", demo = true, "acc").redacted mustBe
+        BrokerParameters.Oanda("", demo = true, "acc")
+      BrokerParameters.Oanda("   ", demo = true, "acc").redacted mustBe
+        BrokerParameters.Oanda("", demo = true, "acc")
+
+      BrokerParameters.Oanda("my-key", demo = true, "acc").hasRedactedOrBlankApiKey mustBe false
+      BrokerParameters.Oanda("   ", demo = true, "acc").hasRedactedOrBlankApiKey mustBe true
+      BrokerParameters.Oanda(BrokerParameters.RedactedApiKey, demo = true, "acc").hasRedactedOrBlankApiKey mustBe true
+    }
   }
 }

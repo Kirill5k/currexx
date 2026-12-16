@@ -39,6 +39,11 @@ enum ValueTransformation:
   case ParabolicSAR(afStart: Double, afMax: Double, afStep: Double)
   case CMF(length: Int)
 
+  def requiresVolume: Boolean = this match
+    case CMF(_)              => true
+    case Sequenced(sequence) => sequence.exists(_.requiresVolume)
+    case _                   => false
+
 object ValueTransformation {
   def sequenced(vt: ValueTransformation, vtSequence: ValueTransformation*): ValueTransformation =
     ValueTransformation.Sequenced(vt :: vtSequence.toList)
@@ -182,6 +187,18 @@ enum Indicator derives ConfiguredCodec:
       val averagedAtrValues = ValueTransformation.lookback(smoothing) + 2
       ValueTransformation.atrWarmUp(atrLength) + averagedAtrValues
     case _ => 0
+
+  def requiresVolume: Boolean = this match
+    case Named(_, indicator)                  => indicator.requiresVolume
+    case Composite(children, _)               => children.toList.exists(_.requiresVolume)
+    case TrendChangeDetection(_, t)           => t.requiresVolume
+    case ThresholdCrossing(_, t, _, _)        => t.requiresVolume
+    case LinesCrossing(_, t1, t2)             => t1.requiresVolume || t2.requiresVolume
+    case KeltnerChannel(_, mid, _, _)         => mid.requiresVolume
+    case VolatilityRegimeDetection(_, smooth) => smooth.requiresVolume
+    case ValueTracking(_, _, t)               => t.requiresVolume
+    case PriceLineCrossing(_, _, t)           => t.requiresVolume
+    case BollingerBands(_, mid, _, _)         => mid.requiresVolume
 
 object Indicator:
   given Configuration = Configuration.default

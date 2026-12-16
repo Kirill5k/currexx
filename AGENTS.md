@@ -79,8 +79,9 @@ The core application follows a sequential pipeline triggered by scheduled monito
 ### Action System
 
 The `Action` enum (modules/core/src/main/scala/currexx/core/common/action/Action.scala) defines all system events:
-- `RescheduleAllMonitors` - Restart all monitor schedules
-- `ScheduleMonitor` - Schedule a specific monitor
+- `RescheduleAllMonitors` - Restart all active monitor schedules
+- `ScheduleMonitor` - Sleep for a monitor's next query delay and dispatch `TriggerMonitor` carrying a monotonic generation
+- `TriggerMonitor` - Run a scheduled monitor if its generation is still current and schedule the next generation; retried persistently on transient failures
 - `FetchMarketData` - Retrieve market data from external APIs
 - `ProcessMarketData` - Process fetched data through signal detection
 - `ProcessSignals` - Handle detected signals and update market state
@@ -118,7 +119,9 @@ Indicators define what to detect in market data: (Defined in `modules/domain/src
 - **ValueTracking** - Track specific calculated values (momentum, velocity, volatility)
 - **PriceLineCrossing** - Price crossing a calculated line
 
-A signal is either an event (something happened on this candle) or a level (what an indicator currently reads, restated on a candle where nothing happened to it). `VolatilityRegimeDetection` reports on every closed candle: `VolatilityRegimeChange` when the regime differs from the previous candle's, `VolatilityLevel` otherwise. `ThresholdCrossing` does the same with `ThresholdLevel`, which names the boundary the value stands at or beyond. Levels (`Condition.isLevel`) update the market state but are not saved to `signals` and do not count as fired in an `All` composite. `MomentumEntered` needs a known previous zone: a zone read for the first time has not been entered, and after the zone's source changes neither the condition nor its negation fires until the zone has been read twice.
+A signal is either an event (something happened on this candle) or a level (what an indicator currently reads, restated on a candle where nothing happened to it). `VolatilityRegimeDetection` reports on every closed candle: `VolatilityRegimeChange` when the regime differs from the previous candle's, `VolatilityLevel` otherwise. `ThresholdCrossing` does the same with `ThresholdLevel`, which names the boundary the value stands at or beyond. `TrendChangeDetection` does the same with `TrendLevel`, which reports the prevailing line direction on candles without a confirmed turn so the stored trend stays aligned across missed candles. Levels (`Condition.isLevel`) update the market state, are not saved to `signals`, and pass through an `All` composite without counting as fired. Both `MomentumEntered` and `TrendChangedTo` need a known previous reading: a zone or direction read for the first time has not changed, and after the indicator's source changes neither the condition nor its negation fires until it has been read twice.
+
+When a market-data feed returns zero volume on all candles in a window, `SignalService` skips volume-dependent indicators (and any `All` composite containing one, marking all of its leaves unavailable) and lists them in `SignalBatch.missingVolume` so rules reading them do not fire on stale or synthetic readings and `MarketService` warns once with the true reason.
 
 `Indicator.requiredCandles` is the shortest candle window a volatility regime can be read from: the candles before its first ATR value, the values its average reads, and one more to compare the regime with the previous candle's. A recursive average (EMA, JMA, Kalman) reads no fixed number of values and is counted as reading none, so for it this is where a comparison becomes possible, not where the average has settled. It counts no other indicator and is zero for an indicator without a regime. With a shorter window the regime is listed in `SignalBatch.unavailable` and withdrawn from the market state: rules that read it do not fire, exits that do not read it still do, and the optimiser scores such a candidate zero. `MarketService` warns when a window is first found too short; `MarketState.unreadable` holds the readings already reported. A monitor's `candleCount` must cover it (S4 v20 needs 103 and is run at 104).
 

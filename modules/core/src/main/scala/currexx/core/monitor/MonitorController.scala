@@ -64,7 +64,7 @@ final private class MonitorController[F[_]](
     queryMonitorEndpoint.withAuthenticatedSession
       .serverLogic { session => mid =>
         service
-          .triggerMonitor(session.userId, mid, true)
+          .triggerMonitor(session.userId, mid)
           .voidResponse
       }
 
@@ -147,13 +147,63 @@ object MonitorController extends TapirSchema with TapirJson {
 
   final case class CreateMonitorResponse(id: MonitorId) derives Codec.AsObject
 
+  sealed trait UpdateMonitorRequest(val kind: String):
+    def id: String
+    def active: Boolean
+    def currencyPairs: NonEmptySet[CurrencyPair]
+    def schedule: Schedule
+    def toDomain(uid: UserId): UpdateMonitor
+
+  object UpdateMonitorRequest extends JsonSyntax {
+    final case class MarketData(
+        id: String,
+        active: Boolean,
+        currencyPairs: NonEmptySet[CurrencyPair],
+        schedule: Schedule,
+        interval: Interval,
+        candleCount: Option[CandleCount] = None
+    ) extends UpdateMonitorRequest("market-data") derives Codec.AsObject:
+      def toDomain(uid: UserId): UpdateMonitor =
+        UpdateMonitor.MarketData(
+          MonitorId(id),
+          uid,
+          active,
+          currencyPairs.toNonEmptyList,
+          schedule,
+          interval,
+          candleCount.getOrElse(CandleCount.Default)
+        )
+
+    final case class Profit(
+        id: String,
+        active: Boolean,
+        currencyPairs: NonEmptySet[CurrencyPair],
+        schedule: Schedule,
+        limits: Limits
+    ) extends UpdateMonitorRequest("profit") derives Codec.AsObject:
+      def toDomain(uid: UserId): UpdateMonitor =
+        UpdateMonitor.Profit(MonitorId(id), uid, active, currencyPairs.toNonEmptyList, schedule, limits)
+
+    inline given Decoder[UpdateMonitorRequest] = Decoder.instance { c =>
+      c.downField("kind").as[String].flatMap {
+        case "market-data" => c.as[MarketData]
+        case "profit"      => c.as[Profit]
+        case kind          => Left(DecodingFailure(s"Unexpected monitor kind $kind", List(CursorOp.Field("kind"))))
+      }
+    }
+
+    inline given Encoder[UpdateMonitorRequest] = Encoder.instance {
+      case marketData: MarketData => marketData.asJsonWithKind(marketData.kind)
+      case profit: Profit         => profit.asJsonWithKind(profit.kind)
+    }
+  }
+
   sealed trait MonitorView(val kind: String):
     def id: String
     def active: Boolean
     def currencyPairs: NonEmptySet[CurrencyPair]
     def schedule: Schedule
     def lastQueriedAt: Option[Instant]
-    def toDomain(uid: UserId): Monitor
 
   object MonitorView extends JsonSyntax {
     final case class MarketData(
@@ -164,18 +214,7 @@ object MonitorController extends TapirSchema with TapirJson {
         lastQueriedAt: Option[Instant],
         interval: Interval,
         candleCount: Option[CandleCount] = None
-    ) extends MonitorView("market-data") derives Codec.AsObject:
-      def toDomain(uid: UserId): Monitor =
-        Monitor.MarketData(
-          MonitorId(id),
-          uid,
-          active,
-          currencyPairs.toNonEmptyList,
-          schedule,
-          lastQueriedAt,
-          interval,
-          candleCount.getOrElse(CandleCount.Default)
-        )
+    ) extends MonitorView("market-data") derives Codec.AsObject
 
     final case class Profit(
         id: String,
@@ -184,9 +223,7 @@ object MonitorController extends TapirSchema with TapirJson {
         schedule: Schedule,
         lastQueriedAt: Option[Instant],
         limits: Limits
-    ) extends MonitorView("profit") derives Codec.AsObject:
-      def toDomain(uid: UserId): Monitor =
-        Monitor.Profit(MonitorId(id), uid, active, currencyPairs.toNonEmptyList, schedule, lastQueriedAt, limits)
+    ) extends MonitorView("profit") derives Codec.AsObject
 
     def from(m: Monitor): MonitorView =
       m match
@@ -253,7 +290,7 @@ object MonitorController extends TapirSchema with TapirJson {
 
   val updateMonitorEndpoint = Controller.securedEndpoint.put
     .in(monitorIdPath)
-    .in(jsonBody[MonitorView])
+    .in(jsonBody[UpdateMonitorRequest])
     .out(statusCode(StatusCode.NoContent))
     .description("Update monitor")
 

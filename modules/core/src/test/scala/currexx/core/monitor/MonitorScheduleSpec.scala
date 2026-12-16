@@ -40,5 +40,13 @@ class MonitorScheduleSpec extends AnyWordSpec with Matchers {
 
       mon.durationBetweenNextQuery(now) mustBe 2.days + 7.hours
     }
+
+    "compute full delay after run regardless of stored lastQueriedAt" in {
+      val periodic = Monitors.genMarketData(schedule = Schedule.Periodic(15.minutes), lastQueriedAt = None)
+      val cron     = Monitors.genMarketData(schedule = Schedule.Cron.unsafe("0 7,20 * * 1-5"), lastQueriedAt = None)
+
+      periodic.delayAfterRun(now) mustBe 15.minutes
+      cron.delayAfterRun(now) mustBe 2.days + 7.hours
+    }
   }
 }

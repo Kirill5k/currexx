@@ -7,7 +7,10 @@ object MarketProfileUpdater:
   def update(profile: MarketProfile, signal: Signal): MarketProfile =
     signal.triggeredBy.resolvedId.fold(profile) { id =>
       def put(reading: Reading): MarketProfile = profile.updated(id, reading)
-      // A regime or a zone restated by a level keeps the time it was first read at.
+      // A trend, regime or zone restated by a level keeps the time it was first read at.
+      def trend(current: Direction): MarketProfile =
+        if profile.trend(id).exists(_.direction == current) then profile
+        else put(Reading.Trend(current, signal.time))
       def regime(current: VolatilityRegime): MarketProfile =
         if profile.volatility(id).exists(_.regime == current) then profile
         else put(Reading.Regime(current, signal.time))
@@ -16,10 +19,9 @@ object MarketProfileUpdater:
         else put(Reading.Zone(current, signal.time))
       signal.condition match
         case Condition.ValueUpdated(_, value)         => put(Reading.Value(value))
-        case Condition.TrendDirectionChange(_, to, _) =>
-          if profile.trend(id).exists(_.direction == to) then profile
-          else put(Reading.Trend(to, signal.time))
-        case Condition.LinesCrossing(direction) =>
+        case Condition.TrendDirectionChange(_, to, _) => trend(to)
+        case Condition.TrendLevel(current)            => trend(current)
+        case Condition.LinesCrossing(direction)       =>
           if profile.crossover(id).exists(_.direction == direction) then profile
           else put(Reading.Crossing(direction, signal.time))
         case Condition.ThresholdCrossing(_, _, direction, boundary) =>

@@ -49,7 +49,7 @@ class TestClientsSpec extends IOWordSpec {
     val enter  = TradeOrder.Enter(TradeOrder.Position.Buy, pair, BigDecimal("1.1"), BigDecimal("0.1"))
     val exit   = TradeOrder.Exit(pair, BigDecimal("1.2"))
     val ids    = NonEmptyList.one("43")
-    val opened = OpenedTradeOrder(pair, enter.position, enter.price, enter.price, enter.volume, BigDecimal(0), ids.toList)
+    val opened = OpenedTradeOrder(pair, enter.position, enter.price, enter.volume, BigDecimal(0), ids.toList)
 
     def brokerClient(marketOpen: Boolean, positions: Map[CurrencyPair, OpenedTradeOrder] = Map.empty) =
       for

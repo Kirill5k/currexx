@@ -20,6 +20,8 @@ sealed trait Monitor(val kind: String):
   def currencyPairs: NonEmptyList[CurrencyPair]
   def schedule: Schedule
   def lastQueriedAt: Option[Instant]
+  def delayAfterRun(now: Instant): FiniteDuration =
+    now.durationBetween(schedule.nextExecutionTime(now))
   def durationBetweenNextQuery(now: Instant): FiniteDuration =
     lastQueriedAt
       .map(schedule.nextExecutionTime)
@@ -28,7 +30,7 @@ sealed trait Monitor(val kind: String):
       .getOrElse {
         schedule match
           case _: Schedule.Periodic => Duration.Zero
-          case _: Schedule.Cron     => now.durationBetween(schedule.nextExecutionTime(now))
+          case _: Schedule.Cron     => delayAfterRun(now)
       }
 
 object Monitor:
@@ -73,3 +75,30 @@ object CreateMonitor:
       schedule: Schedule,
       limits: Limits
   ) extends CreateMonitor("profit")
+
+sealed trait UpdateMonitor(val kind: String):
+  def id: MonitorId
+  def userId: UserId
+  def active: Boolean
+  def currencyPairs: NonEmptyList[CurrencyPair]
+  def schedule: Schedule
+
+object UpdateMonitor:
+  final case class MarketData(
+      id: MonitorId,
+      userId: UserId,
+      active: Boolean,
+      currencyPairs: NonEmptyList[CurrencyPair],
+      schedule: Schedule,
+      interval: Interval,
+      candleCount: CandleCount
+  ) extends UpdateMonitor("market-data")
+
+  final case class Profit(
+      id: MonitorId,
+      userId: UserId,
+      active: Boolean,
+      currencyPairs: NonEmptyList[CurrencyPair],
+      schedule: Schedule,
+      limits: Limits
+  ) extends UpdateMonitor("profit")

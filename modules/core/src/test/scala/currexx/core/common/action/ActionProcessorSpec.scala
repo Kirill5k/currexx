@@ -76,6 +76,39 @@ class ActionProcessorSpec extends IOWordSpec {
       }
     }
 
+    "sleep in ScheduleMonitor before dispatching TriggerMonitor and retry TriggerMonitor on transient failures only" in {
+      val (monsvc, sigsvc, marksvc, tradesvc, settvc) = mocks
+      val dispatcher                                  = MockActionDispatcher[IO]
+      val mid                                         = currexx.core.fixtures.Monitors.mid
+      val schedule                                    = Action.ScheduleMonitor(Users.uid, mid, 15.seconds, generation = 3L)
+      val trigger                                     = Action.TriggerMonitor(Users.uid, mid, generation = 3L)
+      val deletedTrigger                              = Action.TriggerMonitor(Users.uid, mid, generation = 4L)
+      when(monsvc.runScheduled(Users.uid, mid, 3L)).thenReturn(IO.raiseError(new RuntimeException("mongo down")))
+      when(monsvc.runScheduled(Users.uid, mid, 4L))
+        .thenReturn(IO.raiseError(AppError.EntityDoesNotExist("Monitor", mid.value)))
+      (for
+        events    <- Ref.of[IO, List[String]](Nil)
+        _         <- dispatcher.dispatch(schedule)
+        _         <- dispatcher.dispatch(Action.Retried(trigger, 5))
+        _         <- dispatcher.dispatch(deletedTrigger)
+        processor <- makeProcessor(dispatcher, monsvc, sigsvc, marksvc, tradesvc, settvc)(using
+          recordingSleeps(events),
+          summon[Logger[IO]]
+        )
+        _        <- processor.run.compile.drain
+        recorded <- events.get
+      yield recorded).asserting { recorded =>
+        recorded.sorted mustBe List("sleep 15s", "sleep 32s")
+        dispatcher.submittedActions.toList mustBe List(
+          schedule,
+          Action.Retried(trigger, 5),
+          deletedTrigger,
+          trigger,
+          Action.Retried(trigger, 6)
+        )
+      }
+    }
+
     "read and pass the current state to trade evaluation when its entry price is known" in {
       val (monsvc, sigsvc, marksvc, tradesvc, settvc) = mocks
       val state                                       = Markets.state.copy(currentPosition = None)
@@ -398,6 +431,11 @@ class ActionProcessorSpec extends IOWordSpec {
       ("retry a closed market", IO.pure(RetryResult.MarketClosed), next),
       ("retry a transient database error", IO.raiseError(new RuntimeException("settings could not be read")), next),
       ("retry a rate limit", IO.raiseError(AppError.BrokerUnavailable("429")), next),
+      (
+        "retry a market-data feed failure without discarding the pending order",
+        IO.raiseError(AppError.MarketDataUnavailable("twelve-data", "HTTP 400")),
+        next
+      ),
       ("retain the pending order while settings are missing", IO.raiseError(AppError.NotSetup("Trade")), next),
       ("retain an exit during price feed authorization failures", IO.raiseError(AppError.AccessDenied("401")), next),
       ("reconcile an uncertain entry without resubmitting", IO.raiseError(AppError.OrderOutcomeUnknown("no confirmation")), reconcile)
@@ -488,15 +526,26 @@ class ActionProcessorSpec extends IOWordSpec {
       }
     }
 
-    "bound retries of ordinary broker outages without repeating uncertain entries" in {
+    "bound retries of ordinary broker and market-data outages without repeating uncertain entries" in {
       val (monsvc, sigsvc, marksvc, tradesvc, settvc) = mocks
       val dispatcher                                  = MockActionDispatcher[IO]
       val close                                       = Action.CloseOpenOrders(Users.uid, Markets.gbpeur)
       val evaluate                                    = Action.ProcessMarketStateUpdate(Users.uid, Markets.gbpusd)
-      val actions                                     = List(Action.Retried(close, 4), Action.Retried(close, 5), evaluate)
+      val feedOutage                                  = Action.ProcessMarketStateUpdate(Users.uid, Markets.gbpeur)
+      val actions                                     = List(
+        Action.Retried(close, 4),
+        Action.Retried(close, 5),
+        Action.Retried(feedOutage, 4),
+        Action.Retried(feedOutage, 5),
+        evaluate
+      )
       when(tradesvc.closeOpenOrders(Users.uid, Markets.gbpeur)).thenReturn(IO.raiseError(AppError.BrokerUnavailable("503")))
-      when(marksvc.getState(Users.uid, Markets.gbpusd)).thenReturnIO(Markets.state.copy(currentPosition = None))
+      when(marksvc.getState(Users.uid, Markets.gbpeur)).thenReturnIO(Markets.state.copy(currentPosition = None))
       when(tradesvc.processMarketStateUpdate(Markets.state.copy(currentPosition = None)))
+        .thenReturn(IO.raiseError(AppError.MarketDataUnavailable("twelve-data", "Rate limit exceeded after 3 retries")))
+      when(marksvc.getState(Users.uid, Markets.gbpusd))
+        .thenReturnIO(Markets.state.copy(currencyPair = Markets.gbpusd, currentPosition = None))
+      when(tradesvc.processMarketStateUpdate(Markets.state.copy(currencyPair = Markets.gbpusd, currentPosition = None)))
         .thenReturn(IO.raiseError(AppError.OrderOutcomeUnknown("unconfirmed")))
 
       (for
@@ -505,7 +554,7 @@ class ActionProcessorSpec extends IOWordSpec {
         processor <- makeProcessor(dispatcher, monsvc, sigsvc, marksvc, tradesvc, settvc)(using recordingSleeps(events), summon[Logger[IO]])
         _         <- processor.run.compile.drain
       yield ()).asserting { _ =>
-        dispatcher.submittedActions.toList mustBe actions :+ Action.Retried(close, 5)
+        dispatcher.submittedActions.toList mustBe actions ++ List(Action.Retried(close, 5), Action.Retried(feedOutage, 5))
       }
     }
 

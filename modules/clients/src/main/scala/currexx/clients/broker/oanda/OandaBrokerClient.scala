@@ -94,7 +94,7 @@ final private class LiveOandaBrokerClient[F[_]](
       requested   = positions.filter(p => instruments.contains(p.instrument))
       // An opened order describes a single side, so reporting either side of a hedged position would misstate it
       _ <- requested.find(_.isHedged).fold(F.unit)(p => F.raiseError[Unit](hedgedPosition(instruments(p.instrument))))
-    yield requested.flatMap(_.toOpenedTradeOrder)
+    yield requested.filter(_.isOpen).map(_.toOpenedTradeOrder)
 
   // Oanda derives a trade's ID from the ID of the fill transaction that opened it.
   // Only a complete set of fills is returned, since a partial one would misstate the position's entry price.

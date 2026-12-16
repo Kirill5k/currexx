@@ -20,8 +20,8 @@ final private class LiveMarketDataClient[F[_]](
 )(using F: Temporal[F])
     extends MarketDataClient[F] {
   def latestPrice(cp: CurrencyPair): F[PriceRange] =
-    F.timeout(twelveDataClient.latestPrice(cp), primaryQuoteTimeout)
-      .handleErrorWith(_ => oandaDataClient.latestPrice(cp))
+    F.timeout(oandaDataClient.latestPrice(cp), primaryQuoteTimeout)
+      .handleErrorWith(_ => twelveDataClient.latestPrice(cp))
 
   def timeSeriesData(cp: CurrencyPair, interval: Interval, candleCount: CandleCount): F[MarketTimeSeriesData] =
     oandaDataClient

@@ -172,7 +172,7 @@ class SettingsControllerSpec extends HttpRoutesWordSpec {
         verify(svc).get(Users.uid)
       }
 
-      "return full global settings using the canonical RSI name for legacy settings" in {
+      "return full global settings using the canonical RSI name and redacted broker apiKey" in {
         val svc            = mock[SettingsService[IO]]
         val legacySettings = fullSettingsJson.replace("\"rsi\"", "\"rsx\"")
         val settings       = decode[GlobalSettingsView](legacySettings).fold(throw _, _.toDomain(Users.uid))
@@ -183,7 +183,7 @@ class SettingsControllerSpec extends HttpRoutesWordSpec {
         val req = Request[IO](Method.GET, uri"/settings").withAuthHeader()
         val res = SettingsController.make[IO](svc).flatMap(_.routes.orNotFound.run(req))
 
-        res mustHaveStatus (Status.Ok, Some(fullSettingsJson))
+        res mustHaveStatus (Status.Ok, Some(fullSettingsJson.replace("\"secret-key\"", "\"***\"")))
         verify(svc).get(Users.uid)
       }
     }

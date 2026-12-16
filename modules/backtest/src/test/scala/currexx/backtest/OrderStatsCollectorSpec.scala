@@ -1,7 +1,7 @@
 package currexx.backtest
 
 import cats.data.NonEmptyList
-import currexx.clients.broker.BrokerParameters
+import currexx.clients.broker.{Broker, BrokerAccount}
 import currexx.backtest.types.given
 import currexx.domain.market.{Currency, CurrencyPair, Interval, MarketTimeSeriesData, PriceRange}
 import currexx.domain.market.TradeOrder.{Enter, Exit, Position}
@@ -17,7 +17,7 @@ import java.time.Instant
 class OrderStatsCollectorSpec extends AnyWordSpec with Matchers {
 
   val uid          = UserId("user-1")
-  val brokerParams = BrokerParameters.Oanda("key", true, "account")
+  val brokerParams = BrokerAccount(Broker.Oanda, "account", true)
   val cp           = CurrencyPair(Currency.EUR, Currency.USD)
   val start        = Instant.parse("2025-01-01T00:00:00Z")
   val noCosts      = RiskSettings(

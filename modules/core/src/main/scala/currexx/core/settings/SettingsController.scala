@@ -24,7 +24,7 @@ final private class SettingsController[F[_]](
       .serverLogic { session => _ =>
         service
           .get(session.userId)
-          .mapResponse(s => GlobalSettingsView(s.signal, s.trade, s.note))
+          .mapResponse(GlobalSettingsView.from)
       }
 
   private def updateSettings(using auth: Authenticator[F]) =
@@ -44,6 +44,10 @@ object SettingsController extends TapirSchema with TapirJson {
       note: Option[String]
   ) derives Codec.AsObject:
     def toDomain(uid: UserId): GlobalSettings = GlobalSettings(uid, signal, trade, note)
+
+  object GlobalSettingsView:
+    def from(gs: GlobalSettings): GlobalSettingsView =
+      GlobalSettingsView(gs.signal, gs.trade.map(t => t.copy(broker = t.broker.redacted)), gs.note)
 
   private val basePath = "settings"
 

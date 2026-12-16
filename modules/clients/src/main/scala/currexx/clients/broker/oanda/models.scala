@@ -168,21 +168,20 @@ final private[oanda] case class Position(
       longUnits = if (long.units == 0) "NONE" else "ALL",
       shortUnits = if (short.units == 0) "NONE" else "ALL"
     )
-  def toOpenedTradeOrder: Option[OpenedTradeOrder] =
-    Option.when(isOpen) {
-      val isBuy = long.units > 0
-      val side  = if isBuy then long else short
-      OpenedTradeOrder(
-        currencyPair = CurrencyPair.fromUnsafe(instrument.replace("_", "")),
-        position = if isBuy then TradeOrder.Position.Buy else TradeOrder.Position.Sell,
-        openPrice = side.averagePrice.getOrElse(BigDecimal(0)),
-        currentPrice = side.averagePrice.getOrElse(BigDecimal(0)) +
-          Option.when(side.units != 0)(side.unrealizedPL / side.units).getOrElse(BigDecimal(0)),
-        volume = side.units.abs / LotSize,
-        profit = side.unrealizedPL,
-        tradeIds = side.tradeIDs.getOrElse(Nil)
-      )
-    }
+  // Caller must ensure `isOpen` (and not hedged) before converting to a single-sided OpenedTradeOrder.
+  def toOpenedTradeOrder: OpenedTradeOrder =
+    val isBuy     = long.units > 0
+    val side      = if isBuy then long else short
+    val pair      = CurrencyPair.fromUnsafe(instrument.replace("_", ""))
+    val openPrice = side.averagePrice.getOrElse(BigDecimal(0))
+    OpenedTradeOrder(
+      currencyPair = pair,
+      position = if isBuy then TradeOrder.Position.Buy else TradeOrder.Position.Sell,
+      openPrice = openPrice,
+      volume = side.units.abs / LotSize,
+      profit = side.unrealizedPL,
+      tradeIds = side.tradeIDs.getOrElse(Nil)
+    )
 }
 
 final private[oanda] case class PositionSide(

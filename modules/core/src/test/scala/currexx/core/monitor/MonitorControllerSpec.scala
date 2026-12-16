@@ -181,7 +181,7 @@ class MonitorControllerSpec extends HttpRoutesWordSpec {
     "POST /monitors/:id/query" should {
       "manually query the monitor" in {
         val svc = mock[MonitorService[IO]]
-        when(svc.triggerMonitor(any[UserId], any[MonitorId], any[Boolean])).thenReturn(IO.unit)
+        when(svc.triggerMonitor(any[UserId], any[MonitorId])).thenReturn(IO.unit)
 
         given auth: Authenticator[IO] = _ => IO.pure(Sessions.sess)
 
@@ -189,7 +189,7 @@ class MonitorControllerSpec extends HttpRoutesWordSpec {
         val res = MonitorController.make[IO](svc).flatMap(_.routes.orNotFound.run(req))
 
         res mustHaveStatus (Status.NoContent, None)
-        verify(svc).triggerMonitor(Users.uid, Monitors.mid, true)
+        verify(svc).triggerMonitor(Users.uid, Monitors.mid)
       }
     }
 
@@ -259,9 +259,31 @@ class MonitorControllerSpec extends HttpRoutesWordSpec {
     }
 
     "PUT /monitors/:id" should {
-      "update monitor" in {
+      "update monitor without accepting lastQueriedAt" in {
         val svc = mock[MonitorService[IO]]
-        when(svc.update(any[Monitor])).thenReturn(IO.unit)
+        when(svc.update(any[UpdateMonitor])).thenReturn(IO.unit)
+
+        given auth: Authenticator[IO] = _ => IO.pure(Sessions.sess)
+
+        val req = Request[IO](Method.PUT, uriWith(Monitors.mid))
+          .withAuthHeader()
+          .withBody(s"""{
+               |"id": "${Monitors.mid}",
+               |"kind": "market-data",
+               |"active": true,
+               |"currencyPairs": ["${Markets.gbpeur}"],
+               |"schedule": {"kind":"periodic","period":"3 hours"},
+               |"interval": "H1"
+               |}""".stripMargin)
+        val res = MonitorController.make[IO](svc).flatMap(_.routes.orNotFound.run(req))
+
+        res mustHaveStatus (Status.NoContent, None)
+        verify(svc).update(Monitors.updateMarketData())
+      }
+
+      "ignore lastQueriedAt if included in the update body" in {
+        val svc = mock[MonitorService[IO]]
+        when(svc.update(any[UpdateMonitor])).thenReturn(IO.unit)
 
         given auth: Authenticator[IO] = _ => IO.pure(Sessions.sess)
 
@@ -279,13 +301,13 @@ class MonitorControllerSpec extends HttpRoutesWordSpec {
         val res = MonitorController.make[IO](svc).flatMap(_.routes.orNotFound.run(req))
 
         res mustHaveStatus (Status.NoContent, None)
-        verify(svc).update(Monitors.marketData)
+        verify(svc).update(Monitors.updateMarketData())
       }
 
       "pass an updated candle count to the service" in {
         val count = CandleCount.from(250).toOption.get
         val svc   = mock[MonitorService[IO]]
-        when(svc.update(any[Monitor])).thenReturn(IO.unit)
+        when(svc.update(any[UpdateMonitor])).thenReturn(IO.unit)
         given auth: Authenticator[IO] = _ => IO.pure(Sessions.sess)
 
         val req = Request[IO](Method.PUT, uriWith(Monitors.mid))
@@ -294,7 +316,7 @@ class MonitorControllerSpec extends HttpRoutesWordSpec {
         val res = MonitorController.make[IO](svc).flatMap(_.routes.orNotFound.run(req))
 
         res mustHaveStatus (Status.NoContent, None)
-        verify(svc).update(Monitors.marketData.copy(candleCount = count))
+        verify(svc).update(Monitors.updateMarketData(candleCount = count))
       }
 
       invalidCounts.foreach { (count, message) =>
@@ -323,7 +345,6 @@ class MonitorControllerSpec extends HttpRoutesWordSpec {
                |"active": true,
                |"currencyPairs": ["${Markets.gbpeur}"],
                |"schedule": {"kind":"periodic","period":"3 hours"},
-               |"lastQueriedAt": "${Monitors.queriedAt}",
                |"interval": "H1"
                |}""".stripMargin)
         val res = MonitorController.make[IO](svc).flatMap(_.routes.orNotFound.run(req))
@@ -339,7 +360,7 @@ class MonitorControllerSpec extends HttpRoutesWordSpec {
     "default null candle counts to 100 when converting to domain models" in {
       val json = marketDataBody("null")
       decode[MonitorController.CreateMonitorRequest](json).map(_.toDomain(Users.uid)) mustBe Right(Monitors.createMarketData())
-      decode[MonitorController.MonitorView](json).map(_.toDomain(Users.uid)) mustBe Right(Monitors.marketData)
+      decode[MonitorController.UpdateMonitorRequest](json).map(_.toDomain(Users.uid)) mustBe Right(Monitors.updateMarketData())
     }
   }
 

@@ -48,6 +48,81 @@ class SettingsServiceSpec extends IOWordSpec {
           succeed
         }
       }
+
+      "preserve stored broker apiKey when incoming settings send a redacted or blank apiKey for the same demo mode" in {
+        val repo     = mock[SettingsRepository[IO]]
+        val stored   = Settings.global
+        val redacted = stored.copy(trade = stored.trade.map(t => t.copy(broker = t.broker.redacted)))
+        val blank    =
+          stored.copy(trade = stored.trade.map(t => t.copy(broker = currexx.clients.broker.BrokerParameters.Oanda("", true, "account"))))
+        when(repo.get(Users.uid)).thenReturnIO(stored)
+        when(repo.update(any[GlobalSettings])).thenReturnUnit
+
+        (for
+          svc <- SettingsService.make(repo)
+          _   <- svc.update(redacted)
+          _   <- svc.update(blank)
+        yield ()).asserting { _ =>
+          verify(repo, times(2)).get(Users.uid)
+          verify(repo, times(2)).update(stored)
+          succeed
+        }
+      }
+
+      "reject a redacted or blank apiKey when no real broker apiKey is stored" in {
+        val repo     = mock[SettingsRepository[IO]]
+        val redacted = Settings.global.copy(trade = Settings.global.trade.map(t => t.copy(broker = t.broker.redacted)))
+        val blank    = Settings.global.copy(trade =
+          Settings.global.trade.map(t => t.copy(broker = currexx.clients.broker.BrokerParameters.Oanda("   ", true, "account")))
+        )
+        val storedBlank = blank
+        when(repo.get(Users.uid))
+          .thenReturn(IO.raiseError(AppError.NotSetup("Global")))
+          .thenReturnIO(settings)
+          .thenReturnIO(storedBlank)
+
+        (for
+          svc <- SettingsService.make(repo)
+          r1  <- svc.update(redacted).attempt
+          r2  <- svc.update(blank).attempt
+          r3  <- svc.update(redacted).attempt
+        yield (r1, r2, r3)).asserting { case (r1, r2, r3) =>
+          r1 mustBe Left(AppError.FailedValidation("Broker API key is required"))
+          r2 mustBe Left(AppError.FailedValidation("Broker API key is required"))
+          r3 mustBe Left(AppError.FailedValidation("Broker API key is required"))
+          verify(repo, never).update(any[GlobalSettings])
+          succeed
+        }
+      }
+
+      "reject a redacted apiKey when switching between demo and live accounts, and accept a new real key" in {
+        val repo             = mock[SettingsRepository[IO]]
+        val stored           = Settings.global
+        val switchedRedacted = stored.copy(trade =
+          stored.trade.map(t =>
+            t.copy(broker =
+              currexx.clients.broker.BrokerParameters.Oanda(currexx.clients.broker.BrokerParameters.RedactedApiKey, false, "account")
+            )
+          )
+        )
+        val switchedWithNewKey = stored.copy(trade =
+          stored.trade.map(t => t.copy(broker = currexx.clients.broker.BrokerParameters.Oanda("live-key", false, "account")))
+        )
+        when(repo.get(Users.uid)).thenReturnIO(stored)
+        when(repo.update(any[GlobalSettings])).thenReturnUnit
+
+        (for
+          svc      <- SettingsService.make(repo)
+          rejected <- svc.update(switchedRedacted).attempt
+          _        <- svc.update(switchedWithNewKey)
+        yield rejected).asserting { rejected =>
+          rejected mustBe Left(AppError.FailedValidation("Oanda API key is required when switching between demo and live accounts"))
+          verify(repo).get(Users.uid)
+          verify(repo).update(switchedWithNewKey)
+          verifyNoMoreInteractions(repo)
+          succeed
+        }
+      }
     }
 
     "get" should {

@@ -25,6 +25,8 @@ enum Condition derives ConfiguredCodec:
   // The boundary the value stands at or beyond, or none while it is between the two
   case ThresholdLevel(value: BigDecimal, boundary: Option[Boundary])
   case TrendDirectionChange(from: Direction, to: Direction, previousTrendLength: Option[Int] = None)
+  // Where the trend line stands on a candle without a confirmed turn, so stored trend does not depend on seeing a turn
+  case TrendLevel(direction: Direction)
   case VolatilityRegimeChange(from: Option[VolatilityRegime], to: VolatilityRegime)
   case VolatilityLevel(regime: VolatilityRegime)
   case ValueUpdated(role: ValueRole, value: BigDecimal)
@@ -34,8 +36,8 @@ enum Condition derives ConfiguredCodec:
     * change itself was never seen, and is not kept as a signal.
     */
   def isLevel: Boolean = this match
-    case _: VolatilityLevel | _: ThresholdLevel => true
-    case _                                      => false
+    case _: VolatilityLevel | _: ThresholdLevel | _: TrendLevel => true
+    case _                                                      => false
 
 object Condition {
   given Configuration = Configuration.default
@@ -86,40 +88,49 @@ object Condition {
   def priceCrossedLine(priceLine: Array[Double], otherLine: Array[Double], lineRole: ValueRole): Option[Condition] =
     crossingDirection(priceLine, otherLine).map(Condition.PriceCrossedLine(lineRole, _))
 
-  /** Detects a significant turn (peak or trough) in a time-series line. This method is more reliable than a simple slope change but has a
-    * lag of `lookback` periods.
+  /** Detects a confirmed turn (peak or trough) in a time-series line one period after the turn candle.
     *
     * @param line
     *   Values sorted from latest to earliest.
-    * @param lookback
-    *   The number of periods to look before and after the turn point for confirmation. A higher value means more reliability but more lag.
-    *   A common value is 2 or 3.
     * @return
-    *   An Option[Condition.TrendDirectionChange] if a significant turn was confirmed `lookback` periods ago, otherwise None.
+    *   An Option[Condition.TrendDirectionChange] if a turn was confirmed on the newest candle, otherwise None.
     */
-  def trendDirectionChange(line: Array[Double], lookback: Int = 1): Option[Condition] = {
-    require(lookback > 0, "lookback must be positive")
-    val windowSize = 2L * lookback + 1
-    if (line.length < windowSize) None
-    else {
-      val candidate = line(lookback)
-      var isPeak    = true
-      var isTrough  = true
-      var i         = 0
-      while (i < windowSize && (isPeak || isTrough)) {
-        if (i != lookback) {
-          isPeak = isPeak && line(i) < candidate
-          isTrough = isTrough && line(i) > candidate
-        }
-        i += 1
+  def trendDirectionChange(line: Array[Double]): Option[Condition] =
+    if line.length < 3 || !java.lang.Double.isFinite(line(1)) then None
+    else
+      val turn = line(1)
+      // A flat top or bottom (e.g. Kijun-Sen) counts as one turn, confirmed from its oldest candle.
+      var plateauEnd = 1
+      while plateauEnd + 1 < line.length && line(plateauEnd + 1) == turn do plateauEnd += 1
+
+      if plateauEnd + 1 >= line.length then None
+      else
+        val newest = line(0)
+        val before = line(plateauEnd + 1)
+        if newest < turn && before < turn then
+          Some(Condition.TrendDirectionChange(Direction.Upward, Direction.Downward, Some(trendLength(line, plateauEnd, Direction.Upward))))
+        else if newest > turn && before > turn then
+          Some(
+            Condition.TrendDirectionChange(Direction.Downward, Direction.Upward, Some(trendLength(line, plateauEnd, Direction.Downward)))
+          )
+        else None
+
+  /** The prevailing direction of a trend line when no turn occurred on the newest candle. Scans past equal values so flat plateaus retain
+    * the direction of the move that entered them.
+    *
+    * @param line
+    *   Values sorted from latest to earliest.
+    * @return
+    *   `None` when fewer than two finite values exist or all compared values are equal.
+    */
+  def trendLevel(line: Array[Double]): Option[Condition] =
+    if line.length < 2 || !java.lang.Double.isFinite(line(0)) then None
+    else
+      var i = 0
+      while i + 1 < line.length && java.lang.Double.isFinite(line(i + 1)) && line(i) == line(i + 1) do i += 1
+      Option.when(i + 1 < line.length && java.lang.Double.isFinite(line(i + 1))) {
+        Condition.TrendLevel(if line(i) > line(i + 1) then Direction.Upward else Direction.Downward)
       }
-      if (isPeak)
-        Some(Condition.TrendDirectionChange(Direction.Upward, Direction.Downward, Some(trendLength(line, lookback, Direction.Upward))))
-      else if (isTrough)
-        Some(Condition.TrendDirectionChange(Direction.Downward, Direction.Upward, Some(trendLength(line, lookback, Direction.Downward))))
-      else None
-    }
-  }
 
   private def trendLength(line: Array[Double], start: Int, direction: Direction): Int = {
     var i = start

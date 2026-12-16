@@ -17,10 +17,15 @@ final case class SignalBatch(
     // What changed on this candle, together with the levels that restate a reading on a candle where it did not change
     signals: List[Signal],
     // Readings the candle window was too short to produce. They are withdrawn rather than left at their last value.
-    unavailable: Set[IndicatorId] = Set.empty
+    unavailable: Set[IndicatorId] = Set.empty,
+    // Readings skipped because the market-data feed returned zero volume. Withdrawn just like short-window readings.
+    missingVolume: Set[IndicatorId] = Set.empty
 ):
   /** What happened on this candle, without the levels that every candle restates. */
   def events: List[Signal] = signals.filterNot(_.condition.isLevel)
+
+  /** All readings withdrawn on this candle, whether due to a short window or zero volume. */
+  def allUnavailable: Set[IndicatorId] = unavailable ++ missingVolume
 
 object SignalBatch:
   def unavailable(sources: Map[IndicatorId, Indicator], candles: Int): Set[IndicatorId] =

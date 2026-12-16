@@ -23,7 +23,7 @@ import currexx.core.trade.{
   TradeOrderPlacement
 }
 import currexx.domain.market.{CurrencyPair, Interval, OrderExecution, TradeOrder}
-import currexx.domain.signal.{Condition, Direction, ValueRole}
+import currexx.domain.signal.{Condition, Direction, Indicator, ValueRole, ValueSource, ValueTransformation}
 import currexx.domain.user.UserId
 import kirill5k.common.cats.Clock
 import kirill5k.common.cats.test.IOWordSpec
@@ -1097,6 +1097,89 @@ class MarketServiceSpec extends IOWordSpec {
           verify(stateRepo).find(Users.uid, Markets.gbpeur)
           verifyNoMoreInteractions(stateRepo)
           disp.submittedActions mustBe empty
+        }
+      }
+
+      "warn once with the true reason when readings are withdrawn for zero volume vs a short candle window" in {
+        val underlying        = summon[Logger[IO]]
+        val (stateRepo, disp) = mocks
+        val regime            = Indicator.VolatilityRegimeDetection(13, ValueTransformation.SMA(30))
+        val cmf               = Indicator.ValueTracking(ValueRole.Momentum, ValueSource.Close, ValueTransformation.CMF(20))
+        val regimeId          = regime.resolvedId.get
+        val cmfId             = cmf.resolvedId.get
+        val composite         = Indicator.compositeAllOf(regime, cmf)
+        val sources           = Map(regimeId -> regime, cmfId -> cmf)
+        val runtime           = Processing.signals(_ => IO.pure(currexx.core.settings.SignalSettings(List(composite))))
+        val initial           = Markets.state.copy(configRevision = Some(0L), interval = Some(Interval.H1), sources = sources)
+
+        (for
+          stateRef <- Ref.of[IO, MarketState](initial)
+          warnings <- Ref.of[IO, List[String]](Nil)
+          _ = when(stateRepo.find(Users.uid, Markets.gbpeur)).thenAnswer(_ => stateRef.get.map(Some(_)))
+          _ = when(stateRepo.save(any[MarketState])).thenAnswer { call =>
+            stateRef.set(call.getArgument[MarketState](0)).as(true)
+          }
+          logger = new Logger[IO]:
+            export underlying.{debug, error, info, trace}
+            def warn(message: => String): IO[Unit]               = warnings.update(_ :+ message)
+            def warn(t: Throwable)(message: => String): IO[Unit] = warn(message)
+          service <- MarketService.make[IO](stateRepo, disp, runtime)(using MonadThrow[IO], summon[Clock[IO]], logger)
+          t1 = Markets.ts
+          t2 = Markets.ts.plus(1.hour)
+          t3 = Markets.ts.plus(2.hours)
+          t4 = Markets.ts.plus(3.hours)
+          t5 = Markets.ts.plus(4.hours)
+          // Regime inside an All composite with a volume child withdrawn because of zero volume, NOT a short window.
+          zeroVolBatch = SignalBatch(
+            interval = Interval.H1,
+            revision = 0L,
+            candleTime = t1,
+            closureGap = None,
+            sources = sources,
+            signals = Nil,
+            missingVolume = Set(regimeId, cmfId)
+          )
+          _ <- service.processSignals(Users.uid, Markets.gbpeur, zeroVolBatch)
+          _ <- service.processSignals(Users.uid, Markets.gbpeur, zeroVolBatch.copy(candleTime = t2))
+          // Volume returns and regime is read again, clearing unreadable.
+          restoredBatch = SignalBatch(
+            interval = Interval.H1,
+            revision = 0L,
+            candleTime = t3,
+            closureGap = None,
+            sources = sources,
+            signals = List(
+              currexx.core.signal.Signal(
+                Users.uid,
+                Markets.gbpeur,
+                Interval.H1,
+                Condition.VolatilityLevel(currexx.domain.signal.VolatilityRegime.Low),
+                regime,
+                t3
+              )
+            )
+          )
+          _ <- service.processSignals(Users.uid, Markets.gbpeur, restoredBatch)
+          // Now the candle window itself is too short; warns once with the required candle count.
+          shortBatch = SignalBatch(
+            interval = Interval.H1,
+            revision = 0L,
+            candleTime = t4,
+            closureGap = None,
+            sources = sources,
+            signals = Nil,
+            unavailable = Set(regimeId)
+          )
+          _      <- service.processSignals(Users.uid, Markets.gbpeur, shortBatch)
+          _      <- service.processSignals(Users.uid, Markets.gbpeur, shortBatch.copy(candleTime = t5))
+          logged <- warnings.get
+        yield logged).asserting { messages =>
+          messages must have size 2
+          messages(0) must include("zero volume")
+          messages(0) must include(regimeId.value)
+          (messages(0) must not).include("too short")
+          messages(1) must include("too short")
+          messages(1) must include(s"at least ${regime.requiredCandles} candles")
         }
       }
 

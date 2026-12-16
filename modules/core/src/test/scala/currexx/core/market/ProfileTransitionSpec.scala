@@ -420,6 +420,64 @@ class ProfileTransitionSpec extends AnyWordSpec with Matchers with OptionValues:
     }
   }
 
+  "A trend in the profile transition" should {
+    def hours(n: Int): Instant                                 = time.plusSeconds(n * 3600L)
+    def level(dir: Direction, hour: Int): Signal               = signal(trend, Condition.TrendLevel(dir), hours(hour))
+    def candle(hour: Int, signals: Signal*): SignalBatch       = batch(signals.toList).copy(candleTime = hours(hour))
+    def changed(dir: Direction, current: MarketState): Boolean = fires(Rule.Condition.TrendChangedTo(dir), current)
+    val withoutTrend                                           = state.copy(
+      profile = MarketProfile(),
+      previousProfile = None
+    )
+
+    "read the trend from the first level without taking it as changed" in {
+      val first = ProfileTransition(withoutTrend, candle(1, level(Direction.Upward, 1)))
+      first.outcome mustBe ProfileTransition.Outcome.Changed
+      first.state.profile.trend() mustBe Some(Reading.Trend(Direction.Upward, hours(1)))
+      first.state.previousProfile.value.trend() mustBe None
+      fires(Rule.Condition.TrendIs(Direction.Upward), first.state) mustBe true
+      changed(Direction.Upward, first.state) mustBe false
+    }
+
+    "preserve confirmedAt when a level confirms the trend and update when it contradicts" in {
+      val known = ProfileTransition(withoutTrend, candle(1, level(Direction.Upward, 1))).state
+
+      val confirmed = ProfileTransition(known, candle(2, level(Direction.Upward, 2)))
+      confirmed.outcome mustBe ProfileTransition.Outcome.Unchanged
+      confirmed.state.profile.trend() mustBe Some(Reading.Trend(Direction.Upward, hours(1)))
+
+      val corrected = ProfileTransition(confirmed.state, candle(3, level(Direction.Downward, 3)))
+      corrected.outcome mustBe ProfileTransition.Outcome.Changed
+      corrected.state.profile.trend() mustBe Some(Reading.Trend(Direction.Downward, hours(3)))
+      changed(Direction.Downward, corrected.state) mustBe true
+    }
+
+    "withhold TrendChangedTo and its negation until the trend before it is known again after reconfiguration" in {
+      val trendId                                   = IndicatorId.Trend
+      val notChanged                                = Rule.Condition.Not(Rule.Condition.TrendChangedTo(Direction.Upward))
+      val faster                                    = Indicator.TrendChangeDetection(ValueSource.Close, VT.EMA(10))
+      def reconfigured(hour: Int, signals: Signal*) =
+        candle(hour, signals*).copy(revision = 3L, sources = sources.updated(trendId, faster))
+      def up(hour: Int): Signal = signal(faster, Condition.TrendLevel(Direction.Upward), hours(hour))
+
+      val dropped = ProfileTransition(state, reconfigured(1)).state
+      dropped.invalidated must contain(trendId)
+      changed(Direction.Upward, dropped) mustBe false
+      fires(notChanged, dropped) mustBe false
+
+      val first = ProfileTransition(dropped, reconfigured(2, up(2))).state
+      fires(Rule.Condition.TrendIs(Direction.Upward), first) mustBe true
+      changed(Direction.Upward, first) mustBe false
+      fires(notChanged, first) mustBe false
+
+      val update = signal(cmf, Condition.ValueUpdated(ValueRole.Momentum, BigDecimal("0.3")), hours(3))
+      val second = ProfileTransition(first, reconfigured(3, up(3), update)).state
+      second.invalidated mustBe empty
+      changed(Direction.Upward, second) mustBe false
+      fires(notChanged, second) mustBe true
+    }
+  }
+
   "A pending order in the profile transition" should {
     val exitGuard                                  = ExitGuard(NonEmptyList.one("43"), BigDecimal("1.23"))
     def pending(action: TradeAction): PendingOrder = action match

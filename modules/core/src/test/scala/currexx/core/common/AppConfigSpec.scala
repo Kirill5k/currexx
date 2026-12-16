@@ -4,6 +4,8 @@ import cats.effect.IO
 import config.AppConfig
 import kirill5k.common.cats.test.IOWordSpec
 
+import scala.concurrent.duration.*
+
 class AppConfigSpec extends IOWordSpec {
 
   System.setProperty("MONGO_HOST", "mongo")
@@ -25,11 +27,10 @@ class AppConfigSpec extends IOWordSpec {
         config.clients.ntfy.enabled mustBe false
         config.clients.ntfy.baseUri mustBe "https://ntfy.sh"
         config.clients.ntfy.topic mustBe ""
-        config.auth.passwordSalt.value mustBe "$2a$10$8K1p/a0dL1LXMIgoEDFrwO"
-        config.auth.passwordSalt.toString mustBe "<SECRET>"
         config.auth.jwt.alg mustBe "HS256"
         config.auth.jwt.secret.value mustBe "secret-key"
         config.auth.jwt.secret.toString mustBe "<SECRET>"
+        config.auth.jwt.ttl mustBe 30.days
       }
   }
 }

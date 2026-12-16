@@ -295,6 +295,56 @@ class OandaDataClientSpec extends Sttp4WordSpec {
         price mustBe PriceRange(1.18222, 1.18241, 1.18134, 1.18168, 10.0, Instant.parse("2026-02-06T21:00:00Z"))
       }
     }
+
+    "fetch fresh quotes on consecutive latestPrice calls without serving cached values" in {
+      given Clock[IO] = Clock.mock[IO](Instant.parse("2026-02-06T21:00:30Z"))
+
+      val calls                        = AtomicInteger(0)
+      def quote(close: String): String = s"""{
+        "instrument": "EUR_USD",
+        "granularity": "M1",
+        "candles": [{
+          "complete": false,
+          "volume": 10,
+          "time": "2026-02-06T21:00:00Z",
+          "mid": {"o": "1.18222", "h": "1.18241", "l": "1.18134", "c": "$close"}
+        }]
+      }"""
+
+      val testingBackend = fs2BackendStub.whenAnyRequest.thenRespond {
+        val n = calls.incrementAndGet()
+        ResponseStub.adjust(quote(if n == 1 then "1.18168" else "1.18210"))
+      }
+
+      val result = for
+        client <- makeClient(testingBackend)
+        first  <- client.latestPrice(pair)
+        second <- client.latestPrice(pair)
+      yield (first, second)
+
+      result.asserting { case (first, second) =>
+        first.close mustBe 1.18168
+        second.close mustBe 1.18210
+        calls.get mustBe 2
+      }
+    }
+
+    "fail immediately on non-retryable HTTP client errors without looping" in {
+      given Clock[IO] = Clock.mock[IO](Instant.parse("2026-02-06T22:00:00Z"))
+
+      val requests       = AtomicInteger(0)
+      val testingBackend = fs2BackendStub.whenAnyRequest.thenRespond {
+        requests.incrementAndGet()
+        ResponseStub.adjust("Bad Request", StatusCode.BadRequest)
+      }
+
+      val result = makeClient(testingBackend).flatMap(_.timeSeriesData(pair, Interval.H1, CandleCount.Default).attempt)
+
+      result.timeout(2.seconds).asserting { res =>
+        res mustBe Left(AppError.MarketDataUnavailable("oanda-data", "HTTP 400: Bad Request"))
+        requests.get mustBe 1
+      }
+    }
   }
 
   private def makeClient(

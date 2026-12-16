@@ -8,8 +8,8 @@ import currexx.domain.signal.{Boundary, Direction, IndicatorId, ValueRole, Volat
 import currexx.domain.types.EnumType
 import io.circe.{Codec, Decoder, Encoder}
 import io.circe.derivation.{Configuration, ConfiguredCodec}
-import kirill5k.common.syntax.time.*
 
+import java.time.Duration
 import scala.concurrent.duration.FiniteDuration
 
 /** Represents a complete, self-contained trading strategy.
@@ -162,15 +162,18 @@ object Rule extends JsonCodecs {
         val id                = of.getOrElse(IndicatorId.Trend)
         val currentDirection  = currentProfile.trend(id).map(_.direction)
         val previousDirection = previousProfile.trend(id).map(_.direction)
-        currentDirection.contains(direction) && previousDirection != currentDirection
+        // True if trend is in the specified direction now, and was known to be in a different direction before.
+        // A trend read for the first time has not changed: it may have been active before tracking started.
+        currentDirection.contains(direction) && previousDirection.exists(_ != direction)
 
       case Condition.TrendIs(direction, of) =>
         currentProfile.trend(of.getOrElse(IndicatorId.Trend)).exists(_.direction == direction)
 
       case Condition.TrendActiveFor(duration, of) =>
         currentProfile.trend(of.getOrElse(IndicatorId.Trend)).exists { trendState =>
-          val trendAge = trendState.confirmedAt.durationBetween(state.lastUpdatedAt)
-          trendAge.toNanos >= duration.toNanos
+          // Compare candle-time confirmedAt against the latest processed candle time rather than DB wall clock.
+          val referenceTime = state.lastTimeStateCandle.getOrElse(state.lastUpdatedAt)
+          Duration.between(trendState.confirmedAt, referenceTime).toNanos >= duration.toNanos
         }
 
       case Condition.CrossoverOccurred(direction, of) =>
@@ -219,8 +222,8 @@ object Rule extends JsonCodecs {
 
       case Condition.PositionOpenFor(duration) =>
         state.currentPosition.exists { pos =>
-          val positionAge = pos.openedAt.durationBetween(state.lastUpdatedAt)
-          positionAge.toNanos >= duration.toNanos
+          // Deliberately compares wall-clock fill time against state.lastUpdatedAt rather than candle time (unlike TrendActiveFor).
+          Duration.between(pos.openedAt, state.lastUpdatedAt).toNanos >= duration.toNanos
         }
 
       case Condition.VelocityIs(direction, of) =>

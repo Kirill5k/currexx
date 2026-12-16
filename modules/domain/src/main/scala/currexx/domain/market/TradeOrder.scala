@@ -50,7 +50,6 @@ final case class OpenedTradeOrder(
     currencyPair: CurrencyPair,
     position: TradeOrder.Position,
     openPrice: BigDecimal,
-    currentPrice: BigDecimal,
     volume: BigDecimal,
     profit: BigDecimal,
     // The broker's trades that make up the position, which tell it apart from a later one on the same pair.

@@ -44,11 +44,11 @@ class SignalDetectorSpec extends AnyWordSpec with Matchers {
         )
       }
 
-      "not do anything when trend hasn't changed" in {
+      "report the trend direction as a level when trend hasn't changed" in {
         val timeSeriesData = Markets.timeSeriesData.copy(prices = Markets.priceRanges.drop(2))
         val signal         = SignalDetector.pure.detect(Users.uid, timeSeriesData)(indicator)
 
-        signal mustBe Nil
+        signal mustBe List(expectedSignal(timeSeriesData, indicator, Condition.TrendLevel(Direction.Downward)))
       }
     }
 
@@ -130,12 +130,15 @@ class SignalDetectorSpec extends AnyWordSpec with Matchers {
 
       }
 
-      "return only the level when the indicators did not all fire" in {
+      "return only the levels when the indicators did not all fire" in {
         val timeSeriesData = Markets.timeSeriesData.copy(prices = Markets.priceRanges.drop(2))
         val signal         = SignalDetector.pure.detect(Users.uid, timeSeriesData)(indicator)
 
-        signal.map(_.condition) mustBe List(Condition.ThresholdLevel(BigDecimal(11.473855323760734), Some(Boundary.Lower)))
-        signal.map(_.triggeredBy) mustBe indicator.leaves.take(1)
+        signal.map(_.condition) mustBe List(
+          Condition.ThresholdLevel(BigDecimal(11.473855323760734), Some(Boundary.Lower)),
+          Condition.TrendLevel(Direction.Downward)
+        )
+        signal.map(_.triggeredBy) mustBe indicator.leaves
       }
 
       "hold a crossing back when another indicator did not fire" in {
@@ -143,7 +146,9 @@ class SignalDetectorSpec extends AnyWordSpec with Matchers {
         SignalDetector.pure.detect(Users.uid, timeSeriesData)(indicator.leaves.head).map(_.condition) mustBe List(
           Condition.ThresholdCrossing(20d, BigDecimal(32.868467410452254), Direction.Upward, Boundary.Lower)
         )
-        SignalDetector.pure.detect(Users.uid, timeSeriesData)(indicator) mustBe Nil
+        SignalDetector.pure.detect(Users.uid, timeSeriesData)(indicator).map(_.condition) mustBe List(
+          Condition.TrendLevel(Direction.Downward)
+        )
       }
     }
 
@@ -158,9 +163,10 @@ class SignalDetectorSpec extends AnyWordSpec with Matchers {
         val signal         = SignalDetector.pure.detect(Users.uid, timeSeriesData)(indicator)
 
         signal.map(_.condition) mustBe List(
-          Condition.ThresholdCrossing(20d, BigDecimal(32.868467410452254), Direction.Upward, Boundary.Lower)
+          Condition.ThresholdCrossing(20d, BigDecimal(32.868467410452254), Direction.Upward, Boundary.Lower),
+          Condition.TrendLevel(Direction.Downward)
         )
-        signal.map(_.triggeredBy) mustBe indicator.leaves.take(1)
+        signal.map(_.triggeredBy) mustBe indicator.leaves
 
       }
     }
@@ -430,8 +436,15 @@ class SignalDetectorSpec extends AnyWordSpec with Matchers {
           List(expectedSignal(data, indicator, Condition.TrendDirectionChange(from, to, Some(duration))))
       }
       List(List(4.0, 3.0), List(4.0, 4.0, 3.0)).foreach { closes =>
-        SignalDetector.pure.detect(Users.uid, dataFor(closes))(indicator) mustBe Nil
+        val data = dataFor(closes)
+        SignalDetector.pure.detect(Users.uid, data)(indicator) mustBe
+          List(expectedSignal(data, indicator, Condition.TrendLevel(Direction.Upward)))
       }
+      // Step-like lines (e.g. Kijun-Sen) reverse across an equal-value plateau.
+      val plateauReversal = dataFor(List(4.0, 5.0, 5.0, 3.0))
+      SignalDetector.pure.detect(Users.uid, plateauReversal)(indicator) mustBe
+        List(expectedSignal(plateauReversal, indicator, Condition.TrendDirectionChange(Direction.Upward, Direction.Downward, Some(2))))
+      SignalDetector.pure.detect(Users.uid, dataFor(List(3.0, 3.0, 3.0)))(indicator) mustBe Nil
     }
   }
 

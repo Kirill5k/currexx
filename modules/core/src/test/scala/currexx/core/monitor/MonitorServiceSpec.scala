@@ -23,27 +23,49 @@ class MonitorServiceSpec extends IOWordSpec {
     given Clock[IO] = Clock.mock[IO](now)
 
     "update" should {
-      "update monitor properties in the db" in {
+      "update active monitor properties in the db and reschedule from the persisted monitor" in {
         val (repo, disp) = mocks
-        when(repo.update(any[Monitor])).thenReturnIO(Monitors.marketData)
+        val updateReq    = Monitors.updateMarketData()
+        when(repo.update(any[UpdateMonitor])).thenReturnIO(Monitors.marketData)
 
         val result = for
           svc <- MonitorService.make[IO](repo, disp)
-          res <- svc.update(Monitors.marketData)
+          res <- svc.update(updateReq)
         yield res
 
         result.asserting { res =>
-          verify(repo).update(Monitors.marketData)
-          disp.submittedActions mustBe empty
+          verify(repo).update(updateReq)
+          disp.submittedActions mustBe List(Action.ScheduleMonitor(Users.uid, Monitors.mid, 2.hours, 1L))
           res mustBe ()
+        }
+      }
+
+      "update inactive monitor without rescheduling and invalidate previous generation" in {
+        val (repo, disp) = mocks
+        val inactiveReq  = Monitors.updateMarketData(active = false)
+        val inactive     = Monitors.marketData.copy(active = false)
+        when(repo.create(any[CreateMonitor])).thenReturnIO(Monitors.marketData)
+        when(repo.update(any[UpdateMonitor])).thenReturnIO(inactive)
+
+        val result = for
+          svc <- MonitorService.make[IO](repo, disp)
+          _   <- svc.create(Monitors.createMarketData())
+          _   <- svc.update(inactiveReq)
+          _   <- svc.runScheduled(Users.uid, Monitors.mid, 1L)
+        yield ()
+
+        result.asserting { _ =>
+          verify(repo).update(inactiveReq)
+          verify(repo, never).find(any[UserId], any[MonitorId])
+          disp.submittedActions mustBe List(Action.ScheduleMonitor(Users.uid, Monitors.mid, 2.hours, 1L))
         }
       }
     }
 
     "resume" should {
-      "set active to true" in {
+      "set active to true and reschedule monitor" in {
         val (repo, disp) = mocks
-        when(repo.activate(any[UserId], any[MonitorId], any[Boolean])).thenReturn(IO.unit)
+        when(repo.activate(any[UserId], any[MonitorId], any[Boolean])).thenReturnIO(Monitors.marketData)
 
         val result = for
           svc <- MonitorService.make[IO](repo, disp)
@@ -52,24 +74,28 @@ class MonitorServiceSpec extends IOWordSpec {
 
         result.asserting { res =>
           verify(repo).activate(Users.uid, Monitors.mid, true)
-          disp.submittedActions mustBe empty
+          disp.submittedActions mustBe List(Action.ScheduleMonitor(Users.uid, Monitors.mid, 2.hours, 1L))
           res mustBe ()
         }
       }
     }
 
     "pause" should {
-      "set active to false" in {
+      "set active to false and cancel superseded triggers" in {
         val (repo, disp) = mocks
+        when(repo.create(any[CreateMonitor])).thenReturnIO(Monitors.marketData)
         when(repo.activate(any[UserId], any[MonitorId], any[Boolean])).thenReturnIO(Monitors.marketData)
 
         val result = for
           svc <- MonitorService.make[IO](repo, disp)
+          _   <- svc.create(Monitors.createMarketData())
           res <- svc.pause(Users.uid, Monitors.mid)
+          _   <- svc.runScheduled(Users.uid, Monitors.mid, 1L)
         yield res
 
         result.asserting { res =>
           verify(repo).activate(Users.uid, Monitors.mid, false)
+          verify(repo, never).find(any[UserId], any[MonitorId])
           res mustBe ()
         }
       }
@@ -87,7 +113,7 @@ class MonitorServiceSpec extends IOWordSpec {
 
         result.asserting { mid =>
           verify(repo).create(Monitors.createMarketData())
-          disp.submittedActions mustBe List(Action.ScheduleMonitor(Users.uid, Monitors.mid, 0.seconds))
+          disp.submittedActions mustBe List(Action.ScheduleMonitor(Users.uid, Monitors.mid, 0.seconds, 1L))
           mid mustBe Monitors.mid
         }
       }
@@ -123,7 +149,7 @@ class MonitorServiceSpec extends IOWordSpec {
 
         result.asserting { res =>
           verify(repo).stream
-          disp.submittedActions mustBe List(Action.ScheduleMonitor(Users.uid, Monitors.mid, 0.seconds))
+          disp.submittedActions mustBe List(Action.ScheduleMonitor(Users.uid, Monitors.mid, 0.seconds, 1L))
           res mustBe ()
         }
       }
@@ -139,7 +165,7 @@ class MonitorServiceSpec extends IOWordSpec {
 
         result.asserting { res =>
           verify(repo).stream
-          disp.submittedActions mustBe List(Action.ScheduleMonitor(Users.uid, Monitors.mid, 0.seconds))
+          disp.submittedActions mustBe List(Action.ScheduleMonitor(Users.uid, Monitors.mid, 0.seconds, 1L))
           res mustBe ()
         }
       }
@@ -155,36 +181,144 @@ class MonitorServiceSpec extends IOWordSpec {
 
         result.asserting { res =>
           verify(repo).stream
-          disp.submittedActions mustBe List(Action.ScheduleMonitor(Users.uid, Monitors.mid, 2.hours))
+          disp.submittedActions mustBe List(Action.ScheduleMonitor(Users.uid, Monitors.mid, 2.hours, 1L))
+          res mustBe ()
+        }
+      }
+      "skip inactive monitors when rescheduling all" in {
+        val (repo, disp) = mocks
+        when(repo.stream).thenReturn(Stream(Monitors.marketData.copy(active = false)))
+
+        val result = for
+          svc <- MonitorService.make[IO](repo, disp)
+          res <- svc.rescheduleAll
+        yield res
+
+        result.asserting { res =>
+          verify(repo).stream
+          disp.submittedActions mustBe empty
+          res mustBe ()
+        }
+      }
+    }
+
+    "runScheduled" should {
+      "submit assert profit action for active monitor and reschedule next generation for a full period from run time" in {
+        val (repo, disp) = mocks
+        when(repo.stream).thenReturn(Stream(Monitors.profit))
+        when(repo.find(any[UserId], any[MonitorId])).thenReturnIO(Monitors.profit)
+        when(repo.updateQueriedTimestamp(any[UserId], any[MonitorId])).thenReturn(IO.unit)
+
+        val result = for
+          svc <- MonitorService.make[IO](repo, disp)
+          _   <- svc.rescheduleAll
+          res <- svc.runScheduled(Users.uid, Monitors.mid, 1L)
+        yield res
+
+        result.asserting { res =>
+          verify(repo).stream
+          verify(repo).find(Users.uid, Monitors.mid)
+          verify(repo).updateQueriedTimestamp(Users.uid, Monitors.mid)
+          verifyNoMoreInteractions(repo)
+          disp.submittedActions mustBe List(
+            Action.ScheduleMonitor(Users.uid, Monitors.mid, 2.hours, 1L),
+            Action.AssertProfit(Users.uid, NonEmptyList.of(Markets.gbpeur), Monitors.profit.limits),
+            Action.ScheduleMonitor(Users.uid, Monitors.mid, 3.hours, 2L)
+          )
+          res mustBe ()
+        }
+      }
+
+      "ignore superseded generation triggers and advance generation on active trigger without double-running periodic schedules" in {
+        val (repo, disp) = mocks
+        val updateReq    = Monitors.updateMarketData(schedule = Schedule.Periodic(1.hour))
+        val updated      = Monitors.marketData.copy(schedule = Schedule.Periodic(1.hour), lastQueriedAt = None)
+        when(repo.create(any[CreateMonitor])).thenReturnIO(Monitors.marketData)
+        when(repo.update(any[UpdateMonitor])).thenReturnIO(updated)
+        when(repo.find(any[UserId], any[MonitorId])).thenReturnIO(updated)
+        when(repo.updateQueriedTimestamp(any[UserId], any[MonitorId])).thenReturnIO(updated)
+
+        val result = for
+          svc <- MonitorService.make[IO](repo, disp)
+          _   <- svc.create(Monitors.createMarketData())
+          _   <- svc.update(updateReq)
+          _   <- svc.runScheduled(Users.uid, Monitors.mid, 1L)
+          _   <- svc.runScheduled(Users.uid, Monitors.mid, 2L)
+        yield ()
+
+        result.asserting { _ =>
+          verify(repo, times(1)).find(Users.uid, Monitors.mid)
+          disp.submittedActions mustBe List(
+            Action.ScheduleMonitor(Users.uid, Monitors.mid, 2.hours, 1L),
+            Action.ScheduleMonitor(Users.uid, Monitors.mid, 0.seconds, 2L),
+            Action.FetchMarketData(Users.uid, updated.currencyPairs, updated.interval, updated.candleCount),
+            Action.ScheduleMonitor(Users.uid, Monitors.mid, 1.hour, 3L)
+          )
+        }
+      }
+
+      "reschedule a periodic monitor with stale lastQueriedAt for a full period rather than zero delay" in {
+        val (repo, disp) = mocks
+        val stale        = Monitors.profit.copy(
+          schedule = Schedule.Periodic(15.minutes),
+          lastQueriedAt = Some(now.minusSeconds(1.hour.toSeconds))
+        )
+        when(repo.stream).thenReturn(Stream(stale))
+        when(repo.find(Users.uid, Monitors.mid)).thenReturnIO(stale)
+        when(repo.updateQueriedTimestamp(Users.uid, Monitors.mid)).thenReturn(IO.unit)
+
+        val result = for
+          svc <- MonitorService.make[IO](repo, disp)
+          _   <- svc.rescheduleAll
+          _   <- svc.runScheduled(Users.uid, Monitors.mid, 1L)
+        yield ()
+
+        result.asserting { _ =>
+          disp.submittedActions mustBe List(
+            Action.ScheduleMonitor(Users.uid, Monitors.mid, 0.seconds, 1L),
+            Action.AssertProfit(Users.uid, NonEmptyList.of(Markets.gbpeur), stale.limits),
+            Action.ScheduleMonitor(Users.uid, Monitors.mid, 15.minutes, 2L)
+          )
+        }
+      }
+
+      "ignore triggers for an unknown monitor generation" in {
+        val (repo, disp) = mocks
+
+        val result = for
+          svc <- MonitorService.make[IO](repo, disp)
+          _   <- svc.runScheduled(Users.uid, Monitors.mid, 1L)
+        yield ()
+
+        result.asserting { _ =>
+          verifyNoInteractions(repo)
+          disp.submittedActions mustBe empty
+        }
+      }
+
+      "not submit actions or reschedule for inactive monitor" in {
+        val (repo, disp) = mocks
+        when(repo.stream).thenReturn(Stream(Monitors.marketData))
+        when(repo.find(any[UserId], any[MonitorId])).thenReturnIO(Monitors.marketData.copy(active = false))
+
+        val result = for
+          svc <- MonitorService.make[IO](repo, disp)
+          _   <- svc.rescheduleAll
+          res <- svc.runScheduled(Users.uid, Monitors.mid, 1L)
+        yield res
+
+        result.asserting { res =>
+          verify(repo).stream
+          verify(repo).find(Users.uid, Monitors.mid)
+          verifyNoMoreInteractions(repo)
+          disp.submittedActions mustBe List(Action.ScheduleMonitor(Users.uid, Monitors.mid, 2.hours, 1L))
           res mustBe ()
         }
       }
     }
 
     "triggerMonitor" should {
-      "submit assert profit action for active monitor" in {
-        val (repo, disp) = mocks
-        when(repo.find(any[UserId], any[MonitorId])).thenReturnIO(Monitors.profit)
-        when(repo.updateQueriedTimestamp(any[UserId], any[MonitorId])).thenReturn(IO.unit)
-
-        val result = for
-          svc <- MonitorService.make[IO](repo, disp)
-          res <- svc.triggerMonitor(Users.uid, Monitors.mid)
-        yield res
-
-        result.asserting { res =>
-          verify(repo).find(Users.uid, Monitors.mid)
-          verify(repo).updateQueriedTimestamp(Users.uid, Monitors.mid)
-          verifyNoMoreInteractions(repo)
-          disp.submittedActions mustBe List(
-            Action.AssertProfit(Users.uid, NonEmptyList.of(Markets.gbpeur), Monitors.profit.limits),
-            Action.ScheduleMonitor(Users.uid, Monitors.mid, 2.hours)
-          )
-          res mustBe ()
-        }
-      }
-
-      "not reschedule monitor in case of manual query" in {
+      "submit action without rescheduling on manual query" in {
         val (repo, disp) = mocks
         val count        = CandleCount.from(250).toOption.get
         when(repo.find(any[UserId], any[MonitorId])).thenReturnIO(Monitors.marketData.copy(candleCount = count))
@@ -192,7 +326,7 @@ class MonitorServiceSpec extends IOWordSpec {
 
         val result = for
           svc <- MonitorService.make[IO](repo, disp)
-          res <- svc.triggerMonitor(Users.uid, Monitors.mid, true)
+          res <- svc.triggerMonitor(Users.uid, Monitors.mid)
         yield res
 
         result.asserting { res =>
@@ -204,7 +338,7 @@ class MonitorServiceSpec extends IOWordSpec {
         }
       }
 
-      "not submit fetch market data and assert profit actions for inactive monitor" in {
+      "not submit actions for inactive monitor" in {
         val (repo, disp) = mocks
         when(repo.find(any[UserId], any[MonitorId])).thenReturnIO(Monitors.marketData.copy(active = false))
 
@@ -216,7 +350,7 @@ class MonitorServiceSpec extends IOWordSpec {
         result.asserting { res =>
           verify(repo).find(Users.uid, Monitors.mid)
           verifyNoMoreInteractions(repo)
-          disp.submittedActions mustBe List(Action.ScheduleMonitor(Users.uid, Monitors.mid, 2.hours))
+          disp.submittedActions mustBe empty
           res mustBe ()
         }
       }

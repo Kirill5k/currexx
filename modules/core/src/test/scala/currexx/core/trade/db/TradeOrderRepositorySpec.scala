@@ -20,15 +20,22 @@ class TradeOrderRepositorySpec extends MongoSpec {
 
   "A TradeOrderRepository" when {
     "save" should {
-      "store order in the repository" in withEmbeddedMongoDb { db =>
+      "store order in the repository without persisting broker apiKey" in withEmbeddedMongoDb { db =>
         val result = for
-          repo <- TradeOrderRepository.make(db)
-          _    <- repo.save(Trades.order)
-          _    <- repo.save(Trades.order.copy(time = Trades.ts.minusSeconds(100)))
-          res  <- repo.getAll(Users.uid, emptySearchParams)
-        yield res
+          repo       <- TradeOrderRepository.make(db)
+          _          <- repo.save(Trades.order)
+          _          <- repo.save(Trades.order.copy(time = Trades.ts.minusSeconds(100)))
+          collection <- db.getCollection(Repository.Collection.TradeOrders)
+          rawDocs    <- collection.find.all
+          res        <- repo.getAll(Users.uid, emptySearchParams)
+        yield (rawDocs, res)
 
-        result.map(_ mustBe List(Trades.order, Trades.order.copy(time = Trades.ts.minusSeconds(100))))
+        result.map { case (rawDocs, res) =>
+          rawDocs.foreach { doc =>
+            doc.getDocument("broker").exists(_.contains("apiKey")) mustBe false
+          }
+          res mustBe List(Trades.order, Trades.order.copy(time = Trades.ts.minusSeconds(100)))
+        }
       }
 
       "store the order's executions" in withEmbeddedMongoDb { db =>
@@ -42,12 +49,12 @@ class TradeOrderRepositorySpec extends MongoSpec {
         result.map(_ mustBe List(order))
       }
 
-      "read orders stored before executions were recorded" in withEmbeddedMongoDb { db =>
+      "read orders stored before executions were recorded and with legacy broker apiKey" in withEmbeddedMongoDb { db =>
         val result = for
           repo       <- TradeOrderRepository.make(db)
           _          <- repo.save(Trades.order)
           collection <- db.getCollection(Repository.Collection.TradeOrders)
-          _          <- collection.updateMany(Filter.empty, Update.unset("executions"))
+          _          <- collection.updateMany(Filter.empty, Update.unset("executions").set("broker.apiKey", "legacy-secret"))
           res        <- repo.getAll(Users.uid, emptySearchParams)
         yield res
 

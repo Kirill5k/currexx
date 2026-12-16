@@ -233,4 +233,23 @@ class IndicatorSpec extends AnyWordSpec with Matchers {
       Indicator.TrendChangeDetection(ValueSource.Close, ValueTransformation.SMA(200)).requiredCandles mustBe 0
     }
   }
+
+  "Indicator.requiresVolume" should {
+    "identify CMF directly, inside sequences, named wrappers and composites" in {
+      val cmf = Indicator.ValueTracking(ValueRole.Momentum, ValueSource.Close, ValueTransformation.CMF(20))
+      val seq = Indicator.ValueTracking(
+        ValueRole.Momentum,
+        ValueSource.Close,
+        ValueTransformation.sequenced(ValueTransformation.CMF(20), ValueTransformation.SMA(3))
+      )
+      val rsi = Indicator.ValueTracking(ValueRole.Momentum, ValueSource.Close, ValueTransformation.RSI(14))
+
+      cmf.requiresVolume mustBe true
+      seq.requiresVolume mustBe true
+      Indicator.Named(IndicatorId("flow"), cmf).requiresVolume mustBe true
+      Indicator.compositeAnyOf(rsi, cmf).requiresVolume mustBe true
+      rsi.requiresVolume mustBe false
+      Indicator.TrendChangeDetection(ValueSource.Close, ValueTransformation.EMA(20)).requiresVolume mustBe false
+    }
+  }
 }

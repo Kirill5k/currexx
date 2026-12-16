@@ -10,6 +10,7 @@ class MonitorSchemaSpec extends AnyWordSpec with Matchers with TapirSchema {
     "describe candleCount as an optional integer with the supported bounds" in {
       val schemas: List[Schema[?]] = List(
         Schema.derived[MonitorController.CreateMonitorRequest.MarketData],
+        Schema.derived[MonitorController.UpdateMonitorRequest.MarketData],
         Schema.derived[MonitorController.MonitorView.MarketData]
       )
 

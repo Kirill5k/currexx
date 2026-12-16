@@ -29,6 +29,10 @@ object errors {
     // The caller can retry after rechecking the order's preconditions.
     final case class BrokerUnavailable(message: String) extends AppError
 
+    // A market-data feed failed to return candles or a quote; distinct from a broker rejection (ClientFailure).
+    final case class MarketDataUnavailable(source: String, error: String) extends AppError:
+      override val message: String = s"Market data unavailable from $source: $error"
+
     // The broker may have accepted the order. Submitting it again could duplicate a trade.
     final case class OrderOutcomeUnknown(message: String) extends AppError
 

@@ -46,18 +46,18 @@ final private class LiveActionProcessor[F[_]](
 
     (waited *> processAction(act)).handleErrorWith { error =>
       (act, error) match
-        case (retry: Action.RetryPendingOrder, _)              => handleRetryFailure(retry, error)
-        case _ if keepsPendingOrder(act) && isRetryable(error) =>
+        case (retry: Action.RetryPendingOrder, _)         => handleRetryFailure(retry, error)
+        case _ if isPersistent(act) && isRetryable(error) =>
           val message = s"failed to process ${act.logName} after $retries retries, it is repeated until it succeeds"
           // Reported where any other action would be given up, and then about once an hour
           val isReportDue = retries == MaxRetries || PendingOrder.isWarningDue(retries - MaxRetries)
           (if isReportDue then logger.error(error)(message) else logger.info(error)(message)) *>
             dispatcher.dispatch(Action.Retried(act, retries + 1))
-        case _ if keepsPendingOrder(act) =>
+        case _ if isPersistent(act) =>
           logger.error(error)(s"failed to process ${act.logName}: non-retryable domain error")
-        case (_, _: AppError.BrokerUnavailable) if retries < MaxRetries =>
+        case (_, _: AppError.BrokerUnavailable | _: AppError.MarketDataUnavailable) if retries < MaxRetries =>
           dispatcher.dispatch(Action.Retried(act, retries + 1))
-        case (_, _: AppError.BrokerUnavailable) =>
+        case (_, _: AppError.BrokerUnavailable | _: AppError.MarketDataUnavailable) =>
           logger.error(error)(s"failed to process ${act.logName} after $MaxRetries retries")
         case (Action.ProcessMarketStateUpdate(uid, cp), _: AppError.OrderOutcomeUnknown) =>
           logger.error(error)(s"could not verify the entry for $uid/$cp; check the broker position manually before resubmitting")
@@ -77,30 +77,32 @@ final private class LiveActionProcessor[F[_]](
       dispatcher.dispatch(retry.copy(attempt = attempt + 1))
 
   private def isRetryable(error: Throwable): Boolean = error match
-    case _: AppError.BrokerUnavailable | _: AppError.AccessDenied => true
-    case _: AppError                                              => false
-    case _                                                        => true
+    case _: AppError.BrokerUnavailable | _: AppError.MarketDataUnavailable | _: AppError.AccessDenied => true
+    case _: AppError                                                                                  => false
+    case _                                                                                            => true
 
-  // Nothing else stores, settles or resumes a pending order, so an action that does is repeated until it succeeds:
-  // giving it up would leave an exit that is never sent again, or a stored order that blocks its pair with no retries.
-  private def keepsPendingOrder(action: Action): Boolean = action match
+  // Actions whose loss would stall a pending order or permanently drop a monitor schedule are repeated until they succeed.
+  private def isPersistent(action: Action): Boolean = action match
     case _: Action.StorePendingOrder                               => true
     case _: Action.ResumePendingOrder | Action.ResumePendingOrders => true
     case Action.ProcessTradeOrderPlacement(_, settlement)          => settlement.keepsPendingOrder
+    case _: Action.TriggerMonitor | Action.RescheduleAllMonitors   => true
     case _                                                         => false
 
   // Doubles from 2 seconds. An action that is never given up waits no longer than a pending order does between its attempts.
   private def retryDelay(action: Action, attempt: Int): FiniteDuration =
-    val longest = if keepsPendingOrder(action) then PendingOrder.MaxRetryDelay else 1.hour
+    val longest = if isPersistent(action) then PendingOrder.MaxRetryDelay else 1.hour
     math.min(scala.math.pow(2, attempt).toLong, longest.toSeconds).seconds
 
   private def processAction(action: Action): F[Unit] = action match
     case Action.RescheduleAllMonitors =>
       logger.info("rescheduling all monitors") *>
         monitorService.rescheduleAll
-    case Action.ScheduleMonitor(uid, mid, period) =>
-      F.sleep(period) *> logger.info(s"triggering monitor $uid/$mid") *>
-        monitorService.triggerMonitor(uid, mid)
+    case Action.ScheduleMonitor(uid, mid, period, generation) =>
+      F.sleep(period) *> dispatcher.dispatch(Action.TriggerMonitor(uid, mid, generation))
+    case Action.TriggerMonitor(uid, mid, generation) =>
+      logger.info(s"triggering monitor $uid/$mid") *>
+        monitorService.runScheduled(uid, mid, generation)
     case Action.FetchMarketData(uid, cps, interval, candleCount) =>
       logger.info(s"fetching market data for $uid/${cps.toList.mkString("[", ",", "]")}") *>
         tradeService.fetchMarketData(uid, cps, interval, candleCount)

@@ -69,7 +69,7 @@ final private class LiveMarketService[F[_]](
           // A delayed close cannot clear a new position, including a flip whose target side is already open.
           val position = state.currentPosition.filter(p => p.openedAt.isAfter(top.time) || p.position == entry.entry.side)
           val pending  = state.pendingOrder.filterNot { held =>
-            requestedAt.contains(held.requestedAt) && held.account == top.broker.account && (held match
+            requestedAt.contains(held.requestedAt) && held.account == top.broker && (held match
               case PendingOrder.Flip(_, _, _, flipEntry) => flipEntry.side == entry.entry.side
               // A candle update may have reduced the original flip to a close before the exit completed.
               case _: PendingOrder.Close => entry.validFor(state.lastTimeStateCandle, state.configRevision).isEmpty
@@ -85,7 +85,7 @@ final private class LiveMarketService[F[_]](
             case _: TradeOrder.Exit      => state.currentPosition.filter(_.openedAt.isAfter(top.time))
           val pending = other match
             case PendingSettlement.Settled(requestedAt) =>
-              state.pendingOrder.filterNot(held => held.requestedAt == requestedAt && held.account == top.broker.account)
+              state.pendingOrder.filterNot(held => held.requestedAt == requestedAt && held.account == top.broker)
             case PendingSettlement.Direct | _: PendingSettlement.PartialFlip => state.pendingOrder
           state.copy(currentPosition = position, pendingOrder = pending) -> None
     }
@@ -225,15 +225,29 @@ final private class LiveMarketService[F[_]](
           ))
     })
 
-  // Logged once, on the first candle whose window is too short for the reading: until it is read again its rules stay silent, which
+  // Logged once, on the first candle where a reading cannot be produced: until it is read again its rules stay silent, which
   // nothing else reports.
   private def warnOfWithdrawnReadings(uid: UserId, cp: CurrencyPair, batch: SignalBatch, withdrawn: Set[IndicatorId]): F[Unit] =
-    withdrawn.flatMap(batch.sources.get).map(_.requiredCandles).maxOption.traverse_ { required =>
+    val tooShort = withdrawn
+      .intersect(batch.unavailable)
+      .toList
+      .flatMap(id => batch.sources.get(id).map(_.requiredCandles).filter(_ > 0).map(id -> _))
+    val noVolume  = withdrawn.intersect(batch.missingVolume)
+    val warnShort = tooShort.map(_._2).maxOption.traverse_ { required =>
+      val names = tooShort.map(_._1.value).sorted.mkString(", ")
       logger.warn(
-        s"the candle window for $uid/$cp at ${batch.candleTime} is too short to read ${withdrawn.map(_.value).toList.sorted.mkString(", ")}. " +
+        s"the candle window for $uid/$cp at ${batch.candleTime} is too short to read $names. " +
           s"Rules that read it will not fire until the monitor requests at least $required candles"
       )
     }
+    val warnVolume = F.whenA(noVolume.nonEmpty) {
+      val names = noVolume.map(_.value).toList.sorted.mkString(", ")
+      logger.warn(
+        s"zero volume for $uid/$cp at ${batch.candleTime} prevented reading $names. " +
+          "Rules that read it will not fire until volume returns"
+      )
+    }
+    warnShort >> warnVolume
 
   // Returns Some(state) whenever `f` returns Some, even if the state is unchanged (skips saving without losing the caller's follow-up,
   // e.g. `resumePendingOrder` still dispatches retries when a pure Close needs no modification). Returns None only when `f` returns None.

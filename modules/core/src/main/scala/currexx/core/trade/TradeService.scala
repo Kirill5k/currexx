@@ -57,13 +57,13 @@ final private class LiveTradeService[F[_]](
     private val marketDataClient: MarketDataClient[F],
     private val dispatcher: ActionDispatcher[F],
     private val runtime: StrategyRuntime[F],
-    private val tradeMutex: KeyedMutex[F, (UserId, CurrencyPair)]
+    private val tradeMutex: KeyedMutex[F, (UserId, CurrencyPair)],
+    private val quoteTimeout: FiniteDuration
 )(using
     F: Temporal[F],
     clock: Clock[F],
     logger: Logger[F]
 ) extends TradeService[F] {
-  private val QuoteTimeout = 10.seconds
 
   private enum PublishMode:
     case Publish(pending: PendingSettlement)
@@ -99,6 +99,7 @@ final private class LiveTradeService[F[_]](
         .timeSeriesData(cp, interval, candleCount)
         .map(Action.ProcessMarketData(uid, _))
         .flatMap(dispatcher.dispatch)
+        .handleErrorWith(error => logger.warn(error)(s"failed to fetch market data for $uid/$cp ($interval)"))
     }
 
   // The processor locks rule evaluation and retries before reading state. Direct submissions take the same lock here.
@@ -111,7 +112,7 @@ final private class LiveTradeService[F[_]](
       ts          <- runtime.loadTradeSettings(uid)
       open        <- if closePendingOrders then findOpenOrder(uid, order.currencyPair) else F.pure(None)
       closeStatus <- open.fold(F.pure(OrderPlacementStatus.NoPosition)) { _ =>
-        exitPlacement(uid, order.currencyPair, ts.broker).flatMap(submitDirectOrder).map(_.status)
+        exitPlacement(uid, order.currencyPair, ts.broker).flatMap(submitDirectOrder(ts.broker, _)).map(_.status)
       }
       _ <- F.raiseUnless(closeStatus.canOpenAfterClose) {
         val reason = closeStatus match
@@ -121,7 +122,7 @@ final private class LiveTradeService[F[_]](
         AppError.OrderPlacementBlocked(order.currencyPair, reason)
       }
       time   <- clock.now
-      result <- submitDirectOrder(TradeOrderPlacement(uid, order, ts.broker, time))
+      result <- submitDirectOrder(ts.broker, TradeOrderPlacement(uid, order, ts.broker.account, time))
       _      <- result.status match
         case OrderPlacementStatus.Cancelled(reason) => AppError.OrderPlacementCancelled(order.currencyPair, reason).raiseError
         case OrderPlacementStatus.MarketClosed      => AppError.OrderPlacementCancelled(order.currencyPair, "market is closed").raiseError
@@ -138,7 +139,7 @@ final private class LiveTradeService[F[_]](
   override def closeOpenOrders(uid: UserId, cp: CurrencyPair): F[Unit] =
     withPairLock(uid, cp) {
       findOpenOrder(uid, cp).flatMap(_.traverse_ { _ =>
-        runtime.loadTradeSettings(uid).flatMap(ts => exitPlacement(uid, cp, ts.broker)).flatMap(submitExit)
+        runtime.loadTradeSettings(uid).flatMap(ts => exitPlacement(uid, cp, ts.broker).flatMap(submitExit(ts.broker, _)))
       })
     }
 
@@ -149,8 +150,8 @@ final private class LiveTradeService[F[_]](
   private def exitPlacement(uid: UserId, cp: CurrencyPair, broker: BrokerParameters): F[TradeOrderPlacement] =
     for
       time  <- clock.now
-      price <- marketDataClient.latestPrice(cp)
-    yield TradeOrderPlacement(uid, TradeOrder.Exit(cp, price.close), broker, time)
+      price <- fetchLatestPrice(cp)
+    yield TradeOrderPlacement(uid, TradeOrder.Exit(cp, price), broker.account, time)
 
   override def closeOrderIfProfitIsOutsideRange(uid: UserId, cps: NonEmptyList[CurrencyPair], limits: Limits): F[Unit] =
     // One broker snapshot covers the whole batch. Overlapping batches must acquire their locks in the same order.
@@ -165,13 +166,23 @@ final private class LiveTradeService[F[_]](
       _           <- foundOrders
         .filter(o => limits.min.exists(o.profit < _) || limits.max.exists(o.profit > _))
         .traverse_ { o =>
-          val exit = TradeOrder.Exit(o.currencyPair, o.currentPrice)
-          submitExit(TradeOrderPlacement(uid, exit, settings.broker, time))
+          fetchLatestPrice(o.currencyPair)
+            .handleErrorWith { error =>
+              logger
+                .warn(error)(
+                  s"Could not fetch live quote for profit exit on $uid/${o.currencyPair}; closing with open price ${o.openPrice}"
+                )
+                .as(o.openPrice)
+            }
+            .flatMap { price =>
+              val exit = TradeOrder.Exit(o.currencyPair, price)
+              submitExit(settings.broker, TradeOrderPlacement(uid, exit, settings.broker.account, time))
+            }
         }
     yield ()
 
-  private def submitExit(exit: TradeOrderPlacement): F[Unit] =
-    submitClose(exit, PublishMode.Publish(PendingSettlement.Direct)).flatMap {
+  private def submitExit(broker: BrokerParameters, exit: TradeOrderPlacement): F[Unit] =
+    submitClose(broker, exit, PublishMode.Publish(PendingSettlement.Direct)).flatMap {
       case CloseOutcome.Closed(_) | CloseOutcome.Refused => F.unit
       case CloseOutcome.MarketClosed(tradeIds)           => storePendingClose(exit, tradeIds)
       case CloseOutcome.Unconfirmed(tradeIds, error)     =>
@@ -186,7 +197,7 @@ final private class LiveTradeService[F[_]](
           Action.StorePendingOrder(
             exit.userId,
             exit.order.currencyPair,
-            PendingOrder.Close(exit.time, exit.broker.account, guard, exit.trigger)
+            PendingOrder.Close(exit.time, exit.broker, guard, exit.trigger)
           )
         )
       case None =>
@@ -196,7 +207,7 @@ final private class LiveTradeService[F[_]](
     ExitGuard.from(tradeIds, exit.order.price) match
       case Some(guard) =>
         dispatcher.dispatch(
-          Action.StorePendingOrder(exit.userId, exit.order.currencyPair, PendingOrder.Flip(exit.time, exit.broker.account, guard, entry))
+          Action.StorePendingOrder(exit.userId, exit.order.currencyPair, PendingOrder.Flip(exit.time, exit.broker, guard, entry))
         )
       case None =>
         logger.error(s"Cannot identify the trades for ${exit.userId}/${exit.order.currencyPair}; check the broker position manually")
@@ -221,10 +232,13 @@ final private class LiveTradeService[F[_]](
     val trigger = Some(OrderTrigger(action, state.lastTimeStateCandle, state.configRevision))
     for
       time  <- clock.now
-      price <- marketDataClient.latestPrice(cp).map(p => BigDecimal(p.close))
+      price <- fetchLatestPrice(cp)
       _     <- action match
         case TradeAction.ClosePosition =>
-          submitExit(TradeOrderPlacement(uid, TradeOrder.Exit(cp, price), settings.broker, time, trigger = trigger))
+          submitExit(
+            settings.broker,
+            TradeOrderPlacement(uid, TradeOrder.Exit(cp, price), settings.broker.account, time, trigger = trigger)
+          )
         case TradeAction.OpenLong    => openFresh(state, settings, TradeOrder.Position.Buy, time, price, trigger)
         case TradeAction.OpenShort   => openFresh(state, settings, TradeOrder.Position.Sell, time, price, trigger)
         case TradeAction.FlipToLong  => flipFresh(state, settings, TradeOrder.Position.Buy, time, price, trigger)
@@ -240,12 +254,12 @@ final private class LiveTradeService[F[_]](
       trigger: Option[OrderTrigger]
   ): F[Unit] =
     val (uid, cp, broker) = (state.userId, state.currencyPair, settings.broker)
-    val entry             = TradeOrderPlacement(uid, settings.trading.toOrder(side, cp, price), broker, time, trigger = trigger)
+    val entry             = TradeOrderPlacement(uid, settings.trading.toOrder(side, cp, price), broker.account, time, trigger = trigger)
     brokerClient.find(broker, NonEmptyList.one(cp)).map(_.find(_.currencyPair == cp)).flatMap {
       case Some(opened) if opened.position == side =>
         recordOpened(uid, broker, opened, time, PendingSettlement.Direct)
       case _ =>
-        submitFreshEntry(entry, side).flatMap {
+        submitFreshEntry(broker, entry, side).flatMap {
           case OrderPlacementStatus.MarketClosed =>
             val pending = PendingOrder.Open(time, broker.account, EntrySignal(side, state.lastTimeStateCandle, state.configRevision))
             dispatcher.dispatch(Action.StorePendingOrder(uid, cp, pending))
@@ -263,15 +277,15 @@ final private class LiveTradeService[F[_]](
   ): F[Unit] =
     val (uid, cp, broker) = (state.userId, state.currencyPair, settings.broker)
     val entrySignal       = EntrySignal(side, state.lastTimeStateCandle, state.configRevision)
-    val exit              = TradeOrderPlacement(uid, TradeOrder.Exit(cp, price), broker, time, trigger = trigger)
-    val entry             = TradeOrderPlacement(uid, settings.trading.toOrder(side, cp, price), broker, time, trigger = trigger)
+    val exit              = TradeOrderPlacement(uid, TradeOrder.Exit(cp, price), broker.account, time, trigger = trigger)
+    val entry             = TradeOrderPlacement(uid, settings.trading.toOrder(side, cp, price), broker.account, time, trigger = trigger)
     brokerClient.find(broker, NonEmptyList.one(cp)).map(_.find(_.currencyPair == cp)).flatMap {
       case Some(opened) if opened.position == side =>
         recordOpened(uid, broker, opened, time, PendingSettlement.Direct)
       case _ =>
-        submitClose(exit, PublishMode.DeferEvent(isRetry = false)).flatMap {
+        submitClose(broker, exit, PublishMode.DeferEvent(isRetry = false)).flatMap {
           case CloseOutcome.Closed(placedExit) =>
-            enterAfterFreshClose(placedExit, entry, entrySignal)
+            enterAfterFreshClose(broker, placedExit, entry, entrySignal)
           case CloseOutcome.MarketClosed(tradeIds) =>
             storePendingFlip(exit, tradeIds, entrySignal)
           case CloseOutcome.Unconfirmed(tradeIds, error) =>
@@ -283,11 +297,12 @@ final private class LiveTradeService[F[_]](
 
   // Publish one state transition: separate exit and entry events can arrive in either order.
   private def enterAfterFreshClose(
+      broker: BrokerParameters,
       exit: TradeOrderPlacement,
       entry: TradeOrderPlacement,
       entrySignal: EntrySignal
   ): F[Unit] =
-    val remainingEntry: PendingOrder.Open = PendingOrder.Open(entry.time, entry.broker.account, entrySignal)
+    val remainingEntry: PendingOrder.Open = PendingOrder.Open(entry.time, entry.broker, entrySignal)
 
     def publishExitOnly: F[Unit] =
       dispatcher.dispatch(Action.ProcessTradeOrderPlacement(exit, PendingSettlement.Direct))
@@ -295,7 +310,7 @@ final private class LiveTradeService[F[_]](
     def publishPartialFlip: F[Unit] =
       dispatcher.dispatch(Action.ProcessTradeOrderPlacement(exit, PendingSettlement.PartialFlip(None, remainingEntry)))
 
-    submitFreshEntry(entry, entrySignal.side).redeemWith(
+    submitFreshEntry(broker, entry, entrySignal.side).redeemWith(
       {
         case _: AppError.BrokerUnavailable => publishPartialFlip
         case error                         => publishExitOnly >> F.raiseError(error)
@@ -309,15 +324,19 @@ final private class LiveTradeService[F[_]](
 
   // If the order-ID lookups failed, the position may still show the fill. A failed read here must never retry the POST.
   // Stored entries have their own read-only recovery via ResumePendingOrder.
-  private def submitFreshEntry(entry: TradeOrderPlacement, side: TradeOrder.Position): F[OrderPlacementStatus] =
+  private def submitFreshEntry(broker: BrokerParameters, entry: TradeOrderPlacement, side: TradeOrder.Position): F[OrderPlacementStatus] =
     val cp = entry.order.currencyPair
-    placeWithBroker(entry, PublishMode.Publish(PendingSettlement.Direct)).map(_._2.status).recoverWith {
+    placeWithBroker(broker, entry, PublishMode.Publish(PendingSettlement.Direct)).map(_._2.status).recoverWith {
       case unknown: AppError.OrderOutcomeUnknown =>
-        brokerClient.find(entry.broker, NonEmptyList.one(cp)).map(_.find(p => p.currencyPair == cp && p.position == side)).attempt.flatMap {
-          case Right(Some(opened)) =>
-            recordOpened(entry.userId, entry.broker, opened, entry.time, PendingSettlement.Direct).as(OrderPlacementStatus.Success)
-          case _ => F.raiseError(unknown)
-        }
+        brokerClient
+          .find(broker, NonEmptyList.one(cp))
+          .map(_.find(p => p.currencyPair == cp && p.position == side))
+          .attempt
+          .flatMap {
+            case Right(Some(opened)) =>
+              recordOpened(entry.userId, broker, opened, entry.time, PendingSettlement.Direct).as(OrderPlacementStatus.Success)
+            case _ => F.raiseError(unknown)
+          }
     }
 
   override def retryPendingOrder(state: MarketState, requestedAt: Instant): F[RetryResult] = {
@@ -344,16 +363,17 @@ final private class LiveTradeService[F[_]](
       val exit = TradeOrderPlacement(
         state.userId,
         TradeOrder.Exit(state.currencyPair, close.exit.referencePrice),
-        settings.broker,
+        settings.broker.account,
         time,
         trigger = close.trigger
       )
-      submitClose(exit, PublishMode.Publish(PendingSettlement.Settled(close.requestedAt)), Some(close.exit.tradeIds)).flatMap {
-        case CloseOutcome.Closed(_)         => F.pure(RetryResult.Done)
-        case CloseOutcome.MarketClosed(_)   => F.pure(RetryResult.MarketClosed)
-        case CloseOutcome.Refused           => F.pure(RetryResult.Discard)
-        case CloseOutcome.Unconfirmed(_, e) => F.raiseError(e)
-      }
+      submitClose(settings.broker, exit, PublishMode.Publish(PendingSettlement.Settled(close.requestedAt)), Some(close.exit.tradeIds))
+        .flatMap {
+          case CloseOutcome.Closed(_)         => F.pure(RetryResult.Done)
+          case CloseOutcome.MarketClosed(_)   => F.pure(RetryResult.MarketClosed)
+          case CloseOutcome.Refused           => F.pure(RetryResult.Discard)
+          case CloseOutcome.Unconfirmed(_, e) => F.raiseError(e)
+        }
     }
 
   private def retryOpen(state: MarketState, settings: TradeSettings, open: PendingOrder.Open): F[RetryResult] =
@@ -371,9 +391,15 @@ final private class LiveTradeService[F[_]](
       case None =>
         for
           time  <- clock.now
-          price <- fetchEntryPrice(cp)
-          entry = TradeOrderPlacement(uid, settings.trading.toOrder(side, cp, price), broker, time, trigger = OrderTrigger.from(open))
-          (_, result) <- placeWithBroker(entry, PublishMode.Publish(settlement))
+          price <- fetchLatestPrice(cp)
+          entry = TradeOrderPlacement(
+            uid,
+            settings.trading.toOrder(side, cp, price),
+            broker.account,
+            time,
+            trigger = OrderTrigger.from(open)
+          )
+          (_, result) <- placeWithBroker(broker, entry, PublishMode.Publish(settlement))
         yield result.status match
           case OrderPlacementStatus.MarketClosed => RetryResult.MarketClosed
           case OrderPlacementStatus.Cancelled(_) => RetryResult.Discard
@@ -391,8 +417,8 @@ final private class LiveTradeService[F[_]](
       case _ =>
         clock.now.flatMap { time =>
           val exit =
-            TradeOrderPlacement(uid, TradeOrder.Exit(cp, flip.exit.referencePrice), broker, time, trigger = OrderTrigger.from(flip))
-          submitClose(exit, PublishMode.DeferEvent(isRetry = true), Some(flip.exit.tradeIds)).flatMap {
+            TradeOrderPlacement(uid, TradeOrder.Exit(cp, flip.exit.referencePrice), broker.account, time, trigger = OrderTrigger.from(flip))
+          submitClose(broker, exit, PublishMode.DeferEvent(isRetry = true), Some(flip.exit.tradeIds)).flatMap {
             case CloseOutcome.Closed(placedExit) =>
               enterAfterRetriedFlipClose(placedExit, settings, flip).as(RetryResult.Done)
             case CloseOutcome.MarketClosed(_)   => F.pure(RetryResult.MarketClosed)
@@ -419,7 +445,7 @@ final private class LiveTradeService[F[_]](
     def publishPartialFlip: F[Unit] =
       dispatcher.dispatch(Action.ProcessTradeOrderPlacement(exit, PendingSettlement.PartialFlip(Some(flip.requestedAt), remainingEntry)))
 
-    fetchEntryPrice(cp).attempt.flatMap {
+    fetchLatestPrice(cp).attempt.flatMap {
       case Left(error) =>
         logger.warn(error)(s"Closing $uid/$cp without a fresh quote; skipping the flip entry") >>
           publishExitOnly
@@ -427,11 +453,11 @@ final private class LiveTradeService[F[_]](
         val entry = TradeOrderPlacement(
           uid,
           settings.trading.toOrder(flip.entry.side, cp, price),
-          broker,
+          broker.account,
           exit.time,
           trigger = OrderTrigger.from(flip)
         )
-        placeWithBroker(entry, PublishMode.Publish(settlement))
+        placeWithBroker(broker, entry, PublishMode.Publish(settlement))
           .map(_._2.status)
           .redeemWith(
             {
@@ -449,8 +475,8 @@ final private class LiveTradeService[F[_]](
           )
     }
 
-  private def fetchEntryPrice(cp: CurrencyPair): F[BigDecimal] =
-    F.timeout(marketDataClient.latestPrice(cp), QuoteTimeout).map(p => BigDecimal(p.close))
+  private def fetchLatestPrice(cp: CurrencyPair): F[BigDecimal] =
+    F.timeout(marketDataClient.latestPrice(cp), quoteTimeout).map(p => BigDecimal(p.close))
 
   override def recoverPendingEntry(state: MarketState, order: PendingOrder): F[Boolean] =
     val (uid, cp) = (state.userId, state.currencyPair)
@@ -476,7 +502,7 @@ final private class LiveTradeService[F[_]](
   private def restorePlacement(uid: UserId, broker: BrokerParameters, order: PendingOrder, opened: OpenedTradeOrder): F[Unit] =
     def matches(saved: TradeOrderPlacement): Boolean = saved.order match
       case entry: TradeOrder.Enter =>
-        entry.position == opened.position && saved.broker.account == order.account && !saved.time.isBefore(order.requestedAt)
+        entry.position == opened.position && saved.broker == order.account && !saved.time.isBefore(order.requestedAt)
       case _ => false
 
     val settlement = PendingSettlement.Settled(order.requestedAt)
@@ -489,7 +515,7 @@ final private class LiveTradeService[F[_]](
 
   private def restoreFlipExit(uid: UserId, cp: CurrencyPair, order: PendingOrder): F[Boolean] =
     def matches(saved: TradeOrderPlacement): Boolean = saved.order match
-      case _: TradeOrder.Exit => saved.broker.account == order.account && !saved.time.isBefore(order.requestedAt)
+      case _: TradeOrder.Exit => saved.broker == order.account && !saved.time.isBefore(order.requestedAt)
       case _                  => false
 
     orderRepository.findLatestBy(uid, cp).flatMap {
@@ -541,19 +567,20 @@ final private class LiveTradeService[F[_]](
       .handleErrorWith(error => logger.warn(s"Could not retrieve fills for $cp: $error").as(Nil))
       .flatMap { executions =>
         val order     = TradeOrder.Enter(opened.position, cp, opened.openPrice, opened.volume)
-        val recovered = TradeOrderPlacement(uid, order, broker, time, executions, Some(BrokerPosition.from(opened)))
+        val recovered = TradeOrderPlacement(uid, order, broker.account, time, executions, Some(BrokerPosition.from(opened)))
         recordOrderPlacement(recovered, OrderPlacementStatus.Success, PublishMode.Publish(settlement))
       }
 
-  private def submitDirectOrder(top: TradeOrderPlacement): F[OrderPlacementResult] =
-    placeWithBroker(top, PublishMode.Publish(PendingSettlement.Direct)).map(_._2)
+  private def submitDirectOrder(broker: BrokerParameters, top: TradeOrderPlacement): F[OrderPlacementResult] =
+    placeWithBroker(broker, top, PublishMode.Publish(PendingSettlement.Direct)).map(_._2)
 
   private def submitClose(
+      broker: BrokerParameters,
       exit: TradeOrderPlacement,
       mode: PublishMode,
       guard: Option[NonEmptyList[String]] = None
   ): F[CloseOutcome] =
-    placeWithBroker(exit, mode, guard).attempt.flatMap {
+    placeWithBroker(broker, exit, mode, guard).attempt.flatMap {
       case Left(error: AppError.CloseOutcomeUnknown)                  => F.pure(CloseOutcome.Unconfirmed(error.tradeIds, error))
       case Left(error)                                                => F.raiseError(error)
       case Right((placed, result)) if result.status.canOpenAfterClose => F.pure(CloseOutcome.Closed(placed))
@@ -562,16 +589,17 @@ final private class LiveTradeService[F[_]](
     }
 
   private def placeWithBroker(
+      broker: BrokerParameters,
       top: TradeOrderPlacement,
       mode: PublishMode,
       guard: Option[NonEmptyList[String]] = None
   ): F[(TradeOrderPlacement, OrderPlacementResult)] =
     for
       result <- (guard, top.order) match
-        case (Some(tradeIds), exit: TradeOrder.Exit) => brokerClient.closeIfUnchanged(top.broker, exit, tradeIds)
-        case _                                       => brokerClient.submit(top.broker, top.order)
+        case (Some(tradeIds), exit: TradeOrder.Exit) => brokerClient.closeIfUnchanged(broker, exit, tradeIds)
+        case _                                       => brokerClient.submit(broker, top.order)
       brokerPosition <- (top.order, result.status) match
-        case (enter: TradeOrder.Enter, OrderPlacementStatus.Success) => readBrokerPosition(top.broker, enter.currencyPair).map(Some(_))
+        case (enter: TradeOrder.Enter, OrderPlacementStatus.Success) => readBrokerPosition(broker, enter.currencyPair).map(Some(_))
         case _                                                       => F.pure(None)
       placed = top.copy(executions = result.executions, brokerPosition = brokerPosition)
       _ <- result match
@@ -633,8 +661,9 @@ object TradeService:
       brokerClient: BrokerClient[F],
       marketDataClient: MarketDataClient[F],
       dispatcher: ActionDispatcher[F],
-      runtime: StrategyRuntime[F]
+      runtime: StrategyRuntime[F],
+      quoteTimeout: FiniteDuration = 10.seconds
   ): F[TradeService[F]] =
     KeyedMutex[F, (UserId, CurrencyPair)].map { mutex =>
-      LiveTradeService[F](orderRepository, orderStatusRepository, brokerClient, marketDataClient, dispatcher, runtime, mutex)
+      LiveTradeService[F](orderRepository, orderStatusRepository, brokerClient, marketDataClient, dispatcher, runtime, mutex, quoteTimeout)
     }

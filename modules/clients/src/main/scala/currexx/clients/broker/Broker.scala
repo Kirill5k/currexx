@@ -17,7 +17,16 @@ enum BrokerParameters(val broker: Broker) derives ConfiguredCodec:
   def account: BrokerAccount = this match
     case Oanda(_, demo, accountId) => BrokerAccount(broker, accountId, demo)
 
+  def redacted: BrokerParameters = this match
+    case Oanda(apiKey, demo, accountId) =>
+      Oanda(if !apiKey.isBlank then BrokerParameters.RedactedApiKey else "", demo, accountId)
+
+  def hasRedactedOrBlankApiKey: Boolean = this match
+    case Oanda(apiKey, _, _) => apiKey.isBlank || apiKey == BrokerParameters.RedactedApiKey
+
 object BrokerParameters:
+  val RedactedApiKey: String = "***"
+
   given Configuration = Configuration.default
     .withDiscriminator("broker")
     .withTransformConstructorNames(_.toLowerCase)

@@ -3,9 +3,10 @@ package currexx.core.monitor.db
 import cats.effect.Async
 import cats.syntax.flatMap.*
 import cats.syntax.functor.*
+import com.mongodb.client.model.ReturnDocument
 import currexx.core.common.db.Repository
 import currexx.core.common.db.Repository.Field
-import currexx.core.monitor.{CreateMonitor, Monitor, MonitorId}
+import currexx.core.monitor.{CreateMonitor, Monitor, MonitorId, UpdateMonitor}
 import currexx.domain.errors.AppError
 import currexx.domain.market.{CurrencyPair, Interval}
 import currexx.domain.monitor.{Limits, Schedule}
@@ -14,6 +15,7 @@ import fs2.Stream
 import kirill5k.common.cats.syntax.applicative.*
 import mongo4cats.circe.MongoJsonCodecs
 import mongo4cats.collection.MongoCollection
+import mongo4cats.models.collection.FindOneAndUpdateOptions
 import mongo4cats.operations.{Filter, Index, Update}
 import mongo4cats.database.MongoDatabase
 
@@ -26,7 +28,7 @@ trait MonitorRepository[F[_]] extends Repository[F]:
   def getAll(uid: UserId): F[List[Monitor]]
   def create(monitor: CreateMonitor): F[Monitor]
   def activate(uid: UserId, id: MonitorId, active: Boolean): F[Monitor]
-  def update(mon: Monitor): F[Monitor]
+  def update(mon: UpdateMonitor): F[Monitor]
   def updateQueriedTimestamp(uid: UserId, id: MonitorId): F[Monitor]
 
 final private class LiveMonitorRepository[F[_]](
@@ -68,7 +70,11 @@ final private class LiveMonitorRepository[F[_]](
 
   private def runUpdate(uid: UserId, id: MonitorId)(update: Update): F[Monitor] =
     collection
-      .findOneAndUpdate(idEq(id.value) && userIdEq(uid), update.currentDate(Field.LastUpdatedAt))
+      .findOneAndUpdate(
+        idEq(id.value) && userIdEq(uid),
+        update.currentDate(Field.LastUpdatedAt),
+        FindOneAndUpdateOptions(returnDocument = ReturnDocument.AFTER)
+      )
       .mapOpt(_.toDomain)
       .flatMap(maybeMon => F.fromOption(maybeMon, AppError.EntityDoesNotExist("Monitor", id.value)))
 
@@ -78,12 +84,11 @@ final private class LiveMonitorRepository[F[_]](
       .mapOpt(_.toDomain)
       .flatMap(maybeMon => F.fromOption(maybeMon, AppError.EntityDoesNotExist("Monitor", id.value)))
 
-  override def update(mon: Monitor): F[Monitor] =
+  override def update(mon: UpdateMonitor): F[Monitor] =
     val baseUpdate = Update
       .set(Field.Active, mon.active)
       .set(Field.CurrencyPairs, mon.currencyPairs.toList)
       .set("schedule", mon.schedule)
-      .set(Field.LastQueriedAt, mon.lastQueriedAt)
     val cps = mon.currencyPairs.toList
     collection
       .count(idEq(mon.id.value).not && uidAndKindAndCurrencyPairs(mon.userId, mon.kind, cps))
@@ -91,8 +96,8 @@ final private class LiveMonitorRepository[F[_]](
         case 0 =>
           runUpdate(mon.userId, mon.id) {
             mon match
-              case md: Monitor.MarketData => baseUpdate.set("interval", md.interval).set("candleCount", md.candleCount.value)
-              case p: Monitor.Profit      => baseUpdate.set("limits", p.limits)
+              case md: UpdateMonitor.MarketData => baseUpdate.set("interval", md.interval).set("candleCount", md.candleCount.value)
+              case p: UpdateMonitor.Profit      => baseUpdate.set("limits", p.limits)
           }
         case _ => alreadyBeingMonitoredError(mon.userId, mon.kind, cps)
       }

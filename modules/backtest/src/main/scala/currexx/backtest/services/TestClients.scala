@@ -31,7 +31,10 @@ final class TestBrokerClient[F[_]](
     priceRef: Option[Ref[F, Option[MarketTimeSeriesData]]] = None
 )(using F: MonadThrow[F])
     extends BrokerClient[F]:
-  override def find(parameters: BrokerParameters, cps: NonEmptyList[CurrencyPair]): F[List[OpenedTradeOrder]] =
+  override def find(
+      parameters: BrokerParameters,
+      cps: NonEmptyList[CurrencyPair]
+  ): F[List[OpenedTradeOrder]] =
     positions.get.map(opened => cps.toList.flatMap(opened.get))
   override def findEntryExecutions(
       parameters: BrokerParameters,
@@ -50,7 +53,14 @@ final class TestBrokerClient[F[_]](
             // A replacement can open at the same simulated instant as the trade it replaces.
             id <- tradeSequence.updateAndGet(_ + 1L)
             ids      = List(id.toString)
-            position = OpenedTradeOrder(enter.currencyPair, enter.position, enter.price, enter.price, enter.volume, BigDecimal(0), ids)
+            position = OpenedTradeOrder(
+              enter.currencyPair,
+              enter.position,
+              enter.price,
+              enter.volume,
+              BigDecimal(0),
+              ids
+            )
             _ <- positions.update(_.updated(enter.currencyPair, position))
           yield filled(enter.price, time, position)
       }

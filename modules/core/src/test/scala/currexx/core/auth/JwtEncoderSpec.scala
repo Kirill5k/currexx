@@ -8,36 +8,68 @@ import currexx.domain.session.SessionId
 import currexx.domain.user.UserId
 import currexx.domain.JsonCodecs
 import currexx.domain.errors.AppError
+import kirill5k.common.cats.Clock
 import kirill5k.common.cats.test.IOWordSpec
-import org.scalatest.wordspec.AsyncWordSpec
 import pdi.jwt.algorithms.JwtUnknownAlgorithm
+import pdi.jwt.{JwtAlgorithm, JwtCirce}
+
+import java.time.{Clock as JavaClock, Instant, ZoneOffset}
+import scala.concurrent.duration.*
 
 class JwtEncoderSpec extends IOWordSpec with JsonCodecs {
 
-  val config   = JwtConfig("HS256", Secret("secret-key"))
-  val session  = JwtToken(SessionId("s1"), UserId("u1"))
-  val jwtToken = BearerToken(
+  val now            = Instant.parse("2026-06-01T12:00:00Z")
+  val config         = JwtConfig("HS256", Secret("secret-key"), 30.days)
+  val session        = JwtToken(SessionId("s1"), UserId("u1"))
+  val legacyJwtToken = BearerToken(
     "eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiJ9.eyJzZXNzaW9uSWQiOiJzMSIsInVzZXJJZCI6InUxIn0.6mnaHsD11IgZqficW13C9GVOxc9U7ureb8V42EJqlIU"
   )
 
+  given Clock[IO] = Clock.mock[IO](now)
+
   "A CirceJwtEncoder" should {
 
-    "create jwt token" in {
+    "create jwt token with issuedAt and expiration claims from Clock and decode it back" in {
       val result = for
-        encoder  <- JwtEncoder.circeJwtEncoder[IO](config)
-        jwtToken <- encoder.encode(session)
-      yield jwtToken
+        encoder <- JwtEncoder.circeJwtEncoder[IO](config)
+        encoded <- encoder.encode(session)
+        decoded <- encoder.decode(encoded)
+      yield (encoded, decoded)
 
-      result.asserting(_ mustBe jwtToken)
+      result.asserting { case (encoded, decoded) =>
+        decoded mustBe session
+        val claim = JwtCirce(JavaClock.fixed(now, ZoneOffset.UTC)).decode(encoded.value, "secret-key", Seq(JwtAlgorithm.HS256)).get
+        claim.issuedAt mustBe Some(now.getEpochSecond)
+        claim.expiration mustBe Some(now.getEpochSecond + 30.days.toSeconds)
+      }
     }
 
-    "decode jwt token" in {
+    "decode legacy jwt token without expiration claim" in {
       val result = for
         encoder     <- JwtEncoder.circeJwtEncoder[IO](config)
-        accessToken <- encoder.decode(jwtToken)
+        accessToken <- encoder.decode(legacyJwtToken)
       yield accessToken
 
       result.asserting(_ mustBe session)
+    }
+
+    "accept a token before ttl elapses and reject it once Clock moves past expiration" in {
+      val beforeExpiry = now.plusSeconds(29.days.toSeconds)
+      val afterExpiry  = now.plusSeconds(31.days.toSeconds)
+      val result       = for
+        issuer       <- JwtEncoder.circeJwtEncoder[IO](config)
+        encoded      <- issuer.encode(session)
+        stillValid   <- JwtEncoder.circeJwtEncoder[IO](config)(using IO.asyncForIO, Clock.mock[IO](beforeExpiry)).flatMap(_.decode(encoded))
+        afterExpired <- JwtEncoder
+          .circeJwtEncoder[IO](config)(using IO.asyncForIO, Clock.mock[IO](afterExpiry))
+          .flatMap(_.decode(encoded).attempt)
+      yield (stillValid, afterExpired)
+
+      result.asserting { case (stillValid, afterExpired) =>
+        stillValid mustBe session
+        afterExpired.isLeft mustBe true
+        afterExpired.left.toOption.get mustBe a[AppError.InvalidJwtToken]
+      }
     }
 
     "return error when invalid jwt token" in {

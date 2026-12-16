@@ -49,26 +49,26 @@ class MarketDataClientSpec extends Sttp4WordSpec {
       }
     }
 
-    "fall back to Oanda when TwelveData times out on latestPrice" in {
-      val fallbackCalls = AtomicInteger(0)
-      val oandaQuote    =
+    "use Oanda first for latestPrice and fall back to TwelveData when Oanda times out" in {
+      val fallbackCalls   = AtomicInteger(0)
+      val twelveDataQuote =
         """{
-          |  "instrument": "EUR_USD",
-          |  "granularity": "M1",
-          |  "candles": [{
-          |    "complete": false,
-          |    "volume": 10,
-          |    "time": "2026-01-19T13:00:00Z",
-          |    "mid": {"o": "1.18222", "h": "1.18241", "l": "1.18134", "c": "1.18168"}
+          |  "meta": {"symbol": "EUR/USD", "interval": "1min"},
+          |  "values": [{
+          |    "datetime": "2026-01-19 13:00:00",
+          |    "open": "1.16284",
+          |    "high": "1.16284",
+          |    "low": "1.16269",
+          |    "close": "1.16272"
           |  }]
           |}""".stripMargin
       val backend = fs2BackendStub
-        .whenRequestMatches(_.isGoingTo("twelve-data.com/time_series"))
-        .thenRespondF(IO.never)
         .whenRequestMatches(_.isGoingTo("oanda.com/v3/instruments/EUR_USD/candles"))
+        .thenRespondF(IO.never)
+        .whenRequestMatches(_.isGoingTo("twelve-data.com/time_series"))
         .thenRespondF(IO {
           fallbackCalls.incrementAndGet()
-          ResponseStub.adjust(oandaQuote)
+          ResponseStub.adjust(twelveDataQuote)
         })
 
       val result = for
@@ -79,7 +79,7 @@ class MarketDataClientSpec extends Sttp4WordSpec {
       yield price
 
       result.timeout(2.seconds).asserting { price =>
-        price.close mustBe BigDecimal("1.18168")
+        price.close mustBe BigDecimal("1.16272")
         fallbackCalls.get mustBe 1
       }
     }

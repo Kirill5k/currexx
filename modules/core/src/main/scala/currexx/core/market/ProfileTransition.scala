@@ -9,7 +9,7 @@ object ProfileTransition:
   enum Outcome:
     case Changed, Unchanged, Skipped
 
-  /** `withdrawn` names the readings that this candle is the first to find the candle window too short for. */
+  /** `withdrawn` names the readings that this candle is the first to find unreadable (short window or zero volume). */
   final case class Result(state: MarketState, outcome: Outcome, withdrawn: Set[IndicatorId] = Set.empty)
 
   def apply(state: MarketState, batch: SignalBatch): Result =
@@ -77,7 +77,7 @@ object ProfileTransition:
     val newCandle  = unconsumed && state.lastTimeStateCandle.forall(!_.isAfter(batch.candleTime))
     val reopened   = if newTime then batch.closureGap.fold(state)(state.adjustForMarketClosure(_, batch.candleTime))
     else state
-    val (adjusted, withdrawn) = if newCandle then withdraw(reopened, batch.unavailable) else (reopened, Set.empty[IndicatorId])
+    val (adjusted, withdrawn) = if newCandle then withdraw(reopened, batch.allUnavailable) else (reopened, Set.empty[IndicatorId])
     val updated = if newCandle then batch.signals.foldLeft(adjusted.profile)(MarketProfileUpdater.update) else adjusted.profile
     // Withdrawing a reading is not a change: nothing that was false can become true by no longer being known.
     val changed = updated != adjusted.profile

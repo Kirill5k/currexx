@@ -1,17 +1,30 @@
 package currexx.core.trade
 
-import currexx.clients.broker.BrokerParameters
+import currexx.clients.broker.{Broker, BrokerAccount}
 import currexx.domain.market.{OpenedTradeOrder, OrderExecution, TradeOrder}
 import currexx.domain.user.UserId
 import io.circe.Codec
 
 import java.time.Instant
 
+// Broker identity without credentials, used for both persisted trade orders and HTTP responses.
+// Keeps the `accountId` field name expected by legacy MongoDB documents and HTTP callers.
+// Legacy MongoDB documents containing `apiKey` still decode.
+final case class BrokerView(
+    broker: Broker,
+    accountId: String,
+    demo: Boolean
+) derives Codec.AsObject:
+  def toDomain: BrokerAccount = BrokerAccount(broker, accountId, demo)
+
+object BrokerView:
+  def from(account: BrokerAccount): BrokerView = BrokerView(account.broker, account.id, account.demo)
+
 final case class TradeOrderPlacement(
     userId: UserId,
     // The order as decided: its price is the quote the decision was based on, not the fill
     order: TradeOrder,
-    broker: BrokerParameters,
+    broker: BrokerAccount,
     time: Instant,
     executions: List[OrderExecution] = Nil,
     // The broker's position once the order filled; None while it has not

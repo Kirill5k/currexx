@@ -1,7 +1,7 @@
 package currexx.backtest
 
 import currexx.backtest.types.given
-import currexx.clients.broker.BrokerParameters
+import currexx.clients.broker.{Broker, BrokerAccount}
 import currexx.core.trade.TradeOrderPlacement
 import currexx.domain.market.{CandleCount, CurrencyPair, TradeOrder}
 import currexx.domain.user.UserId
@@ -21,7 +21,7 @@ class BatchBacktesterSpec extends IOWordSpec {
     val order    = TradeOrder.Enter(TradeOrder.Position.Buy, pair, BigDecimal(1), BigDecimal("0.01"))
     val marks = List(MarketMark(1, start), MarketMark(low, start.plusSeconds(3600)), MarketMark(BigDecimal("1.1"), start.plusSeconds(7200)))
     OrderStatsCollector
-      .collect(List(TradeOrderPlacement(UserId("batch"), order, BrokerParameters.Oanda("key", true, "account"), start)), marks, settings)
+      .collect(List(TradeOrderPlacement(UserId("batch"), order, BrokerAccount(Broker.Oanda, "account", true), start)), marks, settings)
       .fold(error => fail(error.getMessage, error), identity)
   }
 

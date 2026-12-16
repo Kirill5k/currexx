@@ -142,6 +142,14 @@ class TradeStrategySpec extends AnyWordSpec with Matchers {
       Rule.findTriggeredAction(List(rule), trendChangedState, previousProfile) mustBe Some(tradeAction)
     }
 
+    "not take a trend read for the first time as changed" in {
+      val rule         = Rule(tradeAction, Condition.TrendChangedTo(Direction.Downward))
+      val emptyHistory = MarketProfile()
+      Rule.findTriggeredAction(List(rule), trendChangedState, emptyHistory) mustBe None
+      Rule.findTriggeredAction(List(Rule(tradeAction, Condition.TrendIs(Direction.Downward))), trendChangedState, emptyHistory) mustBe
+        Some(tradeAction)
+    }
+
     "evaluate TrendIs condition" in {
       val rule = Rule(tradeAction, Condition.TrendIs(Direction.Downward))
       Rule.findTriggeredAction(List(rule), trendChangedState, previousProfile) mustBe Some(tradeAction)
@@ -150,6 +158,26 @@ class TradeStrategySpec extends AnyWordSpec with Matchers {
     "evaluate TrendActiveFor condition" in {
       val rule = Rule(closePositionAction, Condition.TrendActiveFor(90.seconds))
       Rule.findTriggeredAction(List(rule), trendActiveForState, previousProfile) mustBe Some(closePositionAction)
+    }
+
+    "measure TrendActiveFor against lastTimeStateCandle instead of wall-clock lastUpdatedAt and reject future confirmedAt" in {
+      val rule        = Rule(closePositionAction, Condition.TrendActiveFor(1.hour))
+      val candleTime  = ts.minusSeconds(3600)
+      val justStarted = trendChangedState.copy(
+        profile = trendChangedState.profile.updated(IndicatorId.Trend, Reading.Trend(Direction.Downward, candleTime)),
+        lastTimeStateCandle = Some(candleTime),
+        lastUpdatedAt = ts.plusSeconds(100)
+      )
+      Rule.findTriggeredAction(List(rule), justStarted, previousProfile) mustBe None
+
+      val oneBarLater = justStarted.copy(lastTimeStateCandle = Some(ts))
+      Rule.findTriggeredAction(List(rule), oneBarLater, previousProfile) mustBe Some(closePositionAction)
+
+      val futureConfirmed = justStarted.copy(
+        profile = trendChangedState.profile.updated(IndicatorId.Trend, Reading.Trend(Direction.Downward, ts.plusSeconds(7200))),
+        lastTimeStateCandle = Some(ts)
+      )
+      Rule.findTriggeredAction(List(rule), futureConfirmed, previousProfile) mustBe None
     }
 
     "evaluate CrossoverOccurred condition" in {
@@ -210,6 +238,9 @@ class TradeStrategySpec extends AnyWordSpec with Matchers {
     "evaluate PositionOpenFor condition" in {
       val rule = Rule(closePositionAction, Condition.PositionOpenFor(60.seconds))
       Rule.findTriggeredAction(List(rule), positionOpenForState, previousProfile) mustBe Some(closePositionAction)
+
+      val futureOpen = trendChangedState.copy(currentPosition = Some(positionState.copy(openedAt = ts.plusSeconds(120))))
+      Rule.findTriggeredAction(List(rule), futureOpen, previousProfile) mustBe None
     }
 
     "evaluate AllOf condition" in {

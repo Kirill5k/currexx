@@ -36,7 +36,7 @@ object Signals {
     make(uid, time, cp, condition, indicatorFor(condition))
 
   private def indicatorFor(condition: Condition): Indicator = condition match
-    case _: Condition.TrendDirectionChange                                  => Processing.sources(IndicatorId.Trend)
+    case _: Condition.TrendDirectionChange | _: Condition.TrendLevel        => Processing.sources(IndicatorId.Trend)
     case _: Condition.LinesCrossing                                         => Processing.sources(IndicatorId.Crossover)
     case _: Condition.VolatilityRegimeChange | _: Condition.VolatilityLevel => Processing.sources(IndicatorId.VolatilityRegime)
     case _: Condition.ThresholdCrossing | _: Condition.ThresholdLevel       => Processing.sources(IndicatorId.MomentumZone)

@@ -27,7 +27,7 @@ object Auth:
       jwtEnc   <- JwtEncoder.circeJwtEncoder[F](config.jwt)
       sessSvc  <- SessionService.make[F](jwtEnc, sessRepo)
       accRepo  <- UserRepository.make[F](database)
-      encr     <- PasswordEncryptor.make[F](config)
+      encr     <- PasswordEncryptor.make[F]
       usrSvc   <- UserService.make[F](accRepo, encr, disp)
       authCtrl <- AuthController.make[F](usrSvc, sessSvc)
     yield Auth[F](sessSvc.authenticate(_), authCtrl)

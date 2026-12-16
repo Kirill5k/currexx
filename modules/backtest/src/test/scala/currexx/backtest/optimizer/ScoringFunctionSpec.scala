@@ -101,7 +101,7 @@ class ScoringFunctionSpec extends AnyWordSpec with Matchers {
   private def statsMarkedAt(prices: List[(String, String)]): OrderStats = {
     val end          = Instant.parse("2025-03-31T23:00:00Z")
     val userId       = UserId("user-1")
-    val brokerParams = BrokerParameters.Oanda("key", true, "account")
+    val brokerParams = BrokerParameters.Oanda("key", true, "account").account
     val orders       = List(
       TradeOrderPlacement(userId, Enter(Position.Buy, pairs.head, BigDecimal(1), BigDecimal(1)), brokerParams, start),
       TradeOrderPlacement(userId, Exit(pairs.head, BigDecimal("1.03")), brokerParams, end)

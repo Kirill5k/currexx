@@ -41,6 +41,14 @@ class ConditionSpec extends AnyWordSpec with Matchers {
         decode[Condition](json) mustBe Right(condition)
       }
 
+      "decode trend-level condition from json" in {
+        val condition: Condition = Condition.TrendLevel(Direction.Upward)
+        val json                 = """{"direction":"upward","kind":"trend-level"}"""
+
+        condition.asJson.noSpaces mustBe json
+        decode[Condition](json) mustBe Right(condition)
+      }
+
       "decode composite condition from json" in {
         val condition: Condition = Condition.Composite(cats.data.NonEmptyList.of(Condition.LinesCrossing(Direction.Upward)))
         val json                 = """{"conditions":[{"direction":"upward","kind":"lines-crossing"}],"kind":"composite"}"""
@@ -292,13 +300,13 @@ class ConditionSpec extends AnyWordSpec with Matchers {
         Condition.trendDirectionChange(line) mustBe None
       }
 
-      "confirm peaks and troughs using the requested lookback" in {
-        val peak = Array(1.0, 2.0, 5.0, 4.0, 3.0, 2.0, 1.0)
-        Condition.trendDirectionChange(peak, lookback = 2) mustBe
+      "confirm peaks and troughs and reject insufficient data" in {
+        val peak = Array(2.0, 5.0, 4.0, 3.0, 2.0, 1.0)
+        Condition.trendDirectionChange(peak) mustBe
           Some(Condition.TrendDirectionChange(Direction.Upward, Direction.Downward, Some(5)))
-        Condition.trendDirectionChange(peak.map(-_), lookback = 2) mustBe
+        Condition.trendDirectionChange(peak.map(-_)) mustBe
           Some(Condition.TrendDirectionChange(Direction.Downward, Direction.Upward, Some(5)))
-        Condition.trendDirectionChange(peak.take(4), lookback = 2) mustBe None
+        Condition.trendDirectionChange(peak.take(2)) mustBe None
         Condition.trendDirectionChange(Array.empty[Double]) mustBe None
       }
 
@@ -311,6 +319,33 @@ class ConditionSpec extends AnyWordSpec with Matchers {
         Condition.trendDirectionChange(Array(4.0, 6.0, 5.0, Double.NaN, 3.0)) mustBe
           Some(Condition.TrendDirectionChange(Direction.Upward, Direction.Downward, Some(2)))
         Condition.trendDirectionChange(Array(4.0, Double.NaN, 5.0)) mustBe None
+      }
+
+      "detect reversals after equal-value plateaus" in {
+        Condition.trendDirectionChange(Array(9.0, 10.0, 10.0, 8.0)) mustBe
+          Some(Condition.TrendDirectionChange(Direction.Upward, Direction.Downward, Some(2)))
+        Condition.trendDirectionChange(Array(11.0, 10.0, 10.0, 12.0)) mustBe
+          Some(Condition.TrendDirectionChange(Direction.Downward, Direction.Upward, Some(2)))
+        Condition.trendDirectionChange(Array(10.0, 10.0, 8.0)) mustBe None
+        Condition.trendDirectionChange(Array(11.0, 10.0, 10.0, 8.0)) mustBe None
+        Condition.trendDirectionChange(Array(9.0, 10.0, 10.0)) mustBe None
+      }
+    }
+
+    "trendLevel" should {
+      "report the prevailing direction and look past equal-value plateaus" in {
+        Condition.trendLevel(Array(1.2, 1.1, 1.0)) mustBe Some(Condition.TrendLevel(Direction.Upward))
+        Condition.trendLevel(Array(1.0, 1.1, 1.2)) mustBe Some(Condition.TrendLevel(Direction.Downward))
+        Condition.trendLevel(Array(1.2, 1.2, 1.1)) mustBe Some(Condition.TrendLevel(Direction.Upward))
+        Condition.trendLevel(Array(1.0, 1.0, 1.1)) mustBe Some(Condition.TrendLevel(Direction.Downward))
+      }
+
+      "report nothing when all points are equal, too few, or non-finite" in {
+        Condition.trendLevel(Array.empty[Double]) mustBe None
+        Condition.trendLevel(Array(1.0)) mustBe None
+        Condition.trendLevel(Array(1.0, 1.0, 1.0)) mustBe None
+        Condition.trendLevel(Array(Double.NaN, 1.0)) mustBe None
+        Condition.trendLevel(Array(1.0, Double.PositiveInfinity)) mustBe None
       }
     }
 
@@ -386,7 +421,9 @@ class ConditionSpec extends AnyWordSpec with Matchers {
       "hold for a level and for nothing that reports a change or a tracked value" in {
         Condition.VolatilityLevel(VolatilityRegime.Low).isLevel mustBe true
         Condition.ThresholdLevel(BigDecimal(50), None).isLevel mustBe true
+        Condition.TrendLevel(Direction.Upward).isLevel mustBe true
         Condition.ThresholdCrossing(BigDecimal(80), BigDecimal(85), Direction.Upward, Boundary.Upper).isLevel mustBe false
+        Condition.TrendDirectionChange(Direction.Downward, Direction.Upward, Some(3)).isLevel mustBe false
         Condition.VolatilityRegimeChange(Some(VolatilityRegime.High), VolatilityRegime.Low).isLevel mustBe false
         Condition.VolatilityRegimeChange(None, VolatilityRegime.Low).isLevel mustBe false
         Condition.ValueUpdated(ValueRole.Volatility, BigDecimal(1)).isLevel mustBe false

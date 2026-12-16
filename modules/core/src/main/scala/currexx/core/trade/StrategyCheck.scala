@@ -22,12 +22,13 @@ object StrategyCheck:
     def input(of: Option[IndicatorId], default: IndicatorId, capability: Capability, timing: Timing = Timing.State) =
       List(Input(of.getOrElse(default), capability, timing))
     condition match
-      case C.AllOf(cs)                => cs.flatMap(inputs)
-      case C.AnyOf(cs)                => cs.flatMap(inputs)
-      case C.Not(c)                   => inputs(c)
-      case C.TrendIs(_, of)           => input(of, IndicatorId.Trend, Capability.Trend)
-      case C.TrendActiveFor(_, of)    => input(of, IndicatorId.Trend, Capability.Trend)
-      case C.TrendChangedTo(_, of)    => input(of, IndicatorId.Trend, Capability.Trend, Timing.Event)
+      case C.AllOf(cs)             => cs.flatMap(inputs)
+      case C.AnyOf(cs)             => cs.flatMap(inputs)
+      case C.Not(c)                => inputs(c)
+      case C.TrendIs(_, of)        => input(of, IndicatorId.Trend, Capability.Trend)
+      case C.TrendActiveFor(_, of) => input(of, IndicatorId.Trend, Capability.Trend)
+      // A trend change requires knowing the previous trend direction, which is available once read twice.
+      case C.TrendChangedTo(_, of)    => input(of, IndicatorId.Trend, Capability.Trend, Timing.History)
       case C.CrossoverOccurred(_, of) => input(of, IndicatorId.Crossover, Capability.Crossover, Timing.Event)
       // A zone is entered from the one before it, which is known only once the zone has been read twice.
       case C.MomentumEntered(_, of) => input(of, IndicatorId.MomentumZone, Capability.Zone, Timing.History)
