@@ -26,7 +26,7 @@ trait MarketService[F[_]]:
   def clearState(uid: UserId, closePendingOrders: Boolean): F[Unit]
   def clearState(uid: UserId, cp: CurrencyPair, closePendingOrders: Boolean): F[Unit]
   def processSignals(uid: UserId, cp: CurrencyPair, batch: SignalBatch): F[Unit]
-  def processTradeOrderPlacement(top: TradeOrderPlacement, settlement: PendingSettlement = PendingSettlement.Direct): F[Unit]
+  def processTradeOrderPlacement(top: TradeOrderPlacement, settlement: PendingSettlement): F[Unit]
   def reconcileEntryPrice(state: MarketState, brokerPosition: BrokerPosition): F[MarketState]
   def storePendingOrder(uid: UserId, cp: CurrencyPair, order: PendingOrder): F[Unit]
   def discardPendingOrder(uid: UserId, cp: CurrencyPair, requestedAt: Instant): F[Unit]
@@ -58,66 +58,40 @@ final private class LiveMarketService[F[_]](
     stateRepo.delete(uid, cp) >> F.whenA(closePendingOrders)(dispatcher.dispatch(Action.CloseOpenOrders(uid, cp)))
 
   // A retry must never see the new position together with the order that the placement settled.
-  override def processTradeOrderPlacement(
-      top: TradeOrderPlacement,
-      settlement: PendingSettlement = PendingSettlement.Direct
-  ): F[Unit] =
-    updateAndRetry(top.userId, top.order.currencyPair) { state =>
-      (top.order, settlement) match
-        case (_: TradeOrder.Exit, PendingSettlement.PartialFlip(requestedAt, remainingEntry)) =>
-          val entry: PendingOrder.Open = requestedAt.fold(remainingEntry)(t => remainingEntry.copy(requestedAt = t))
-          // A delayed close cannot clear a new position, including a flip whose target side is already open.
-          val position = state.currentPosition.filter(p => p.openedAt.isAfter(top.time) || p.position == entry.entry.side)
-          val pending  = state.pendingOrder.filterNot { held =>
-            requestedAt.contains(held.requestedAt) && held.account == top.broker && (held match
-              case PendingOrder.Flip(_, _, _, flipEntry) => flipEntry.side == entry.entry.side
-              // A candle update may have reduced the original flip to a close before the exit completed.
-              case _: PendingOrder.Close => entry.validFor(state.lastTimeStateCandle, state.configRevision).isEmpty
-              // A replay of a retried partial flip finds only the remaining entry already stored at requestedAt.
-              case _: PendingOrder.Open => false)
-          }
-          val stillHeld = requestedAt.forall(id => state.pendingOrder.exists(_.requestedAt == id))
-          state.copy(currentPosition = position, pendingOrder = pending) -> Option.when(position.isEmpty && stillHeld)(entry)
-
-        case (order, other) =>
-          val position = order match
-            case enter: TradeOrder.Enter => positionAfterEntry(state.currentPosition, enter, top)
-            case _: TradeOrder.Exit      => state.currentPosition.filter(_.openedAt.isAfter(top.time))
-          val pending = other match
-            case PendingSettlement.Settled(requestedAt) =>
-              state.pendingOrder.filterNot(held => held.requestedAt == requestedAt && held.account == top.broker)
-            case PendingSettlement.Direct | _: PendingSettlement.PartialFlip => state.pendingOrder
-          state.copy(currentPosition = position, pendingOrder = pending) -> None
-    }
-
-  override def storePendingOrder(uid: UserId, cp: CurrencyPair, order: PendingOrder): F[Unit] =
-    updateAndRetry(uid, cp)(state => state -> Some(order))
+  override def processTradeOrderPlacement(top: TradeOrderPlacement, settlement: PendingSettlement): F[Unit] =
+    modifyState(top.userId, top.order.currencyPair) { state =>
+      val position = top.order match
+        case enter: TradeOrder.Enter => positionAfterEntry(state.currentPosition, enter, top)
+        case _: TradeOrder.Exit      => state.currentPosition.filter(_.openedAt.isAfter(top.time))
+      val pending = settlement match
+        case PendingSettlement.Settled(requestedAt) =>
+          state.pendingOrder.filterNot(held => held.requestedAt == requestedAt && held.account == top.broker)
+        case PendingSettlement.Direct => state.pendingOrder
+      Some(state.copy(currentPosition = position, pendingOrder = pending))
+    }.void
 
   // Recheck the request on each optimistic attempt, but only dispatch after the write succeeds.
-  private def updateAndRetry(uid: UserId, cp: CurrencyPair)(
-      transition: MarketState => (MarketState, Option[PendingOrder])
-  ): F[Unit] =
-    modifyStateWithResult(uid, cp) { current =>
-      val (state, requested) = transition(current)
-      val outcome            = requested.map { order =>
-        // Retries must carry the same millisecond timestamp the database keeps.
-        val request = order.at(order.requestedAt.truncatedTo(ChronoUnit.MILLIS))
-        request.validFor(state.lastTimeStateCandle, state.configRevision) match
-          case None => StoreOutcome.Skipped("the candle or the configuration that signalled it is no longer current")
-          // A previous attempt may have saved this exact order but failed to dispatch its first retry.
-          case Some(next) if state.pendingOrder.contains(next)                                    => StoreOutcome.Stored(next)
-          case Some(next) if state.pendingOrder.exists(!_.requestedAt.isBefore(next.requestedAt)) =>
-            StoreOutcome.Skipped("a different order is pending at the same time or later")
-          case Some(next) if state.pendingOrder.exists(_.covers(next)) => StoreOutcome.Skipped("it is already pending")
-          case Some(next)                                              => StoreOutcome.Stored(next)
-      }
-      val pending = outcome.collect { case StoreOutcome.Stored(next) => next }.orElse(state.pendingOrder)
+  override def storePendingOrder(uid: UserId, cp: CurrencyPair, order: PendingOrder): F[Unit] =
+    modifyStateWithResult(uid, cp) { state =>
+      // Retries must carry the same millisecond timestamp the database keeps.
+      val request = order.at(order.requestedAt.truncatedTo(ChronoUnit.MILLIS))
+      val outcome = request.validFor(state.lastTimeStateCandle, state.configRevision) match
+        case None => StoreOutcome.Skipped("the candle or the configuration that signalled it is no longer current")
+        // A previous attempt may have saved this exact order but failed to dispatch its first retry.
+        case Some(next) if state.pendingOrder.contains(next)                                    => StoreOutcome.Stored(next)
+        case Some(next) if state.pendingOrder.exists(!_.requestedAt.isBefore(next.requestedAt)) =>
+          StoreOutcome.Skipped("a different order is pending at the same time or later")
+        case Some(next) if state.pendingOrder.exists(_.covers(next)) => StoreOutcome.Skipped("it is already pending")
+        case Some(next)                                              => StoreOutcome.Stored(next)
+      val pending = outcome match
+        case StoreOutcome.Stored(next) => Some(next)
+        case StoreOutcome.Skipped(_)   => state.pendingOrder
       F.pure(Some(state.copy(pendingOrder = pending) -> outcome))
-    }.flatMap(_.flatMap(_._2).traverse_ {
-      case StoreOutcome.Stored(held) =>
+    }.flatMap(_.traverse_ {
+      case (_, StoreOutcome.Stored(held)) =>
         logger.warn(s"${held.action.print} on $uid/$cp is pending and will be retried") >>
           dispatcher.dispatch(Action.RetryPendingOrder(uid, cp, held.requestedAt, 1))
-      case StoreOutcome.Skipped(why) => logger.info(s"order on $uid/$cp is not stored: $why")
+      case (_, StoreOutcome.Skipped(why)) => logger.info(s"order on $uid/$cp is not stored: $why")
     })
 
   override def discardPendingOrder(uid: UserId, cp: CurrencyPair, requestedAt: Instant): F[Unit] =

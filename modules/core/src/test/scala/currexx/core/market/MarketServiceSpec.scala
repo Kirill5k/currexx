@@ -143,7 +143,10 @@ class MarketServiceSpec extends IOWordSpec {
 
         val result = for
           svc <- MarketService.make[IO](stateRepo, disp, Processing.fixed)
-          _   <- svc.processTradeOrderPlacement(Trades.order.copy(executions = executions, brokerPosition = brokerPosition))
+          _   <- svc.processTradeOrderPlacement(
+            Trades.order.copy(executions = executions, brokerPosition = brokerPosition),
+            PendingSettlement.Direct
+          )
         yield ()
         result.map { _ =>
           verify(stateRepo).find(Users.uid, Markets.gbpeur)
@@ -223,7 +226,7 @@ class MarketServiceSpec extends IOWordSpec {
 
         val result = for
           svc <- MarketService.make[IO](stateRepo, disp, Processing.fixed)
-          _   <- svc.processTradeOrderPlacement(exit)
+          _   <- svc.processTradeOrderPlacement(exit, PendingSettlement.Direct)
         yield ()
 
         result.asserting { _ =>
@@ -238,7 +241,7 @@ class MarketServiceSpec extends IOWordSpec {
 
         val result = for
           svc <- MarketService.make[IO](stateRepo, disp, Processing.fixed)
-          _   <- svc.processTradeOrderPlacement(exit)
+          _   <- svc.processTradeOrderPlacement(exit, PendingSettlement.Direct)
         yield ()
 
         result.asserting { _ =>
@@ -311,121 +314,12 @@ class MarketServiceSpec extends IOWordSpec {
 
         val result = for
           svc <- MarketService.make[IO](stateRepo, disp, Processing.fixed)
-          _   <- svc.processTradeOrderPlacement(exit)
+          _   <- svc.processTradeOrderPlacement(exit, PendingSettlement.Direct)
         yield ()
 
         result.asserting { _ =>
           verify(stateRepo).save(read.copy(currentPosition = None))
           verify(stateRepo).save(latest.copy(currentPosition = None))
-          disp.submittedActions mustBe empty
-        }
-      }
-    }
-
-    "processTradeOrderPlacement with a remaining entry" should {
-      val exit = Trades.order.copy(order = TradeOrder.Exit(Markets.gbpeur, Some(BigDecimal("1.30"))), time = Markets.ts)
-      val close: PendingOrder.Close = PendingOrder.Close(requestedAt, Trades.account, exitGuard)
-      val flip: PendingOrder.Flip   = PendingOrder.Flip(requestedAt, Trades.account, exitGuard, entrySignal(TradeOrder.Position.Sell))
-      val entry: PendingOrder.Open  = PendingOrder.Open(requestedAt, Trades.account, entrySignal(TradeOrder.Position.Sell))
-      val flipping                  = signalling.copy(pendingOrder = Some(flip))
-      val retryId                   = Some(requestedAt)
-
-      List(("a fresh flip", signalling, None), ("a retried flip", flipping, retryId)).foreach { (description, state, id) =>
-        s"record the close and keep only the remaining entry of $description in one write" in {
-          val (stateRepo, disp) = mocks
-          when(stateRepo.find(Users.uid, Markets.gbpeur)).thenReturnSome(state)
-          when(stateRepo.save(any[MarketState])).thenReturnIO(true)
-
-          (for
-            svc <- MarketService.make[IO](stateRepo, disp, Processing.fixed)
-            _   <- svc.processTradeOrderPlacement(exit, PendingSettlement.PartialFlip(id, entry))
-          yield ()).asserting { _ =>
-            verify(stateRepo).save(state.copy(currentPosition = None, pendingOrder = Some(entry)))
-            verify(stateRepo, times(1)).save(any[MarketState])
-            disp.submittedActions mustBe List(Action.RetryPendingOrder(Users.uid, Markets.gbpeur, requestedAt, 1))
-          }
-        }
-      }
-
-      "restart retries without rewriting the entry when a fresh flip is replayed" in {
-        val (stateRepo, disp)           = mocks
-        val held                        = signalling.copy(currentPosition = None, pendingOrder = Some(entry))
-        val replayed: PendingOrder.Open = entry.copy(requestedAt = requestedAt.plusNanos(1))
-        when(stateRepo.find(Users.uid, Markets.gbpeur)).thenReturnSome(held)
-
-        (for
-          svc <- MarketService.make[IO](stateRepo, disp, Processing.fixed)
-          _   <- svc.processTradeOrderPlacement(exit, PendingSettlement.PartialFlip(None, replayed))
-        yield ()).asserting { _ =>
-          verify(stateRepo).find(Users.uid, Markets.gbpeur)
-          verifyNoMoreInteractions(stateRepo)
-          disp.submittedActions mustBe List(Action.RetryPendingOrder(Users.uid, Markets.gbpeur, requestedAt, 1))
-        }
-      }
-
-      val expired      = signalling.copy(lastTimeStateCandle = Some(Markets.ts))
-      val newerClose   = Some(close.copy(requestedAt = requestedAt.plusMillis(1)))
-      val otherFlip    = Some(pending(TradeAction.FlipToLong))
-      val otherAccount = Some(flip.copy(account = Trades.account.copy(id = "other")))
-      List(
-        ("discard an expired entry", expired, None, None),
-        ("settle a flip after a configuration change", flipping.copy(configRevision = Some(4L)), retryId, None),
-        ("settle a flip already reduced to a close", expired.copy(pendingOrder = Some(close)), retryId, None),
-        ("not revive a discarded flip", signalling, retryId, None),
-        ("keep a newer close", signalling.copy(pendingOrder = newerClose), None, newerClose),
-        ("keep a newer close even after expiry", expired.copy(pendingOrder = newerClose), retryId, newerClose),
-        ("keep a same-time flip on a fresh placement", flipping, None, Some(flip)),
-        ("keep a different flip at the same time", signalling.copy(pendingOrder = otherFlip), retryId, otherFlip),
-        ("keep a different account's flip", signalling.copy(pendingOrder = otherAccount), retryId, otherAccount)
-      ).foreach { (description, state, id, expected) =>
-        s"record the confirmed close but $description without retrying the entry" in {
-          val (stateRepo, disp) = mocks
-          when(stateRepo.find(Users.uid, Markets.gbpeur)).thenReturnSome(state)
-          when(stateRepo.save(any[MarketState])).thenReturnIO(true)
-
-          (for
-            svc <- MarketService.make[IO](stateRepo, disp, Processing.fixed)
-            _   <- svc.processTradeOrderPlacement(exit, PendingSettlement.PartialFlip(id, entry))
-          yield ()).asserting { _ =>
-            verify(stateRepo).save(state.copy(currentPosition = None, pendingOrder = expected))
-            verify(stateRepo, times(1)).save(any[MarketState])
-            disp.submittedActions mustBe empty
-          }
-        }
-      }
-
-      List(
-        "the target position has already opened" -> Markets.positionState.copy(position = TradeOrder.Position.Sell),
-        "the old side reopened after the close"  -> Markets.positionState.copy(openedAt = exit.time.plusMillis(1))
-      ).foreach { (description, position) =>
-        s"ignore a delayed flip transition if $description" in {
-          val (stateRepo, disp) = mocks
-          when(stateRepo.find(Users.uid, Markets.gbpeur)).thenReturnSome(signalling.copy(currentPosition = Some(position)))
-
-          (for
-            svc <- MarketService.make[IO](stateRepo, disp, Processing.fixed)
-            _   <- svc.processTradeOrderPlacement(exit, PendingSettlement.PartialFlip(None, entry))
-          yield ()).asserting { _ =>
-            verify(stateRepo).find(Users.uid, Markets.gbpeur)
-            verifyNoMoreInteractions(stateRepo)
-            disp.submittedActions mustBe empty
-          }
-        }
-      }
-
-      "recheck the remaining entry after a version conflict and apply only the close if the candle advanced" in {
-        val (stateRepo, disp) = mocks
-        val before            = flipping.copy(version = Some(1))
-        val latest            = expired.copy(version = Some(2), pendingOrder = Some(close))
-        when(stateRepo.find(Users.uid, Markets.gbpeur)).thenReturn(IO.pure(Some(before)), IO.pure(Some(latest)))
-        when(stateRepo.save(any[MarketState])).thenReturn(IO.pure(false), IO.pure(true))
-
-        (for
-          svc <- MarketService.make[IO](stateRepo, disp, Processing.fixed)
-          _   <- svc.processTradeOrderPlacement(exit, PendingSettlement.PartialFlip(retryId, entry))
-        yield ()).asserting { _ =>
-          verify(stateRepo).save(before.copy(currentPosition = None, pendingOrder = Some(entry)))
-          verify(stateRepo).save(latest.copy(currentPosition = None, pendingOrder = None))
           disp.submittedActions mustBe empty
         }
       }

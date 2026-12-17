@@ -20,8 +20,7 @@ enum Action:
   case ProcessMarketData(uid: UserId, data: MarketTimeSeriesData)
   case ProcessSignals(uid: UserId, currencyPair: CurrencyPair, batch: SignalBatch)
   case ProcessMarketStateUpdate(uid: UserId, currencyPair: CurrencyPair)
-  // A partially completed flip applies its exit and stores only the remaining entry in the same write.
-  case ProcessTradeOrderPlacement(order: TradeOrderPlacement, settlement: PendingSettlement = PendingSettlement.Direct)
+  case ProcessTradeOrderPlacement(order: TradeOrderPlacement, settlement: PendingSettlement)
   case CloseOpenOrders(uid: UserId, currencyPair: CurrencyPair)
   case CloseAllOpenOrders(uid: UserId)
   case StorePendingOrder(uid: UserId, currencyPair: CurrencyPair, order: PendingOrder)

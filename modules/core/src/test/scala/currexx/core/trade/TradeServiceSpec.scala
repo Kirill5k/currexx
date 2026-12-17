@@ -277,7 +277,7 @@ class TradeServiceSpec extends IOWordSpec {
             verify(orderStatusRepo).save(placedOrder, OrderPlacementStatus.Success)
             verify(orderRepo, never).findLatestBy(any[UserId], any[CurrencyPair])
             verify(orderRepo).save(placedOrder)
-            disp.submittedActions mustBe List(Action.ProcessTradeOrderPlacement(placedOrder))
+            disp.submittedActions mustBe List(Action.ProcessTradeOrderPlacement(placedOrder, PendingSettlement.Direct))
             res mustBe ()
           }
         }
@@ -328,7 +328,7 @@ class TradeServiceSpec extends IOWordSpec {
           verify(orderStatusRepo).save(placedOrder, OrderPlacementStatus.NoPosition)
           verify(orderRepo, never).save(any[TradeOrderPlacement])
           verify(orderRepo, never).findLatestBy(any[UserId], any[CurrencyPair])
-          disp.submittedActions mustBe List(Action.ProcessTradeOrderPlacement(placedOrder))
+          disp.submittedActions mustBe List(Action.ProcessTradeOrderPlacement(placedOrder, PendingSettlement.Direct))
           res mustBe ()
         }
       }
@@ -378,7 +378,7 @@ class TradeServiceSpec extends IOWordSpec {
           verify(orderStatusRepo).save(placedOrder, OrderPlacementStatus.Pending)
           verify(orderRepo).save(placedOrder)
           verifyNoInteractions(dataClient)
-          disp.submittedActions mustBe List(Action.ProcessTradeOrderPlacement(placedOrder))
+          disp.submittedActions mustBe List(Action.ProcessTradeOrderPlacement(placedOrder, PendingSettlement.Direct))
         }
       }
 
@@ -449,8 +449,8 @@ class TradeServiceSpec extends IOWordSpec {
           verify(orderRepo).save(placedExit)
           verify(orderRepo).save(placedOrder)
           disp.submittedActions mustBe List(
-            Action.ProcessTradeOrderPlacement(placedExit),
-            Action.ProcessTradeOrderPlacement(placedOrder)
+            Action.ProcessTradeOrderPlacement(placedExit, PendingSettlement.Direct),
+            Action.ProcessTradeOrderPlacement(placedOrder, PendingSettlement.Direct)
           )
         }
       }
@@ -480,8 +480,8 @@ class TradeServiceSpec extends IOWordSpec {
           verify(orderRepo).save(placedExit)
           verify(orderRepo).save(placedOrder)
           disp.submittedActions mustBe List(
-            Action.ProcessTradeOrderPlacement(placedExit),
-            Action.ProcessTradeOrderPlacement(placedOrder)
+            Action.ProcessTradeOrderPlacement(placedExit, PendingSettlement.Direct),
+            Action.ProcessTradeOrderPlacement(placedOrder, PendingSettlement.Direct)
           )
         }
       }
@@ -541,8 +541,8 @@ class TradeServiceSpec extends IOWordSpec {
             else verify(orderRepo, never).save(placedExitOrder)
             verify(orderRepo).save(placedOrder)
             disp.submittedActions mustBe List(
-              Action.ProcessTradeOrderPlacement(placedExitOrder),
-              Action.ProcessTradeOrderPlacement(placedOrder)
+              Action.ProcessTradeOrderPlacement(placedExitOrder, PendingSettlement.Direct),
+              Action.ProcessTradeOrderPlacement(placedOrder, PendingSettlement.Direct)
             )
           }
         }
@@ -577,7 +577,7 @@ class TradeServiceSpec extends IOWordSpec {
             verifyNoMoreInteractions(brokerClient)
             verify(orderRepo).findLatestBy(Users.uid, Markets.gbpeur)
             verify(orderRepo).save(placedOrder)
-            disp.submittedActions mustBe List(Action.ProcessTradeOrderPlacement(placedOrder))
+            disp.submittedActions mustBe List(Action.ProcessTradeOrderPlacement(placedOrder, PendingSettlement.Direct))
             res mustBe ()
           }
         }
@@ -645,7 +645,7 @@ class TradeServiceSpec extends IOWordSpec {
           verifyNoMoreInteractions(brokerClient)
           verify(orderStatusRepo).save(placedOrder, OrderPlacementStatus.Success)
           verify(orderRepo).save(placedOrder)
-          disp.submittedActions mustBe List(Action.ProcessTradeOrderPlacement(placedOrder))
+          disp.submittedActions mustBe List(Action.ProcessTradeOrderPlacement(placedOrder, PendingSettlement.Direct))
           res mustBe ()
         }
       }
@@ -727,7 +727,7 @@ class TradeServiceSpec extends IOWordSpec {
           verify(brokerClient).submit(Trades.broker, exitOrder)
           verify(orderStatusRepo).save(placedExit, OrderPlacementStatus.Success)
           verify(orderRepo).save(placedExit)
-          disp.submittedActions mustBe List(Action.ProcessTradeOrderPlacement(placedExit))
+          disp.submittedActions mustBe List(Action.ProcessTradeOrderPlacement(placedExit, PendingSettlement.Direct))
         }
       }
 
@@ -829,7 +829,7 @@ class TradeServiceSpec extends IOWordSpec {
           verify(brokerClient).submit(Trades.broker, exitOrder)
           verify(orderStatusRepo).save(placedOrder, OrderPlacementStatus.Success)
           verify(orderRepo).save(placedOrder)
-          disp.submittedActions mustBe List(Action.ProcessTradeOrderPlacement(placedOrder))
+          disp.submittedActions mustBe List(Action.ProcessTradeOrderPlacement(placedOrder, PendingSettlement.Direct))
           res mustBe ()
         }
       }
@@ -859,7 +859,7 @@ class TradeServiceSpec extends IOWordSpec {
           verify(brokerClient).submit(Trades.broker, exitOrder)
           verify(orderStatusRepo).save(placedOrder, OrderPlacementStatus.Success)
           verify(orderRepo).save(placedOrder)
-          disp.submittedActions mustBe List(Action.ProcessTradeOrderPlacement(placedOrder))
+          disp.submittedActions mustBe List(Action.ProcessTradeOrderPlacement(placedOrder, PendingSettlement.Direct))
           res mustBe ()
         }
       }
@@ -997,7 +997,7 @@ class TradeServiceSpec extends IOWordSpec {
                   PendingOrder.Close(now, Trades.account, ExitGuard(guardedTrades, refusedExit.price), trigger = None)
                 )
               )
-              .toList :+ Action.ProcessTradeOrderPlacement(placedExit)
+              .toList :+ Action.ProcessTradeOrderPlacement(placedExit, PendingSettlement.Direct)
           }
         }
       }
@@ -1096,7 +1096,7 @@ class TradeServiceSpec extends IOWordSpec {
           verify(brokerClient).submit(settings.broker, order)
           verify(orderStatusRepo).save(placedOrder, OrderPlacementStatus.Success)
           verify(orderRepo).save(placedOrder)
-          disp.submittedActions mustBe List(Action.ProcessTradeOrderPlacement(placedOrder))
+          disp.submittedActions mustBe List(Action.ProcessTradeOrderPlacement(placedOrder, PendingSettlement.Direct))
           res mustBe ()
         }
       }
@@ -1157,7 +1157,7 @@ class TradeServiceSpec extends IOWordSpec {
           verify(brokerClient).submit(settings.broker, exitOrder)
           verify(orderStatusRepo).save(placedOrder, OrderPlacementStatus.Success)
           verify(orderRepo).save(placedOrder)
-          disp.submittedActions mustBe List(Action.ProcessTradeOrderPlacement(placedOrder))
+          disp.submittedActions mustBe List(Action.ProcessTradeOrderPlacement(placedOrder, PendingSettlement.Direct))
         }
       }
 
@@ -1187,7 +1187,7 @@ class TradeServiceSpec extends IOWordSpec {
           verifyNoMoreInteractions(brokerClient)
           verify(orderStatusRepo).save(placedOrder, OrderPlacementStatus.Success)
           verify(orderRepo).save(placedOrder)
-          disp.submittedActions mustBe List(Action.ProcessTradeOrderPlacement(placedOrder))
+          disp.submittedActions mustBe List(Action.ProcessTradeOrderPlacement(placedOrder, PendingSettlement.Direct))
           res mustBe ()
         }
       }
@@ -1313,14 +1313,17 @@ class TradeServiceSpec extends IOWordSpec {
                 if closeStatus == OrderPlacementStatus.Success then verify(orderRepo).save(placedExitOrder)
                 else verify(orderRepo, never).save(placedExitOrder)
                 verify(orderRepo).save(placedOpenOrder)
-                disp.submittedActions mustBe List(Action.ProcessTradeOrderPlacement(placedOpenOrder))
+                disp.submittedActions mustBe List(Action.ProcessTradeOrderPlacement(placedOpenOrder, PendingSettlement.Direct))
               }
             }
           }
 
+          // The pair is left flat: no entry is held for a later attempt
           List[(String, Either[Throwable, OrderPlacementResult])](
-            "cancelled" -> Right(OrderPlacementResult.Cancelled("MARKET_HALTED")),
-            "failed"    -> Left(new RuntimeException("Entry response could not be confirmed"))
+            "cancelled"     -> Right(OrderPlacementResult.Cancelled("MARKET_HALTED")),
+            "market-closed" -> Right(OrderPlacementResult.MarketClosed()),
+            "rate-limited"  -> Left(AppError.BrokerUnavailable("HTTP 429")),
+            "failed"        -> Left(new RuntimeException("Entry response could not be confirmed"))
           ).foreach { case (description, entryResult) =>
             s"publish the $closeStatus exit when the flip from $initialPosition to $targetPosition has a $description entry" in {
               val (runtime, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
@@ -1366,52 +1369,8 @@ class TradeServiceSpec extends IOWordSpec {
                 if closeStatus == OrderPlacementStatus.Success then verify(orderRepo).save(placedExitOrder)
                 else verify(orderRepo, never).save(placedExitOrder)
                 verify(orderRepo, never).save(placedOpenOrder)
-                disp.submittedActions mustBe List(Action.ProcessTradeOrderPlacement(placedExitOrder))
+                disp.submittedActions mustBe List(Action.ProcessTradeOrderPlacement(placedExitOrder, PendingSettlement.Direct))
               }
-            }
-          }
-
-          s"hold only $openAction when the market closes after the $closeStatus exit of $flipAction" in {
-            val (runtime, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
-            val openRule        = Rule(openAction, Rule.Condition.TrendIs(Direction.Upward))
-            val settings        = Settings.trade.copy(strategy = TradeStrategy(List(openRule), Nil))
-            val tradeState      = state.copy(currentPosition = state.currentPosition.map(_.copy(position = initialPosition)))
-            val exitOrder       = TradeOrder.Exit(state.currencyPair, Some(BigDecimal(Markets.priceRange.close)))
-            val placedExitOrder =
-              TradeOrderPlacement(
-                Users.uid,
-                exitOrder,
-                settings.broker.account,
-                now,
-                closeResult.executions,
-                trigger = ruleTrigger(flipAction)
-              )
-            val openOrder       = settings.trading.toOrder(targetPosition, state.currencyPair, Markets.priceRange.close)
-            val placedOpenOrder = TradeOrderPlacement(Users.uid, openOrder, settings.broker.account, now, trigger = ruleTrigger(flipAction))
-            when(runtime.loadTradeSettings(any[UserId])).thenReturnIO(settings)
-            when(dataClient.latestPrice(any[CurrencyPair])).thenReturnIO(Markets.priceRange)
-            when(brokerClient.find(any[BrokerParameters], any[NonEmptyList[CurrencyPair]])).thenReturnIO(List(heldPosition))
-            when(brokerClient.submit(settings.broker, exitOrder)).thenReturnIO(closeResult)
-            when(brokerClient.submit(settings.broker, openOrder)).thenReturnIO(OrderPlacementResult.MarketClosed())
-            when(orderStatusRepo.save(any[TradeOrderPlacement], any[OrderPlacementStatus])).thenReturnUnit
-            when(orderRepo.save(any[TradeOrderPlacement])).thenReturnUnit
-
-            val result = for
-              svc <- makeService(orderRepo, orderStatusRepo, brokerClient, dataClient, disp, runtime)
-              _   <- svc.processMarketStateUpdate(tradeState)
-            yield ()
-
-            result.asserting { _ =>
-              verify(brokerClient).find(settings.broker, NonEmptyList.one(state.currencyPair))
-              verify(brokerClient).submit(settings.broker, exitOrder)
-              verify(brokerClient).submit(settings.broker, openOrder)
-              verifyNoMoreInteractions(brokerClient)
-              verify(orderStatusRepo).save(placedExitOrder, closeStatus)
-              verify(orderStatusRepo).save(placedOpenOrder, OrderPlacementStatus.MarketClosed)
-              verify(orderRepo, never).save(placedOpenOrder)
-              disp.submittedActions mustBe List(
-                Action.ProcessTradeOrderPlacement(placedExitOrder, PendingSettlement.PartialFlip(None, signalledOpen(targetPosition)))
-              )
             }
           }
         }
@@ -1460,7 +1419,7 @@ class TradeServiceSpec extends IOWordSpec {
 
           result.asserting { case (firstResult, exitActions) =>
             firstResult mustBe Left(recordingError)
-            exitActions mustBe List(Action.ProcessTradeOrderPlacement(placedExitOrder))
+            exitActions mustBe List(Action.ProcessTradeOrderPlacement(placedExitOrder, PendingSettlement.Direct))
             // Before the entry, after its fill, and again when the retry finds the position open
             verify(brokerClient, times(3)).find(settings.broker, NonEmptyList.one(state.currencyPair))
             verify(brokerClient).submit(settings.broker, exitOrder)
@@ -1474,8 +1433,8 @@ class TradeServiceSpec extends IOWordSpec {
             verify(orderRepo).save(placedOpenOrder)
             verify(orderRepo).save(foundOpenOrder)
             disp.submittedActions mustBe List(
-              Action.ProcessTradeOrderPlacement(placedExitOrder),
-              Action.ProcessTradeOrderPlacement(foundOpenOrder)
+              Action.ProcessTradeOrderPlacement(placedExitOrder, PendingSettlement.Direct),
+              Action.ProcessTradeOrderPlacement(foundOpenOrder, PendingSettlement.Direct)
             )
           }
         }
@@ -1524,7 +1483,7 @@ class TradeServiceSpec extends IOWordSpec {
               verifyNoMoreInteractions(brokerClient)
               verify(orderStatusRepo).save(placedOpenOrder, OrderPlacementStatus.Success)
               verify(orderRepo).save(placedOpenOrder)
-              disp.submittedActions mustBe List(Action.ProcessTradeOrderPlacement(placedOpenOrder))
+              disp.submittedActions mustBe List(Action.ProcessTradeOrderPlacement(placedOpenOrder, PendingSettlement.Direct))
             }
           }
         }
@@ -1628,7 +1587,7 @@ class TradeServiceSpec extends IOWordSpec {
           verify(brokerClient).submit(Trades.broker, exitOrder)
           verify(orderStatusRepo).save(placedOrder, OrderPlacementStatus.Success)
           verify(orderRepo).save(placedOrder)
-          disp.submittedActions mustBe List(Action.ProcessTradeOrderPlacement(placedOrder))
+          disp.submittedActions mustBe List(Action.ProcessTradeOrderPlacement(placedOrder, PendingSettlement.Direct))
         }
       }
 
@@ -1688,7 +1647,7 @@ class TradeServiceSpec extends IOWordSpec {
             if recovered then
               verify(broker).findEntryExecutions(Trades.broker, state.currencyPair, TradeOrder.Position.Buy)
               verify(orders).save(placed)
-              disp.submittedActions mustBe List(Action.ProcessTradeOrderPlacement(placed))
+              disp.submittedActions mustBe List(Action.ProcessTradeOrderPlacement(placed, PendingSettlement.Direct))
             else
               verifyNoInteractions(orders, statuses)
               disp.submittedActions mustBe empty
@@ -1802,7 +1761,7 @@ class TradeServiceSpec extends IOWordSpec {
 
         result.asserting { _ =>
           verify(brokerClient).submit(settings.broker, order)
-          disp.submittedActions mustBe List(Action.ProcessTradeOrderPlacement(placedOrder))
+          disp.submittedActions mustBe List(Action.ProcessTradeOrderPlacement(placedOrder, PendingSettlement.Direct))
         }
       }
     }
@@ -2312,9 +2271,9 @@ class TradeServiceSpec extends IOWordSpec {
       }
 
       List(
-        (TradeAction.FlipToShort, TradeAction.OpenShort, TradeOrder.Position.Sell, TradeOrder.Position.Buy),
-        (TradeAction.FlipToLong, TradeAction.OpenLong, TradeOrder.Position.Buy, TradeOrder.Position.Sell)
-      ).foreach { case (flipAction, openAction, targetPosition, initialPosition) =>
+        (TradeAction.FlipToShort, TradeOrder.Position.Sell, TradeOrder.Position.Buy),
+        (TradeAction.FlipToLong, TradeOrder.Position.Buy, TradeOrder.Position.Sell)
+      ).foreach { case (flipAction, targetPosition, initialPosition) =>
         val openOrder    = settings.trading.toOrder(targetPosition, state.currencyPair, Markets.priceRange.close)
         val openedOrder  = Trades.openedOrder.copy(position = targetPosition, tradeIds = List("47"))
         val heldPosition = Trades.openedOrder.copy(position = initialPosition)
@@ -2392,13 +2351,14 @@ class TradeServiceSpec extends IOWordSpec {
 
           val placedExit =
             TradeOrderPlacement(Users.uid, exitOrder, settings.broker.account, now, closeResult.executions, trigger = retried(flipAction))
-          val keepEntry: Action.ProcessTradeOrderPlacement =
-            Action.ProcessTradeOrderPlacement(placedExit, PendingSettlement.PartialFlip(Some(requestedAt), pendingOpen(targetPosition)))
-          List[(String, IO[OrderPlacementResult], Action)](
-            (s"keep only $openAction on a market closure", IO.pure(OrderPlacementResult.MarketClosed()), keepEntry),
-            (s"keep only $openAction on a rate limit", IO.raiseError(AppError.BrokerUnavailable("HTTP 429")), keepEntry),
-            ("settle only the exit on a permanent rejection", IO.raiseError(AppError.ClientFailure("oanda", "400")), settling(placedExit))
-          ).foreach { (description, refusal, expected) =>
+          val rateLimited = AppError.BrokerUnavailable("HTTP 429")
+          val rejected    = AppError.ClientFailure("oanda", "400")
+          // An entry that the broker cannot take yet publishes nothing: the flip stays stored and its next retry enters again
+          List[(String, IO[OrderPlacementResult], Either[Throwable, RetryResult], List[Action])](
+            ("keep the flip on a market closure", IO.pure(OrderPlacementResult.MarketClosed()), Right(RetryResult.MarketClosed), Nil),
+            ("keep the flip on a rate limit", IO.raiseError(rateLimited), Left(rateLimited), Nil),
+            ("settle only the exit on a permanent rejection", IO.raiseError(rejected), Right(RetryResult.Done), List(settling(placedExit)))
+          ).foreach { (description, refusal, expected, published) =>
             s"$description after the ${closeResult.status} exit of a pending $flipAction" in {
               val (runtime, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
               when(runtime.loadTradeSettings(any[UserId])).thenReturnIO(settings)
@@ -2412,11 +2372,11 @@ class TradeServiceSpec extends IOWordSpec {
 
               val result = for
                 svc <- makeService(orderRepo, orderStatusRepo, brokerClient, dataClient, disp, runtime)
-                res <- svc.retryPendingOrder(flipping, requestedAt)
+                res <- svc.retryPendingOrder(flipping, requestedAt).attempt
               yield res
 
               result.asserting { res =>
-                res mustBe RetryResult.Done
+                res mustBe expected
                 verify(brokerClient).find(settings.broker, NonEmptyList.one(state.currencyPair))
                 verify(brokerClient).closeIfUnchanged(settings.broker, exitOrder, guardedTrades)
                 verify(brokerClient).submit(settings.broker, openOrder)
@@ -2425,7 +2385,7 @@ class TradeServiceSpec extends IOWordSpec {
                   verify(orderStatusRepo).save(placedExit, OrderPlacementStatus.Success)
                   val _ = verify(orderRepo).save(placedExit)
                 verifyNoMoreInteractions(orderRepo, orderStatusRepo)
-                disp.submittedActions mustBe List(expected)
+                disp.submittedActions mustBe published
               }
             }
           }

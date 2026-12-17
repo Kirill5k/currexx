@@ -27,7 +27,7 @@ final case class EntrySignal(
   def isValidFor(candleTime: Option[Instant], configRevision: Option[Long]): Boolean =
     this.candleTime == candleTime && this.configRevision == configRevision
 
-/** A market-closed order, an unconfirmed close, or the remaining entry of a partially completed flip.
+/** A market-closed order or an unconfirmed close.
   *
   * The order is only ever sent again for what it was requested for: to the same account, for the same trades, and with its entry leg only
   * under the candle and the configuration that signalled it.
@@ -114,6 +114,5 @@ object PendingOrder:
 enum PendingSettlement:
   case Direct
   case Settled(requestedAt: Instant)
-  case PartialFlip(requestedAt: Option[Instant], remainingEntry: PendingOrder.Open)
 
   def keepsPendingOrder: Boolean = this != Direct

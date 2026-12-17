@@ -17,9 +17,9 @@ final private[oanda] case class OpenPositionRequest(order: OpenPositionOrder) de
 // Check for definitive cancellations before decoding fills, including when only one side was cancelled.
 final private[oanda] case class ClosePositionResponse(
     longOrderFillTransaction: Option[Json],
-    longOrderCancelTransaction: Option[CloseOrderCancelTransaction],
+    longOrderCancelTransaction: Option[OrderCancelTransaction],
     shortOrderFillTransaction: Option[Json],
-    shortOrderCancelTransaction: Option[CloseOrderCancelTransaction]
+    shortOrderCancelTransaction: Option[OrderCancelTransaction]
 ) derives Codec.AsObject:
   def toResult(request: ClosePositionRequest, tradeIds: List[String]): Either[String, OrderPlacementResult] =
     val fills         = List(longOrderFillTransaction, shortOrderFillTransaction).flatten
@@ -44,14 +44,11 @@ final private[oanda] case class ClosePositionResponse(
               .toRight(s"invalid fill: ${error.getMessage}")
       }
 
-final private[oanda] case class CloseOrderCancelTransaction(reason: String) derives Codec.AsObject
-
+// Only the fields that are read are decoded: a created order whose response does not decode is looked up instead.
 final private[oanda] case class OpenPositionResponse(
     orderCreateTransaction: OrderTransaction,
     orderFillTransaction: Option[OrderFillTransaction],
-    orderCancelTransaction: Option[OrderCancelTransaction],
-    relatedTransactionIDs: List[String],
-    lastTransactionID: String
+    orderCancelTransaction: Option[OrderCancelTransaction]
 ) derives Codec.AsObject:
   def isMarketHalted: Boolean =
     orderFillTransaction.isEmpty && orderCancelTransaction.exists(_.reason == "MARKET_HALTED")
@@ -63,14 +60,9 @@ final private[oanda] case class OpenPositionResponse(
       case (None, Some(fill))  => OrderPlacementResult.filled(fill.toExecution)
       case (None, None)        => OrderPlacementResult.Pending(OrderRef(clientOrderId, Some(orderCreateTransaction.id)))
 
-final private[oanda] case class OrderTransaction(
-    id: String,
-    time: Instant,
-    userID: Int,
-    accountID: String,
-    batchID: String,
-    requestID: Option[String]
-) derives Codec.AsObject
+final private[oanda] case class OrderTransaction(id: String) derives Codec.AsObject
+
+final private[oanda] case class OrderCancelTransaction(reason: String) derives Codec.AsObject
 
 // Only the fields that make up an execution are decoded, so unrelated metadata cannot break fill detection.
 final private[oanda] case class OrderFillTransaction(
@@ -97,17 +89,6 @@ final private[oanda] case class OrderFillTransaction(
 final private[oanda] case class TradeRef(tradeID: String) derives Codec.AsObject
 
 final private[oanda] case class FillTransactionResponse(transaction: OrderFillTransaction) derives Codec.AsObject
-
-final private[oanda] case class OrderCancelTransaction(
-    id: String,
-    time: Instant,
-    userID: Int,
-    accountID: String,
-    batchID: String,
-    requestID: Option[String],
-    `type`: String,
-    reason: String
-) derives Codec.AsObject
 
 private[oanda] object OpenPositionRequest:
   def from(order: TradeOrder.Enter, clientOrderId: String): OpenPositionRequest =

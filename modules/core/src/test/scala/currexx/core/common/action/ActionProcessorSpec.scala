@@ -170,7 +170,7 @@ class ActionProcessorSpec extends IOWordSpec {
       when(marksvc.processTradeOrderPlacement(Trades.order, PendingSettlement.Direct)).thenReturnUnit
       when(marksvc.processTradeOrderPlacement(Trades.order, settled)).thenReturnUnit
       (for
-        _         <- dispatcher.dispatch(Action.ProcessTradeOrderPlacement(Trades.order))
+        _         <- dispatcher.dispatch(Action.ProcessTradeOrderPlacement(Trades.order, PendingSettlement.Direct))
         _         <- dispatcher.dispatch(Action.ProcessTradeOrderPlacement(Trades.order, settled))
         processor <- makeProcessor(dispatcher, monsvc, sigsvc, marksvc, tradesvc, settvc)
         _         <- processor.run.compile.drain
@@ -566,7 +566,7 @@ class ActionProcessorSpec extends IOWordSpec {
       val uid       = Users.uid
       val cp        = Markets.gbpeur
       val pairs     = NonEmptyList.of(cp, Markets.gbpusd)
-      val placement = Action.ProcessTradeOrderPlacement(Trades.order)
+      val placement = Action.ProcessTradeOrderPlacement(Trades.order, PendingSettlement.Direct)
       placement.logName mustBe s"ProcessTradeOrderPlacement($uid/$cp)"
       Action.Retried(placement, 1).logName mustBe placement.logName
       Action.CloseOpenOrders(uid, cp).logName mustBe s"CloseOpenOrders($uid/$cp)"
@@ -576,29 +576,10 @@ class ActionProcessorSpec extends IOWordSpec {
       Action.FetchMarketData(uid, pairs, Interval.H1, CandleCount.Default).logName mustBe s"FetchMarketData($uid/[$cp,${Markets.gbpusd}])"
     }
 
-    "retry an unsaved flip transition even when it started without a pending order" in {
-      val (monsvc, sigsvc, marksvc, tradesvc, settvc) = mocks
-      val dispatcher                                  = MockActionDispatcher[IO]
-      val exit = Trades.order.copy(order = TradeOrder.Exit(Markets.gbpeur, Some(BigDecimal(Markets.priceRange.close))))
-      val remaining: PendingOrder.Open = PendingOrder.Open(requestedAt, Trades.account, EntrySignal(TradeOrder.Position.Sell))
-      val settlement                   = PendingSettlement.PartialFlip(None, remaining)
-      val partial                      = Action.ProcessTradeOrderPlacement(exit, settlement)
-      when(marksvc.processTradeOrderPlacement(exit, settlement)).thenReturn(IO.raiseError(new RuntimeException("db unavailable")))
-      (for
-        events    <- Ref.of[IO, List[String]](Nil)
-        _         <- dispatcher.dispatch(Action.Retried(partial, 5))
-        processor <- makeProcessor(dispatcher, monsvc, sigsvc, marksvc, tradesvc, settvc)(using recordingSleeps(events), summon[Logger[IO]])
-        _         <- processor.run.compile.drain
-      yield ()).asserting { _ =>
-        verify(marksvc).processTradeOrderPlacement(exit, settlement)
-        dispatcher.submittedActions.toList mustBe List(Action.Retried(partial, 5), Action.Retried(partial, 6))
-      }
-    }
-
     "give up an action that keeps no pending order after five retries" in {
       val (monsvc, sigsvc, marksvc, tradesvc, settvc) = mocks
       val dispatcher                                  = MockActionDispatcher[IO]
-      val placement                                   = Action.ProcessTradeOrderPlacement(Trades.order)
+      val placement                                   = Action.ProcessTradeOrderPlacement(Trades.order, PendingSettlement.Direct)
       when(marksvc.processTradeOrderPlacement(Trades.order, PendingSettlement.Direct))
         .thenReturn(IO.raiseError(new RuntimeException("database is unreachable")))
       (for

@@ -5,7 +5,7 @@ import cats.effect.unsafe.IORuntime
 import cats.effect.{IO, Ref}
 import cats.syntax.parallel.*
 import cats.syntax.traverse.*
-import currexx.core.common.action.{Action, ActionDispatcher}
+import currexx.core.common.action.Action
 import currexx.core.common.db.Repository
 import currexx.core.fixtures.{Markets, Processing, Signals, Trades, Users}
 import currexx.core.market.{MarketProfile, MarketService, MarketState, PositionState, ProfileTransition, Reading}
@@ -132,7 +132,7 @@ class MarketStateRepositorySpec extends MongoSpec {
           repo       <- MarketStateRepository.make(db)
           _          <- repo.save(state)
           service    <- MarketService.make[IO](repo, dispatcher, Processing.fixed)
-          _          <- service.processTradeOrderPlacement(Trades.order.copy(time = ts))
+          _          <- service.processTradeOrderPlacement(Trades.order.copy(time = ts), PendingSettlement.Direct)
           positioned <- service.getState(Users.uid, Markets.gbpeur)
           _          <- service.reconcileEntryPrice(positioned, BrokerPosition.Open(TradeOrder.Position.Buy, BigDecimal("1.25")))
           _          <- service.processSignals(Users.uid, Markets.gbpeur, Processing.batch(List(signal)))
@@ -459,51 +459,12 @@ class MarketStateRepositorySpec extends MongoSpec {
         }
       }
 
-      "commit a flip's close and remaining entry once even when dispatching its first retry fails" in withEmbeddedMongoDb { db =>
-        val exit        = Trades.order.copy(order = TradeOrder.Exit(Markets.gbpeur, Some(BigDecimal("1.3"))), time = ts)
-        val entrySignal = EntrySignal(TradeOrder.Position.Buy, Some(ts.minusSeconds(3600)), Some(3L))
-        val flip        = PendingOrder.Flip(
-          pendingClose.requestedAt,
-          Trades.account,
-          ExitGuard(NonEmptyList.one("43"), Some(BigDecimal("1.29"))),
-          entrySignal
-        )
-        val entry: PendingOrder.Open = PendingOrder.Open(flip.requestedAt, Trades.account, entrySignal)
-        val settlement               = PendingSettlement.PartialFlip(Some(flip.requestedAt), entry)
-        val state                    = initial.copy(
-          currentPosition = Some(PositionState(TradeOrder.Position.Sell, ts.minusSeconds(7200))),
-          lastTimeStateCandle = entrySignal.candleTime,
-          configRevision = entrySignal.configRevision,
-          pendingOrder = Some(flip)
-        )
-        val dispatcher = mock[ActionDispatcher[IO]]
-        val retry      = Action.RetryPendingOrder(Users.uid, Markets.gbpeur, flip.requestedAt, 1)
-        val failure    = new RuntimeException("dispatch failed")
-        when(dispatcher.dispatch(retry)).thenReturn(IO.raiseError[Unit](failure), IO.unit)
-
-        (for
-          repo     <- MarketStateRepository.make(db)
-          service  <- MarketService.make[IO](repo, dispatcher, Processing.fixed)
-          _        <- repo.save(state)
-          first    <- service.processTradeOrderPlacement(exit, settlement).attempt
-          stored   <- repo.find(Users.uid, Markets.gbpeur)
-          _        <- service.processTradeOrderPlacement(exit, settlement)
-          replayed <- repo.find(Users.uid, Markets.gbpeur)
-        yield (first, stored, replayed)).map { (first, stored, replayed) =>
-          first mustBe Left(failure)
-          stored.map(_.withTime(ts)) mustBe Some(state.copy(currentPosition = None, pendingOrder = Some(entry), version = Some(2L)))
-          replayed mustBe stored
-          verify(dispatcher, times(2)).dispatch(retry)
-          succeed
-        }
-      }
-
       "keep a close that was requested after the entry whose placement is applied late" in withEmbeddedMongoDb { db =>
         val result = for
           repo    <- MarketStateRepository.make(db)
           service <- MarketService.make[IO](repo, MockActionDispatcher[IO], Processing.fixed)
           _       <- repo.save(initial.copy(pendingOrder = Some(pendingClose)))
-          _       <- service.processTradeOrderPlacement(Trades.order)
+          _       <- service.processTradeOrderPlacement(Trades.order, PendingSettlement.Direct)
           stored  <- repo.find(Users.uid, Markets.gbpeur)
         yield stored
 

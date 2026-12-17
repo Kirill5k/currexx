@@ -39,9 +39,6 @@ object errors {
     // The close may have filled. Only the remaining trades from this position may be closed on a retry.
     final case class CloseOutcomeUnknown(tradeIds: NonEmptyList[String], message: String) extends AppError
 
-    final case class NotEnoughDataPoints(source: String, returnedCount: Int) extends BadData:
-      override val message: String = s"$source response returned only $returnedCount data points"
-
     final case class FailedCalculation(message: String) extends BadData
 
     final case class JsonParsingFailure(original: String, error: String) extends AppError:

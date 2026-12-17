@@ -41,11 +41,7 @@ final case class OrderTrigger(
 ) derives Codec.AsObject
 
 object OrderTrigger:
-  /** What an order that is sent again was made by. Only a rule leaves an entry pending; a pending close says for itself what made it.
-    *
-    * The entry that is left when only the close of a flip went through is stored as an open, and is recorded as one: the pair is flat by
-    * then. It has the candle and the revision of the flip, which is what ties it to the close.
-    */
+  /** What an order that is sent again was made by. Only a rule leaves an entry pending; a pending close says for itself what made it. */
   def from(order: PendingOrder): Option[OrderTrigger] = order match
     case close: PendingOrder.Close         => close.trigger
     case PendingOrder.Open(_, _, entry)    => Some(OrderTrigger(order.action, entry.candleTime, entry.configRevision))

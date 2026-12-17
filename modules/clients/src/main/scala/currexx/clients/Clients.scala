@@ -6,7 +6,6 @@ import cats.syntax.functor.*
 import currexx.clients.broker.BrokerClient
 import currexx.clients.broker.oanda.{OandaBrokerClient, OandaBrokerConfig}
 import currexx.clients.data.MarketDataClient
-import currexx.clients.data.alphavantage.AlphaVantageConfig
 import currexx.clients.data.twelvedata.{TwelveDataClient, TwelveDataConfig}
 import currexx.clients.data.oanda.{OandaDataClient, OandaDataConfig}
 import currexx.clients.messenger.MessengerClient
@@ -18,7 +17,6 @@ import sttp.client4.WebSocketStreamBackend
 import scala.concurrent.duration.*
 
 final case class ClientsConfig(
-    alphaVantage: AlphaVantageConfig,
     twelveData: TwelveDataConfig,
     oandaBroker: OandaBrokerConfig,
     oandaData: OandaDataConfig,

@@ -49,7 +49,7 @@ The project follows a modular architecture with clear separation of concerns:
     - Volume indicators (Chaikin Money Flow)
 
 4. **clients** - External API integrations
-    - HTTP clients for market data providers (Oanda, XTB, AlphaVantage, TwelveData)
+    - HTTP clients for market data providers (Oanda, XTB, TwelveData)
     - Uses sttp4 for HTTP communication
     - Implements broker interfaces for trade execution
 
@@ -86,9 +86,9 @@ The `Action` enum (modules/core/src/main/scala/currexx/core/common/action/Action
 - `ProcessMarketData` - Process fetched data through signal detection
 - `ProcessSignals` - Handle detected signals and update market state
 - `ProcessMarketStateUpdate` - Evaluate trading rules against new state
-- `ProcessTradeOrderPlacement` - Apply the broker result and clear the matching pending order in one state write. If a flip closed but could not enter, the same write stores only its remaining entry.
+- `ProcessTradeOrderPlacement` - Apply the broker result and clear the matching pending order in one state write.
 - `StorePendingOrder` - Store a market-closed order or an unconfirmed automated close with its account, trade IDs, signal candle and configuration revision. An exit also keeps its original reference quote when available.
-- `RetryPendingOrder` - Recheck the account, trade IDs and signal validity before retrying, discarding directly under the pair lock when no longer valid. Pure closes use their original reference quote (if any) without calling market-data feeds; flips fetch a fresh quote only after the close succeeds.
+- `RetryPendingOrder` - Recheck the account, trade IDs and signal validity before retrying, discarding directly under the pair lock when no longer valid. Pure closes use their original reference quote (if any) without calling market-data feeds; flips fetch a fresh quote only after the close succeeds. A flip whose close went through but whose entry the broker could not take yet (market closed, outage) stays stored: its next retry finds nothing to close and sends the entry again. A fresh flip in the same situation holds nothing and leaves the pair flat.
 - `ResumePendingOrders` - Dispatch `ResumePendingOrder` for every stored pending order at startup
 - `ResumePendingOrder` - Check the broker for a possible entry fill (or an already-recorded flip exit) before expiring the entry and resuming only a guarded exit. Never resubmit an uncertain entry.
 
@@ -221,7 +221,7 @@ MongoDB collections (database name: "currexx"):
 
 Audit fields, all optional so that older documents still decode, and none returned by an endpoint:
 - A stored signal has an `origin`: the market-data feed, the number of candles in the window and the configuration revision it was read from. `SignalRepository.saveAll` takes it with the signals; it is not part of `Signal`.
-- An order status has a `trigger` when a trading rule made the order: the trade action, the signal candle and the configuration revision. A pending order keeps them, so a retried order has the trigger of the order it retries, and a flip that was reduced to its close is still recorded as the flip. The entry left over when only a flip's close went through is retried as an open, under the flip's candle and revision. Manual orders, profit-limit closes, their retries and positions found already open at the broker have no trigger.
+- An order status has a `trigger` when a trading rule made the order: the trade action, the signal candle and the configuration revision. A pending order keeps them, so a retried order has the trigger of the order it retries, and a flip that was reduced to its close is still recorded as the flip. Manual orders, profit-limit closes, their retries and positions found already open at the broker have no trigger.
 - An order status has a `build`: the `VERSION` environment variable, which the health endpoint also reports.
 
 ## Application Startup

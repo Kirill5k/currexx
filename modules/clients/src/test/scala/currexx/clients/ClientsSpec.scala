@@ -2,7 +2,6 @@ package currexx.clients
 
 import cats.effect.IO
 import currexx.clients.broker.oanda.OandaBrokerConfig
-import currexx.clients.data.alphavantage.AlphaVantageConfig
 import currexx.clients.data.oanda.OandaDataConfig
 import currexx.clients.data.twelvedata.TwelveDataConfig
 import currexx.clients.messenger.ntfy.NtfyConfig
@@ -18,7 +17,6 @@ class ClientsSpec extends Sttp4WordSpec {
   given Logger[IO] = Slf4jLogger.getLogger[IO]
 
   private val config = ClientsConfig(
-    AlphaVantageConfig("https://alphavantage.example.com", "api-key"),
     TwelveDataConfig("https://twelvedata.example.com", "api-key"),
     OandaBrokerConfig("https://demo.oanda.example.com", "https://live.oanda.example.com"),
     OandaDataConfig("https://oanda.example.com", "api-key"),

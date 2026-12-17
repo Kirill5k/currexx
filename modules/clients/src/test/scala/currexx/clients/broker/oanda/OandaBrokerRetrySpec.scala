@@ -43,6 +43,15 @@ class OandaBrokerRetrySpec extends Sttp4WordSpec {
         trace.submissions must have size 1
       }
 
+    "report a halted entry without looking the order up when its transactions carry no other metadata" in {
+      val response = """{"orderCreateTransaction":{"id":"201"},"orderCancelTransaction":{"reason":"MARKET_HALTED"}}"""
+      submitEntry(List(response)).asserting { trace =>
+        trace.result mustBe Right(OrderPlacementResult.MarketClosed())
+        trace.events mustBe List("submit")
+        trace.sleeps mustBe empty
+      }
+    }
+
     "return other entry cancellations without retrying" in
       submitEntry(List(entryResponse(Some("INSUFFICIENT_MARGIN")))).asserting { trace =>
         trace.result mustBe Right(OrderPlacementResult.Cancelled("INSUFFICIENT_MARGIN"))

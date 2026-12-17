@@ -12,7 +12,6 @@ class AppConfigSpec extends IOWordSpec {
   System.setProperty("MONGO_USER", "user")
   System.setProperty("MONGO_PASSWORD", "password")
   System.setProperty("OANDA_DATA_API_KEY", "od-key")
-  System.setProperty("ALPHA_VANTAGE_API_KEY", "av-key")
   System.setProperty("TWELVE_DATA_API_KEY", "td-key")
 
   "An AppConfig" should {
@@ -21,7 +20,6 @@ class AppConfigSpec extends IOWordSpec {
       AppConfig.load[IO].asserting { config =>
         config.server.host mustBe "0.0.0.0"
         config.mongo.user mustBe "user"
-        config.clients.alphaVantage.apiKey mustBe "av-key"
         config.clients.twelveData.apiKey mustBe "td-key"
         config.clients.oandaData.apiKey mustBe "od-key"
         config.clients.ntfy.enabled mustBe false
