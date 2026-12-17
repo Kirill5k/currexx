@@ -46,7 +46,7 @@ class TestServicesSpec extends IOWordSpec {
       val side = placement.order match
         case enter: TradeOrder.Enter => enter.position.toString
         case _: TradeOrder.Exit      => "Exit"
-      val price = placement.executions.headOption.map(_.price).getOrElse(placement.order.price)
+      val price = placement.executions.headOption.map(_.price).orElse(placement.order.referencePrice).get
       (side, price, placement.time)
     }
 
@@ -140,7 +140,7 @@ class TestServicesSpec extends IOWordSpec {
 
       result.asserting { case (orders, stats, reread) =>
         orders must have size 1
-        orders.head.order.price mustBe BigDecimal(1)
+        orders.head.order.referencePrice mustBe Some(BigDecimal(1))
         // Accounting removes the fetch delay while the externally visible order history keeps its simulator timestamps.
         orders.head.time mustBe losing.latestTime.plusSeconds(100)
         reread mustBe orders
@@ -680,7 +680,7 @@ class TestServicesSpec extends IOWordSpec {
       result.asserting { case (outcome, orders) =>
         outcome mustBe Left(failure)
         orders must have size 1
-        orders.head.order.price mustBe BigDecimal(1)
+        orders.head.order.referencePrice mustBe Some(BigDecimal(1))
         orders.head.time mustBe first.latestTime.plusSeconds(100)
       }
     }

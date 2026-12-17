@@ -104,7 +104,7 @@ class ScoringFunctionSpec extends AnyWordSpec with Matchers {
     val brokerParams = BrokerParameters.Oanda("key", true, "account").account
     val orders       = List(
       TradeOrderPlacement(userId, Enter(Position.Buy, pairs.head, BigDecimal(1), BigDecimal(1)), brokerParams, start),
-      TradeOrderPlacement(userId, Exit(pairs.head, BigDecimal("1.03")), brokerParams, end)
+      TradeOrderPlacement(userId, Exit(pairs.head, Some(BigDecimal("1.03"))), brokerParams, end)
     )
     OrderStatsCollector
       .collect(

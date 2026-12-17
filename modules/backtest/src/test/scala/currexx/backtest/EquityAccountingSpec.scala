@@ -38,7 +38,7 @@ class EquityAccountingSpec extends AnyWordSpec with Matchers {
     TradeOrderPlacement(uid, Enter(position, pair, price, BigDecimal(1)), brokerParams, time)
 
   private def exit(price: BigDecimal, time: Instant, pair: CurrencyPair = eurUsd): TradeOrderPlacement =
-    TradeOrderPlacement(uid, Exit(pair, price), brokerParams, time)
+    TradeOrderPlacement(uid, Exit(pair, Some(price)), brokerParams, time)
 
   private def mark(price: BigDecimal, time: Instant): MarketMark = MarketMark(price, time)
 

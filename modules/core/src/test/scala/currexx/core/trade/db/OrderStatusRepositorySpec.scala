@@ -74,6 +74,19 @@ class OrderStatusRepositorySpec extends MongoSpec {
 
         result.map(_ mustBe List(None -> None))
       }
+      "store exit statuses with or without a reference price" in withEmbeddedMongoDb { db =>
+        val pricedExit   = Trades.order.copy(order = TradeOrder.Exit(Markets.gbpeur, Some(BigDecimal("1.3"))))
+        val unpricedExit = Trades.order.copy(order = TradeOrder.Exit(Markets.gbpeur, None))
+        val result       = for
+          repo     <- OrderStatusRepository.make(db)
+          _        <- repo.save(pricedExit, OrderPlacementStatus.Success)
+          _        <- repo.save(unpricedExit, OrderPlacementStatus.Success)
+          entities <- db.getCollectionWithCodec[OrderStatusEntity](Repository.Collection.OrderStatus).flatMap(_.find.all)
+          stats    <- repo.getStatistics(Users.uid, emptySearchParams)
+        yield (entities.toList.map(_.price), stats.exitOrders)
+
+        result.map(_ mustBe (List(Some(BigDecimal("1.3")), None), 2))
+      }
     }
 
     "getStatistics" should {
@@ -161,7 +174,7 @@ class OrderStatusRepositorySpec extends MongoSpec {
 
       "aggregate statistics correctly across multiple orders with various statuses" in withEmbeddedMongoDb { db =>
         val sellOrder = Trades.order.copy(order = TradeOrder.Enter(TradeOrder.Position.Sell, Markets.gbpusd, 5, BigDecimal(0.2)))
-        val exitOrder = Trades.order.copy(order = TradeOrder.Exit(Markets.gbpeur, Markets.priceRange.close))
+        val exitOrder = Trades.order.copy(order = TradeOrder.Exit(Markets.gbpeur, Some(BigDecimal(Markets.priceRange.close))))
 
         val result = for
           repo <- OrderStatusRepository.make(db)

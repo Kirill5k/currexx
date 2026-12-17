@@ -47,7 +47,7 @@ class TestClientsSpec extends IOWordSpec {
     val broker = BrokerParameters.Oanda("key", true, "account")
     val time   = Instant.parse("2026-01-02T21:01:40Z")
     val enter  = TradeOrder.Enter(TradeOrder.Position.Buy, pair, BigDecimal("1.1"), BigDecimal("0.1"))
-    val exit   = TradeOrder.Exit(pair, BigDecimal("1.2"))
+    val exit   = TradeOrder.Exit(pair, Some(BigDecimal("1.2")))
     val ids    = NonEmptyList.one("43")
     val opened = OpenedTradeOrder(pair, enter.position, enter.price, enter.volume, BigDecimal(0), ids.toList)
 
@@ -59,8 +59,8 @@ class TestClientsSpec extends IOWordSpec {
         tradeSequence <- Ref.of[IO, Long](0L)
       yield (new TestBrokerClient[IO](new TestClock[IO](clockRef), positionRef, openRef, tradeSequence), positionRef, openRef)
 
-    def execution(order: TradeOrder, tradeIds: List[String]): OrderPlacementResult =
-      OrderPlacementResult.filled(OrderExecution(order.price, time, enter.volume, orderId = "", transactionId = "", tradeIds = tradeIds))
+    def execution(price: BigDecimal, tradeIds: List[String]): OrderPlacementResult =
+      OrderPlacementResult.filled(OrderExecution(price, time, enter.volume, orderId = "", transactionId = "", tradeIds = tradeIds))
 
     "fill an entry and then the exit of its position while the market is open" in
       (for
@@ -72,9 +72,19 @@ class TestClientsSpec extends IOWordSpec {
       yield {
         val tradeIds = held(pair).tradeIds
         tradeIds must not be empty
-        entered mustBe execution(enter, tradeIds)
+        entered mustBe execution(enter.price, tradeIds)
         held mustBe Map(pair -> opened.copy(tradeIds = tradeIds))
-        exited mustBe execution(exit, tradeIds)
+        exited mustBe execution(BigDecimal("1.2"), tradeIds)
+        left mustBe empty
+      }).asserting(identity)
+
+    "fill an exit without a reference price using the open price when no market data is staged" in
+      (for
+        (client, positions, _) <- brokerClient(marketOpen = true, Map(pair -> opened))
+        exited                 <- client.submit(broker, TradeOrder.Exit(pair, None))
+        left                   <- positions.get
+      yield {
+        exited mustBe execution(opened.openPrice, opened.tradeIds)
         left mustBe empty
       }).asserting(identity)
 
@@ -114,7 +124,7 @@ class TestClientsSpec extends IOWordSpec {
         left                            <- positions.get
       yield {
         refused mustBe OrderPlacementResult.MarketClosed(opened.tradeIds)
-        filled mustBe execution(exit, opened.tradeIds)
+        filled mustBe execution(BigDecimal("1.2"), opened.tradeIds)
         absent mustBe OrderPlacementResult.NoPosition
         left mustBe empty
       }).asserting(identity)
@@ -123,7 +133,7 @@ class TestClientsSpec extends IOWordSpec {
       (for
         (client, _, _) <- brokerClient(marketOpen = true, Map(pair -> opened))
         result         <- client.closeIfUnchanged(broker, exit, NonEmptyList.of("42", "43"))
-      yield result mustBe execution(exit, opened.tradeIds)).asserting(identity)
+      yield result mustBe execution(BigDecimal("1.2"), opened.tradeIds)).asserting(identity)
 
     "block a stale exit even if a replacement opens at the same simulated time" in
       (for

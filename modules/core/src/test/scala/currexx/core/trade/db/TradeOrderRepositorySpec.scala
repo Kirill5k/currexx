@@ -60,6 +60,19 @@ class TradeOrderRepositorySpec extends MongoSpec {
 
         result.map(_ mustBe List(Trades.order))
       }
+
+      "store and read exit orders with or without a reference price" in withEmbeddedMongoDb { db =>
+        val pricedExit   = Trades.order.copy(order = TradeOrder.Exit(Markets.gbpeur, Some(BigDecimal("1.3"))))
+        val unpricedExit = Trades.order.copy(order = TradeOrder.Exit(Markets.gbpeur, None), time = Trades.ts.minusSeconds(10))
+        val result       = for
+          repo <- TradeOrderRepository.make(db)
+          _    <- repo.save(pricedExit)
+          _    <- repo.save(unpricedExit)
+          res  <- repo.getAll(Users.uid, emptySearchParams)
+        yield res
+
+        result.map(_ mustBe List(pricedExit, unpricedExit))
+      }
     }
 
     "getAll" should {

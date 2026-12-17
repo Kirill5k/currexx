@@ -87,8 +87,8 @@ The `Action` enum (modules/core/src/main/scala/currexx/core/common/action/Action
 - `ProcessSignals` - Handle detected signals and update market state
 - `ProcessMarketStateUpdate` - Evaluate trading rules against new state
 - `ProcessTradeOrderPlacement` - Apply the broker result and clear the matching pending order in one state write. If a flip closed but could not enter, the same write stores only its remaining entry.
-- `StorePendingOrder` - Store a market-closed order or an unconfirmed automated close with its account, trade IDs, signal candle and configuration revision. An exit also keeps its original reference quote.
-- `RetryPendingOrder` - Recheck the account, trade IDs and signal validity before retrying, discarding directly under the pair lock when no longer valid. Pure closes use their original reference quote without calling market-data feeds; flips fetch a fresh quote only after the close succeeds.
+- `StorePendingOrder` - Store a market-closed order or an unconfirmed automated close with its account, trade IDs, signal candle and configuration revision. An exit also keeps its original reference quote when available.
+- `RetryPendingOrder` - Recheck the account, trade IDs and signal validity before retrying, discarding directly under the pair lock when no longer valid. Pure closes use their original reference quote (if any) without calling market-data feeds; flips fetch a fresh quote only after the close succeeds.
 - `ResumePendingOrders` - Dispatch `ResumePendingOrder` for every stored pending order at startup
 - `ResumePendingOrder` - Check the broker for a possible entry fill (or an already-recorded flip exit) before expiring the entry and resuming only a guarded exit. Never resubmit an uncertain entry.
 

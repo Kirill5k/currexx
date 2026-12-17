@@ -3,7 +3,7 @@ package currexx.backtest
 import cats.data.NonEmptyList
 import currexx.clients.broker.{Broker, BrokerAccount}
 import currexx.backtest.types.given
-import currexx.domain.market.{Currency, CurrencyPair, Interval, MarketTimeSeriesData, PriceRange}
+import currexx.domain.market.{Currency, CurrencyPair, Interval, MarketTimeSeriesData, OrderExecution, PriceRange}
 import currexx.domain.market.TradeOrder.{Enter, Exit, Position}
 import currexx.domain.user.UserId
 import currexx.core.trade.TradeOrderPlacement
@@ -34,7 +34,7 @@ class OrderStatsCollectorSpec extends AnyWordSpec with Matchers {
     TradeOrderPlacement(uid, Enter(pos, cp, BigDecimal(price), volume), brokerParams, start.plusSeconds(hour * 3600))
 
   def mkExit(price: Double, hour: Long): TradeOrderPlacement =
-    TradeOrderPlacement(uid, Exit(cp, BigDecimal(price)), brokerParams, start.plusSeconds(hour * 3600))
+    TradeOrderPlacement(uid, Exit(cp, Some(BigDecimal(price))), brokerParams, start.plusSeconds(hour * 3600))
 
   def finalMark(price: Double, hour: Long): MarketMark =
     MarketMark(BigDecimal(price), start.plusSeconds(hour * 3600))
@@ -190,7 +190,7 @@ class OrderStatsCollectorSpec extends AnyWordSpec with Matchers {
       )
       val exit = TradeOrderPlacement(
         uid,
-        Exit(usdCad, BigDecimal("1.25")),
+        Exit(usdCad, Some(BigDecimal("1.25"))),
         brokerParams,
         start.plusSeconds(3600)
       )
@@ -203,7 +203,7 @@ class OrderStatsCollectorSpec extends AnyWordSpec with Matchers {
       val pair   = CurrencyPair.fromUnsafe("GBPJPY")
       val orders = List(
         TradeOrderPlacement(uid, Enter(Position.Buy, pair, BigDecimal(150), BigDecimal(1)), brokerParams, start),
-        TradeOrderPlacement(uid, Exit(pair, BigDecimal(151)), brokerParams, start.plusSeconds(3600))
+        TradeOrderPlacement(uid, Exit(pair, Some(BigDecimal(151))), brokerParams, start.plusSeconds(3600))
       )
 
       OrderStatsCollector.collectTradeOnly(orders, settings = noCosts).isLeft mustBe true
@@ -331,6 +331,20 @@ class OrderStatsCollectorSpec extends AnyWordSpec with Matchers {
 
       stats.invalidOrderCount mustBe 2
       stats.total mustBe 1
+    }
+
+    "use the execution price when an exit has no reference price, and reject one with neither" in {
+      val exitTime  = start.plusSeconds(3600)
+      val execution = OrderExecution(BigDecimal(115), exitTime, BigDecimal(1), "1", "2", List("2"))
+      val filled    = TradeOrderPlacement(uid, Exit(cp, None), brokerParams, exitTime, List(execution))
+      val stats     = collectTrades(List(mkEnter(Position.Buy, 100, 0), filled), settings = noCosts)
+
+      stats.total mustBe 1
+      stats.totalProfit mustBe BigDecimal(15)
+      stats.completedTrades.head.exitPrice mustBe BigDecimal(115)
+
+      val unpriced = TradeOrderPlacement(uid, Exit(cp, None), brokerParams, exitTime)
+      OrderStatsCollector.collectTradeOnly(List(mkEnter(Position.Buy, 100, 0), unpriced), settings = noCosts).isLeft mustBe true
     }
   }
 }

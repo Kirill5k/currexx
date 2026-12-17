@@ -15,7 +15,7 @@ class PendingOrderSpec extends AnyWordSpec with Matchers {
   private val requestedAt = Instant.parse("2026-01-02T22:01:40Z")
   private val candleTime  = Instant.parse("2026-01-02T21:00:00Z")
   private val account     = BrokerAccount(Broker.Oanda, "account", demo = true)
-  private val exitGuard   = ExitGuard(NonEmptyList.of("7", "9"), BigDecimal("1.23456"))
+  private val exitGuard   = ExitGuard(NonEmptyList.of("7", "9"), Some(BigDecimal("1.23456")))
 
   private def entrySignal(side: TradeOrder.Position): EntrySignal =
     EntrySignal(side, Some(candleTime), Some(3L))
@@ -37,9 +37,16 @@ class PendingOrderSpec extends AnyWordSpec with Matchers {
 
   "An ExitGuard" should {
     "require a non-empty list of non-blank trade IDs" in {
-      ExitGuard.from(Nil, BigDecimal("1.2")) mustBe None
-      ExitGuard.from(List("7", " "), BigDecimal("1.2")) mustBe None
-      ExitGuard.from(List("7", "9"), BigDecimal("1.2")) mustBe Some(ExitGuard(NonEmptyList.of("7", "9"), BigDecimal("1.2")))
+      ExitGuard.from(Nil, Some(BigDecimal("1.2"))) mustBe None
+      ExitGuard.from(List("7", " "), Some(BigDecimal("1.2"))) mustBe None
+      ExitGuard.from(List("7", "9"), Some(BigDecimal("1.2"))) mustBe Some(ExitGuard(NonEmptyList.of("7", "9"), Some(BigDecimal("1.2"))))
+      ExitGuard.from(List("7", "9"), None) mustBe Some(ExitGuard(NonEmptyList.of("7", "9"), None))
+    }
+
+    "decode with or without a reference price" in {
+      decode[ExitGuard]("""{"tradeIds":["7","9"],"referencePrice":1.23456}""") mustBe Right(exitGuard)
+      decode[ExitGuard]("""{"tradeIds":["7","9"]}""") mustBe Right(ExitGuard(NonEmptyList.of("7", "9"), None))
+      decode[ExitGuard]("""{"tradeIds":["7","9"],"referencePrice":null}""") mustBe Right(ExitGuard(NonEmptyList.of("7", "9"), None))
     }
   }
 
@@ -124,7 +131,8 @@ class PendingOrderSpec extends AnyWordSpec with Matchers {
       val held: PendingOrder.Close = PendingOrder.Close(requestedAt, account, exitGuard)
 
       held.covers(held.copy(requestedAt = requestedAt.plusSeconds(60))) mustBe true
-      held.covers(held.copy(exit = exitGuard.copy(referencePrice = BigDecimal("1.5")))) mustBe true
+      held.covers(held.copy(exit = exitGuard.copy(referencePrice = Some(BigDecimal("1.5"))))) mustBe true
+      held.covers(held.copy(exit = exitGuard.copy(referencePrice = None))) mustBe true
       held.covers(held.copy(exit = exitGuard.copy(tradeIds = NonEmptyList.of("9", "7")))) mustBe true
       held.covers(closeOf(TradeAction.FlipToShort)) mustBe true
       held.covers(pending(TradeAction.FlipToLong)) mustBe false

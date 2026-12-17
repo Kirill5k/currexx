@@ -41,7 +41,7 @@ class MarketServiceSpec extends IOWordSpec {
   private val candleTime  = Markets.ts.minusSeconds(3600)
   // The state as the rules saw it when they signalled the pending order
   private val signalling = Markets.state.copy(lastTimeStateCandle = Some(candleTime), configRevision = Some(3L))
-  private val exitGuard  = ExitGuard(NonEmptyList.one("43"), BigDecimal("1.29"))
+  private val exitGuard  = ExitGuard(NonEmptyList.one("43"), Some(BigDecimal("1.29")))
 
   private def entrySignal(side: TradeOrder.Position): EntrySignal =
     EntrySignal(side, Some(candleTime), Some(3L))
@@ -214,7 +214,7 @@ class MarketServiceSpec extends IOWordSpec {
         }
       }
 
-      val exit = Trades.order.copy(order = TradeOrder.Exit(Markets.gbpeur, 1.3))
+      val exit = Trades.order.copy(order = TradeOrder.Exit(Markets.gbpeur, Some(BigDecimal(1.3))))
 
       "clear the position on exit" in {
         val (stateRepo, disp) = mocks
@@ -323,7 +323,7 @@ class MarketServiceSpec extends IOWordSpec {
     }
 
     "processTradeOrderPlacement with a remaining entry" should {
-      val exit                      = Trades.order.copy(order = TradeOrder.Exit(Markets.gbpeur, BigDecimal("1.30")), time = Markets.ts)
+      val exit = Trades.order.copy(order = TradeOrder.Exit(Markets.gbpeur, Some(BigDecimal("1.30"))), time = Markets.ts)
       val close: PendingOrder.Close = PendingOrder.Close(requestedAt, Trades.account, exitGuard)
       val flip: PendingOrder.Flip   = PendingOrder.Flip(requestedAt, Trades.account, exitGuard, entrySignal(TradeOrder.Position.Sell))
       val entry: PendingOrder.Open  = PendingOrder.Open(requestedAt, Trades.account, entrySignal(TradeOrder.Position.Sell))

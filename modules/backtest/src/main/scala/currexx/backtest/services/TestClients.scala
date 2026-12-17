@@ -77,16 +77,18 @@ final class TestBrokerClient[F[_]](
     }
 
     for
-      open      <- marketOpen.get
-      time      <- clock.now
-      fillPrice <- priceRef.fold(F.pure(order.price))(_.get.map(_.fold(order.price)(d => BigDecimal(d.prices.head.close))))
-      result    <- positions.modify[Either[AppError, OrderPlacementResult]] { opened =>
+      open        <- marketOpen.get
+      time        <- clock.now
+      marketPrice <- priceRef.fold(F.pure(Option.empty[BigDecimal]))(_.get.map(_.map(d => BigDecimal(d.prices.head.close))))
+      result      <- positions.modify[Either[AppError, OrderPlacementResult]] { opened =>
         opened.get(order.currencyPair) match
           case None                                  => (opened, Right(OrderPlacementResult.NoPosition))
           case Some(position) if !canClose(position) =>
             (opened, Left(AppError.OrderPlacementBlocked(order.currencyPair, "position trades have changed or are unknown")))
           case Some(position) if !open => (opened, Right(OrderPlacementResult.MarketClosed(position.tradeIds)))
-          case Some(position)          => (opened - order.currencyPair, Right(filled(fillPrice, time, position)))
+          case Some(position)          =>
+            val fillPrice = marketPrice.orElse(order.price).getOrElse(position.openPrice)
+            (opened - order.currencyPair, Right(filled(fillPrice, time, position)))
       }
       placement <- F.fromEither(result)
     yield placement

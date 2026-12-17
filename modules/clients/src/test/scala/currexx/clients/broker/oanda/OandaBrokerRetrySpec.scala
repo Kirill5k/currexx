@@ -30,7 +30,7 @@ class OandaBrokerRetrySpec extends Sttp4WordSpec {
   private val fillTime                       = Instant.parse("2026-09-28T09:00:00Z")
   private val halted                         = OrderPlacementResult.Cancelled("MARKET_HALTED")
   private val entry                          = TradeOrder.Enter(TradeOrder.Position.Buy, pair, BigDecimal(1), BigDecimal(1))
-  private val exit                           = TradeOrder.Exit(pair, BigDecimal(1))
+  private val exit                           = TradeOrder.Exit(pair)
   private val original                       = NonEmptyList.of("123", "124")
   private val haltedClose                    = closeResponse("longOrderCancelTransaction" -> cancellation())
 

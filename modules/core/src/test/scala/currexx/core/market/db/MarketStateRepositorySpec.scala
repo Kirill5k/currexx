@@ -40,7 +40,7 @@ class MarketStateRepositorySpec extends MongoSpec {
   val initial: MarketState = MarketState.initial(Users.uid, Markets.gbpeur, ts)
 
   // Stored with millisecond precision, which is what the database keeps
-  val exitGuard: ExitGuard = ExitGuard(NonEmptyList.one("43"), BigDecimal("1.23"))
+  val exitGuard: ExitGuard = ExitGuard(NonEmptyList.one("43"), Some(BigDecimal("1.23")))
   // The close that is left of a flip, which keeps the rule that asked for it
   val flipTrigger: OrderTrigger        = OrderTrigger(TradeAction.FlipToShort, Some(ts.minusSeconds(3600)), Some(3L))
   val pendingClose: PendingOrder.Close = PendingOrder.Close(ts.minusSeconds(30), Trades.account, exitGuard, Some(flipTrigger))
@@ -438,7 +438,7 @@ class MarketStateRepositorySpec extends MongoSpec {
       }
 
       "clear the position and the pending order that an exit was made for in one write" in withEmbeddedMongoDb { db =>
-        val exit   = Trades.order.copy(order = TradeOrder.Exit(Markets.gbpeur, BigDecimal("1.3")))
+        val exit   = Trades.order.copy(order = TradeOrder.Exit(Markets.gbpeur, Some(BigDecimal("1.3"))))
         val result = for
           repo    <- MarketStateRepository.make(db)
           service <- MarketService.make[IO](repo, MockActionDispatcher[IO], Processing.fixed)
@@ -460,12 +460,12 @@ class MarketStateRepositorySpec extends MongoSpec {
       }
 
       "commit a flip's close and remaining entry once even when dispatching its first retry fails" in withEmbeddedMongoDb { db =>
-        val exit        = Trades.order.copy(order = TradeOrder.Exit(Markets.gbpeur, BigDecimal("1.3")), time = ts)
+        val exit        = Trades.order.copy(order = TradeOrder.Exit(Markets.gbpeur, Some(BigDecimal("1.3"))), time = ts)
         val entrySignal = EntrySignal(TradeOrder.Position.Buy, Some(ts.minusSeconds(3600)), Some(3L))
         val flip        = PendingOrder.Flip(
           pendingClose.requestedAt,
           Trades.account,
-          ExitGuard(NonEmptyList.one("43"), BigDecimal("1.29")),
+          ExitGuard(NonEmptyList.one("43"), Some(BigDecimal("1.29"))),
           entrySignal
         )
         val entry: PendingOrder.Open = PendingOrder.Open(flip.requestedAt, Trades.account, entrySignal)
@@ -575,7 +575,7 @@ class MarketStateRepositorySpec extends MongoSpec {
         val pendingFlip = PendingOrder.Flip(
           ts.minusSeconds(90),
           Trades.account,
-          ExitGuard(NonEmptyList.of("43", "44"), BigDecimal("1.23456")),
+          ExitGuard(NonEmptyList.of("43", "44"), Some(BigDecimal("1.23456"))),
           EntrySignal(TradeOrder.Position.Sell, Some(ts.minusSeconds(3600)), Some(3L))
         )
         val pendingOpen = PendingOrder.Open(
@@ -583,20 +583,28 @@ class MarketStateRepositorySpec extends MongoSpec {
           Trades.account,
           EntrySignal(TradeOrder.Position.Buy, Some(ts.minusSeconds(3600)), Some(3L))
         )
+        val unpricedClose = PendingOrder.Close(
+          ts.minusSeconds(30),
+          Trades.account,
+          ExitGuard(NonEmptyList.one("45"), None)
+        )
         val result = for
-          repo        <- MarketStateRepository.make(db)
-          _           <- repo.save(initial.copy(pendingOrder = Some(pendingFlip)))
-          storedFlip  <- repo.find(Users.uid, Markets.gbpeur)
-          _           <- repo.save(storedFlip.get.copy(pendingOrder = Some(pendingOpen)))
-          storedOpen  <- repo.find(Users.uid, Markets.gbpeur)
-          _           <- repo.save(storedOpen.get.copy(pendingOrder = Some(pendingClose)))
-          storedClose <- repo.find(Users.uid, Markets.gbpeur)
-        yield (storedFlip, storedOpen, storedClose)
+          repo          <- MarketStateRepository.make(db)
+          _             <- repo.save(initial.copy(pendingOrder = Some(pendingFlip)))
+          storedFlip    <- repo.find(Users.uid, Markets.gbpeur)
+          _             <- repo.save(storedFlip.get.copy(pendingOrder = Some(pendingOpen)))
+          storedOpen    <- repo.find(Users.uid, Markets.gbpeur)
+          _             <- repo.save(storedOpen.get.copy(pendingOrder = Some(pendingClose)))
+          storedClose   <- repo.find(Users.uid, Markets.gbpeur)
+          _             <- repo.save(storedClose.get.copy(pendingOrder = Some(unpricedClose)))
+          storedNoPrice <- repo.find(Users.uid, Markets.gbpeur)
+        yield (storedFlip, storedOpen, storedClose, storedNoPrice)
 
-        result.map { (storedFlip, storedOpen, storedClose) =>
+        result.map { (storedFlip, storedOpen, storedClose, storedNoPrice) =>
           storedFlip.flatMap(_.pendingOrder) mustBe Some(pendingFlip)
           storedOpen.flatMap(_.pendingOrder) mustBe Some(pendingOpen)
           storedClose.flatMap(_.pendingOrder) mustBe Some(pendingClose)
+          storedNoPrice.flatMap(_.pendingOrder) mustBe Some(unpricedClose)
         }
       }
 

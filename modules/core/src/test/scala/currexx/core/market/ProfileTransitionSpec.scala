@@ -479,7 +479,7 @@ class ProfileTransitionSpec extends AnyWordSpec with Matchers with OptionValues:
   }
 
   "A pending order in the profile transition" should {
-    val exitGuard                                  = ExitGuard(NonEmptyList.one("43"), BigDecimal("1.23"))
+    val exitGuard                                  = ExitGuard(NonEmptyList.one("43"), Some(BigDecimal("1.23")))
     def pending(action: TradeAction): PendingOrder = action match
       case TradeAction.ClosePosition => PendingOrder.Close(time.plusSeconds(60), Trades.account, exitGuard)
       case TradeAction.OpenLong      => PendingOrder.Open(time.plusSeconds(60), Trades.account, EntrySignal(TradeOrder.Position.Buy))

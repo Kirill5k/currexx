@@ -65,7 +65,7 @@ class MarketControllerSpec extends HttpRoutesWordSpec {
       "return only the pending action and request time for each pair, or null when absent" in {
         val svc         = mock[MarketService[IO]]
         val requestedAt = Markets.ts.plusSeconds(30)
-        val pending     = PendingOrder.Close(requestedAt, Trades.account, ExitGuard(NonEmptyList.one("43"), BigDecimal("1.23")))
+        val pending     = PendingOrder.Close(requestedAt, Trades.account, ExitGuard(NonEmptyList.one("43"), Some(BigDecimal("1.23"))))
         val gbpeur      = Markets.state.copy(pendingOrder = Some(pending))
         val gbpusd      = MarketState.initial(Users.uid, Markets.gbpusd, Markets.ts)
         when(svc.getState(any[UserId])).thenReturn(IO.pure(List(gbpeur, gbpusd)))

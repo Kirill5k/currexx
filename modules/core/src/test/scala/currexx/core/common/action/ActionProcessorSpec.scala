@@ -29,7 +29,7 @@ class ActionProcessorSpec extends IOWordSpec {
   given Logger[IO] = Slf4jLogger.getLogger[IO]
 
   private val requestedAt  = Instant.parse("2026-01-02T22:01:40Z")
-  private val exitGuard    = ExitGuard(NonEmptyList.one("43"), BigDecimal("1.23"))
+  private val exitGuard    = ExitGuard(NonEmptyList.one("43"), Some(BigDecimal("1.23")))
   private val pendingClose = PendingOrder.Close(requestedAt, Trades.account, exitGuard)
   private val pendingEntry = PendingOrder.Open(requestedAt, Trades.account, EntrySignal(TradeOrder.Position.Buy))
   private val pendingState = Markets.state.copy(pendingOrder = Some(pendingClose))
@@ -575,7 +575,7 @@ class ActionProcessorSpec extends IOWordSpec {
     "retry an unsaved flip transition even when it started without a pending order" in {
       val (monsvc, sigsvc, marksvc, tradesvc, settvc) = mocks
       val dispatcher                                  = MockActionDispatcher[IO]
-      val exit                                        = Trades.order.copy(order = TradeOrder.Exit(Markets.gbpeur, Markets.priceRange.close))
+      val exit = Trades.order.copy(order = TradeOrder.Exit(Markets.gbpeur, Some(BigDecimal(Markets.priceRange.close))))
       val remaining: PendingOrder.Open = PendingOrder.Open(requestedAt, Trades.account, EntrySignal(TradeOrder.Position.Sell))
       val settlement                   = PendingSettlement.PartialFlip(None, remaining)
       val partial                      = Action.ProcessTradeOrderPlacement(exit, settlement)

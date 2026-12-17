@@ -439,11 +439,13 @@ object OrderStatsCollector {
           Right(state.copy(invalidOrderCount = state.invalidOrderCount + 1))
 
         case (Some((placement, open)), _: TO.Enter) =>
-          closeTrade(open, placement.time, fillPrice(currentOrder), currentOrder.time, settings)
+          fillPrice(currentOrder)
+            .flatMap(closeTrade(open, placement.time, _, currentOrder.time, settings))
             .map(trade => state.copy(trades = trade :: state.trades, openPosition = Some(currentOrder)))
 
         case (Some((placement, open)), _: TO.Exit) =>
-          closeTrade(open, placement.time, fillPrice(currentOrder), currentOrder.time, settings)
+          fillPrice(currentOrder)
+            .flatMap(closeTrade(open, placement.time, _, currentOrder.time, settings))
             .map(trade => state.copy(trades = trade :: state.trades, openPosition = None))
       }
     }
@@ -544,8 +546,15 @@ object OrderStatsCollector {
       forcedClosure = forcedClosure
     )
 
-  private def fillPrice(placement: TradeOrderPlacement): BigDecimal =
-    placement.executions.headOption.map(_.price).getOrElse(placement.order.price)
+  private def fillPrice(placement: TradeOrderPlacement): Either[IllegalArgumentException, BigDecimal] =
+    placement.executions.headOption
+      .map(_.price)
+      .orElse(placement.order.referencePrice)
+      .toRight(
+        new IllegalArgumentException(
+          s"Missing execution and reference price for ${placement.order.kind} order on ${placement.order.currencyPair} at ${placement.time}"
+        )
+      )
 
   private def asEnter(placement: TradeOrderPlacement): Option[TO.Enter] =
     placement.order match {

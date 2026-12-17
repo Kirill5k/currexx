@@ -11,12 +11,12 @@ import scala.concurrent.duration.*
 
 final case class ExitGuard(
     tradeIds: NonEmptyList[String],
-    referencePrice: BigDecimal
+    referencePrice: Option[BigDecimal] = None
 ) derives Codec.AsObject:
   def sameTrades(other: ExitGuard): Boolean = tradeIds.toList.toSet == other.tradeIds.toList.toSet
 
 object ExitGuard:
-  def from(tradeIds: List[String], referencePrice: BigDecimal): Option[ExitGuard] =
+  def from(tradeIds: List[String], referencePrice: Option[BigDecimal]): Option[ExitGuard] =
     NonEmptyList.fromList(tradeIds).filterNot(_.exists(_.isBlank)).map(ExitGuard(_, referencePrice))
 
 final case class EntrySignal(

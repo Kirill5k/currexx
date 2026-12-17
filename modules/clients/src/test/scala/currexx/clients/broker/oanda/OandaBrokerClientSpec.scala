@@ -305,7 +305,7 @@ class OandaBrokerClientSpec extends Sttp4WordSpec {
 
       val result = for
         client <- OandaBrokerClient.make[IO](config, testingBackend)
-        status <- client.submit(params, TradeOrder.Exit(eurUsdPair, BigDecimal(1)))
+        status <- client.submit(params, TradeOrder.Exit(eurUsdPair))
       yield status
 
       result.asserting(_ mustBe OrderPlacementResult.NoPosition)
@@ -789,7 +789,7 @@ class OandaBrokerClientSpec extends Sttp4WordSpec {
 
     for
       client <- OandaBrokerClient.make[IO](config, testingBackend)
-      result <- client.submit(params, TradeOrder.Exit(eurUsdPair, BigDecimal(1))).attempt
+      result <- client.submit(params, TradeOrder.Exit(eurUsdPair)).attempt
       _      <- IO {
         if expectClose then {
           closeRequests.get must have size 1

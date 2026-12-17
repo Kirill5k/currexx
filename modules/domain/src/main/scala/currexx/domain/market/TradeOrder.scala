@@ -11,7 +11,7 @@ import java.time.Instant
 sealed trait TradeOrder(val kind: String):
   def isEnter: Boolean
   def currencyPair: CurrencyPair
-  def price: BigDecimal
+  def referencePrice: Option[BigDecimal]
 
 object TradeOrder extends JsonSyntax {
   object Position extends EnumType[Position](() => Position.values)
@@ -24,13 +24,15 @@ object TradeOrder extends JsonSyntax {
       price: BigDecimal,
       volume: BigDecimal
   ) extends TradeOrder("enter") derives Codec.AsObject:
-    def isEnter: Boolean = true
+    def isEnter: Boolean                   = true
+    def referencePrice: Option[BigDecimal] = Some(price)
 
   final case class Exit(
       currencyPair: CurrencyPair,
-      price: BigDecimal
+      price: Option[BigDecimal] = None
   ) extends TradeOrder("exit") derives Codec.AsObject:
-    def isEnter: Boolean = false
+    def isEnter: Boolean                   = false
+    def referencePrice: Option[BigDecimal] = price
 
   inline given Decoder[TradeOrder] = Decoder.instance { c =>
     c.downField("kind").as[String].flatMap {
