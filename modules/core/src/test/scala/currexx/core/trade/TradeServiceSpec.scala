@@ -2,7 +2,7 @@ package currexx.core.trade
 
 import currexx.core.fixtures.Processing
 import cats.data.NonEmptyList
-import cats.effect.{Deferred, IO}
+import cats.effect.{Deferred, IO, Ref, Temporal}
 import currexx.clients.broker.{BrokerClient, BrokerParameters}
 import currexx.clients.data.MarketDataClient
 import currexx.core.MockActionDispatcher
@@ -79,7 +79,7 @@ class TradeServiceSpec extends IOWordSpec {
             entered.get >> svc.withPairLock(Users.uid2, cp)(IO.unit) >> svc.withPairLock(Users.uid, Markets.gbpusd)(IO.unit)
           }
           result <- svc.withPairLock(Users.uid, cp)(IO.pure(42))
-        yield result).timeout(3.seconds).asserting(_ mustBe 42)
+        yield result).asserting(_ mustBe 42)
       }
 
       List[(String, TradeService[IO] => IO[Unit])](
@@ -101,7 +101,7 @@ class TradeServiceSpec extends IOWordSpec {
           (for
             svc       <- makeService(orders, statuses, broker, data, disp, runtime)
             completed <- svc.withPairLock(Users.uid, cp)(run(svc).as(true).timeoutTo(100.millis, IO.pure(false)))
-            _         <- run(svc).timeout(3.seconds)
+            _         <- run(svc)
           yield completed).asserting(_ mustBe false)
         }
       }
@@ -1109,13 +1109,20 @@ class TradeServiceSpec extends IOWordSpec {
         when(dataClient.latestPrice(any[CurrencyPair])).thenReturn(IO.never)
 
         val result = for
-          svc <- makeService(orderRepo, orderStatusRepo, brokerClient, dataClient, disp, runtime, quoteTimeout = 50.millis)
-          res <- svc.processMarketStateUpdate(state.copy(currentPosition = None)).attempt
-        yield res
+          sleeps <- Ref.of[IO, List[FiniteDuration]](Nil)
+          svc    <- makeService(orderRepo, orderStatusRepo, brokerClient, dataClient, disp, runtime)(using
+            recordingSleeps(sleeps),
+            summon[Clock[IO]],
+            summon[Logger[IO]]
+          )
+          res      <- svc.processMarketStateUpdate(state.copy(currentPosition = None)).attempt
+          recorded <- sleeps.get
+        yield (res, recorded)
 
-        result.timeout(2.seconds).asserting { res =>
+        result.asserting { case (res, recorded) =>
           res.isLeft mustBe true
           res.left.toOption.get mustBe a[java.util.concurrent.TimeoutException]
+          recorded mustBe List(10.seconds)
           verifyNoInteractions(brokerClient, orderRepo, orderStatusRepo)
           disp.submittedActions mustBe empty
         }
@@ -1135,11 +1142,18 @@ class TradeServiceSpec extends IOWordSpec {
         when(orderRepo.save(any[TradeOrderPlacement])).thenReturnUnit
 
         val result = for
-          svc <- makeService(orderRepo, orderStatusRepo, brokerClient, dataClient, disp, runtime, quoteTimeout = 50.millis)
-          _   <- svc.processMarketStateUpdate(state)
-        yield ()
+          sleeps <- Ref.of[IO, List[FiniteDuration]](Nil)
+          svc    <- makeService(orderRepo, orderStatusRepo, brokerClient, dataClient, disp, runtime)(using
+            recordingSleeps(sleeps),
+            summon[Clock[IO]],
+            summon[Logger[IO]]
+          )
+          _        <- svc.processMarketStateUpdate(state)
+          recorded <- sleeps.get
+        yield recorded
 
-        result.timeout(2.seconds).asserting { _ =>
+        result.asserting { recorded =>
+          recorded mustBe List(10.seconds)
           verify(brokerClient).submit(settings.broker, exitOrder)
           verify(orderStatusRepo).save(placedOrder, OrderPlacementStatus.Success)
           verify(orderRepo).save(placedOrder)
@@ -2777,6 +2791,13 @@ class TradeServiceSpec extends IOWordSpec {
       }
     }
   }
+
+  private def recordingSleeps(sleeps: Ref[IO, List[FiniteDuration]]): Temporal[IO] =
+    val io = IO.asyncForIO
+    new Temporal[IO]:
+      export io.{canceled, cede, deferred, flatMap, forceR, handleErrorWith, monotonic, never, onCancel, pure, raiseError}
+      export io.{realTime, ref, start, tailRecM, uncancelable, unique}
+      def sleep(time: FiniteDuration): IO[Unit] = sleeps.update(_ :+ time)
 
   def mocks: (
       StrategyRuntime[IO],

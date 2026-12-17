@@ -18,7 +18,7 @@ final private class MockActionDispatcher[F[_]](
     F.unit.map(_ => submittedActions.synchronized(submittedActions.addOne(action))).void
 
   override def actions: fs2.Stream[F, Action] =
-    Stream.emits(submittedActions)
+    Stream.eval(F.unit.map(_ => submittedActions.synchronized(submittedActions.toList))).flatMap(Stream.emits)
 
 object MockActionDispatcher:
   def apply[F[_]: Monad] = make[F]

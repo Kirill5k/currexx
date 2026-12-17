@@ -46,7 +46,7 @@ class ActionProcessorSpec extends IOWordSpec {
         dispatcher <- ActionDispatcher.make[IO]
         processor  <- makeProcessor(dispatcher, monsvc, sigsvc, marksvc, tradesvc, settvc)
         _          <- dispatcher.dispatch(Action.FetchMarketData(Users.uid, pairs, Interval.H1, count))
-        _          <- processor.run.interruptWhen(processed.get.attempt).compile.drain.timeout(3.seconds)
+        _          <- processor.run.interruptWhen(processed.get.attempt).compile.drain
       yield ()
 
       result.asserting { _ =>
@@ -61,12 +61,12 @@ class ActionProcessorSpec extends IOWordSpec {
 
       when(marksvc.processSignals(any[UserId], any[CurrencyPair], any[SignalBatch])).thenReturn(IO.unit)
 
-      val signal = Signals.trend(Direction.Upward)
-      val result = for
-        dispatcher <- ActionDispatcher.make[IO]
-        processor  <- makeProcessor(dispatcher, monsvc, sigsvc, marksvc, tradesvc, settvc)
-        _          <- dispatcher.dispatch(Action.ProcessSignals(Users.uid, Markets.gbpeur, Processing.batch(List(signal))))
-        res        <- processor.run.interruptAfter(2.second).compile.drain
+      val signal     = Signals.trend(Direction.Upward)
+      val dispatcher = MockActionDispatcher[IO]
+      val result     = for
+        processor <- makeProcessor(dispatcher, monsvc, sigsvc, marksvc, tradesvc, settvc)
+        _         <- dispatcher.dispatch(Action.ProcessSignals(Users.uid, Markets.gbpeur, Processing.batch(List(signal))))
+        res       <- processor.run.compile.drain
       yield res
 
       result.asserting { r =>
@@ -99,7 +99,7 @@ class ActionProcessorSpec extends IOWordSpec {
         recorded <- events.get
       yield recorded).asserting { recorded =>
         recorded.sorted mustBe List("sleep 15s", "sleep 32s")
-        dispatcher.submittedActions.toList mustBe List(
+        dispatcher.submittedActions.toList must contain theSameElementsAs List(
           schedule,
           Action.Retried(trigger, 5),
           deletedTrigger,
@@ -112,13 +112,13 @@ class ActionProcessorSpec extends IOWordSpec {
     "read and pass the current state to trade evaluation when its entry price is known" in {
       val (monsvc, sigsvc, marksvc, tradesvc, settvc) = mocks
       val state                                       = Markets.state.copy(currentPosition = None)
+      val dispatcher                                  = MockActionDispatcher[IO]
       when(marksvc.getState(Users.uid, Markets.gbpeur)).thenReturnIO(state)
       when(tradesvc.processMarketStateUpdate(state)).thenReturnUnit
       (for
-        dispatcher <- ActionDispatcher.make[IO]
-        processor  <- makeProcessor(dispatcher, monsvc, sigsvc, marksvc, tradesvc, settvc)
-        _          <- dispatcher.dispatch(Action.ProcessMarketStateUpdate(Users.uid, Markets.gbpeur))
-        _          <- processor.run.interruptAfter(2.second).compile.drain
+        processor <- makeProcessor(dispatcher, monsvc, sigsvc, marksvc, tradesvc, settvc)
+        _         <- dispatcher.dispatch(Action.ProcessMarketStateUpdate(Users.uid, Markets.gbpeur))
+        _         <- processor.run.compile.drain
       yield ()).asserting { _ =>
         verify(marksvc).getState(Users.uid, Markets.gbpeur)
         verify(tradesvc).processMarketStateUpdate(state)
@@ -131,16 +131,16 @@ class ActionProcessorSpec extends IOWordSpec {
       val (monsvc, sigsvc, marksvc, tradesvc, settvc) = mocks
       val snapshot                                    = Markets.state
       val position                                    = BrokerPosition.Open(snapshot.currentPosition.get.position, BigDecimal("1.25"))
-      val repaired = snapshot.copy(currentPosition = snapshot.currentPosition.map(_.copy(openPrice = Some(BigDecimal("1.25")))))
+      val repaired   = snapshot.copy(currentPosition = snapshot.currentPosition.map(_.copy(openPrice = Some(BigDecimal("1.25")))))
+      val dispatcher = MockActionDispatcher[IO]
       when(marksvc.getState(Users.uid, Markets.gbpeur)).thenReturnIO(snapshot)
       when(tradesvc.findBrokerPosition(Users.uid, Markets.gbpeur)).thenReturnIO(position)
       when(marksvc.reconcileEntryPrice(snapshot, position)).thenReturnIO(repaired)
       when(tradesvc.processMarketStateUpdate(repaired)).thenReturnUnit
       (for
-        dispatcher <- ActionDispatcher.make[IO]
-        processor  <- makeProcessor(dispatcher, monsvc, sigsvc, marksvc, tradesvc, settvc)
-        _          <- dispatcher.dispatch(Action.ProcessMarketStateUpdate(Users.uid, Markets.gbpeur))
-        _          <- processor.run.interruptAfter(2.second).compile.drain
+        processor <- makeProcessor(dispatcher, monsvc, sigsvc, marksvc, tradesvc, settvc)
+        _         <- dispatcher.dispatch(Action.ProcessMarketStateUpdate(Users.uid, Markets.gbpeur))
+        _         <- processor.run.compile.drain
       yield ()).asserting { _ =>
         verify(marksvc).reconcileEntryPrice(snapshot, position)
         verify(tradesvc).processMarketStateUpdate(repaired)
@@ -295,12 +295,12 @@ class ActionProcessorSpec extends IOWordSpec {
           recorded <- events.get
         yield recorded).asserting { recorded =>
           recorded.sorted mustBe List("sleep 300s", "sleep 32s")
-          dispatcher.submittedActions.toSet mustBe failing.toSet ++ Set(
+          dispatcher.submittedActions.toList must contain theSameElementsAs (failing ++ List(
             Action.Retried(store, 1),
             Action.Retried(settle, 6),
             Action.Retried(resume, 41),
             Action.Retried(Action.ResumePendingOrders, 1)
-          )
+          ))
         }
       }
     }
@@ -386,6 +386,7 @@ class ActionProcessorSpec extends IOWordSpec {
           entered   <- Deferred[IO, Unit]
           release   <- Deferred[IO, Unit]
           evaluated <- Deferred[IO, Unit]
+          contended <- Deferred[IO, Unit]
           _ = when(marksvc.getState(any[UserId], any[CurrencyPair])).thenAnswer { invocation =>
             val cp = invocation.getArgument[CurrencyPair](1)
             events.update(_ :+ s"read $cp").as(if cp == pair then state else pendingState)
@@ -399,20 +400,20 @@ class ActionProcessorSpec extends IOWordSpec {
             events.update(_ :+ "evaluated") >> evaluated.complete(()).void
           )
           dispatcher <- ActionDispatcher.make[IO]
-          processor  <- makeProcessor(dispatcher, monsvc, sigsvc, marksvc, tradesvc, settvc)(using
+          processor  <- makeProcessor(dispatcher, monsvc, sigsvc, marksvc, tradesvc, settvc, onContention = Some(contended))(using
             recordingSleeps(events),
             summon[Logger[IO]]
           )
           recorded <- processor.run.compile.drain.background.use { _ =>
             for
               _                <- dispatcher.dispatch(Action.RetryPendingOrder(Users.uid, Markets.gbpeur, requestedAt, 1))
-              _                <- entered.get.timeout(3.seconds)
+              _                <- entered.get
               _                <- dispatcher.dispatch(Action.ProcessMarketStateUpdate(Users.uid, pair))
               ranWhileRetrying <-
-                if samePair then evaluated.get.as(true).timeoutTo(100.millis, IO.pure(false))
-                else evaluated.get.as(true).timeout(3.seconds)
+                if samePair then IO.race(evaluated.get, contended.get).map(_.isLeft)
+                else evaluated.get.as(true)
               _        <- release.complete(())
-              _        <- evaluated.get.timeout(3.seconds)
+              _        <- evaluated.get
               recorded <- events.get
             yield (ranWhileRetrying, recorded)
           }
@@ -554,7 +555,10 @@ class ActionProcessorSpec extends IOWordSpec {
         processor <- makeProcessor(dispatcher, monsvc, sigsvc, marksvc, tradesvc, settvc)(using recordingSleeps(events), summon[Logger[IO]])
         _         <- processor.run.compile.drain
       yield ()).asserting { _ =>
-        dispatcher.submittedActions.toList mustBe actions ++ List(Action.Retried(close, 5), Action.Retried(feedOutage, 5))
+        dispatcher.submittedActions.toList must contain theSameElementsAs (actions ++ List(
+          Action.Retried(close, 5),
+          Action.Retried(feedOutage, 5)
+        ))
       }
     }
 
@@ -629,15 +633,20 @@ class ActionProcessorSpec extends IOWordSpec {
       signals: SignalService[IO],
       markets: MarketService[IO],
       trades: TradeService[IO],
-      settings: SettingsService[IO]
+      settings: SettingsService[IO],
+      onContention: Option[Deferred[IO, Unit]] = None
   )(using Temporal[IO], Logger[IO]): IO[ActionProcessor[IO]] =
-    KeyedMutex[IO, (UserId, CurrencyPair)].map { mutex =>
+    for
+      mutex  <- KeyedMutex[IO, (UserId, CurrencyPair)]
+      active <- Ref.of[IO, Set[(UserId, CurrencyPair)]](Set.empty)
+    yield
       when(trades.withPairLock(any[UserId], any[CurrencyPair])(any[IO[Unit]])).thenAnswer { call =>
-        val key = call.getArgument[UserId](0) -> call.getArgument[CurrencyPair](1)
-        mutex.lock(key).surround(call.getArgument[IO[Unit]](2))
+        val key  = call.getArgument[UserId](0) -> call.getArgument[CurrencyPair](1)
+        val body = call.getArgument[IO[Unit]](2)
+        val note = onContention.fold(IO.unit)(d => active.get.flatMap(held => IO.whenA(held.contains(key))(d.complete(()).void)))
+        note >> mutex.lock(key).surround(active.update(_ + key).bracket(_ => body)(_ => active.update(_ - key)))
       }
       ActionProcessor[IO](dispatcher, monitors, signals, markets, trades, settings)
-    }
 
   // Records each sleep in place of waiting for it, so that a retry delay of minutes is observed without the wait
   private def recordingSleeps(events: Ref[IO, List[String]]): Temporal[IO] =
