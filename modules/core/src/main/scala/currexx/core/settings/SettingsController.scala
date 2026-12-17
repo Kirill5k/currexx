@@ -21,10 +21,10 @@ final private class SettingsController[F[_]](
 
   private def getSettings(using auth: Authenticator[F]) =
     getGlobalSettingsEndpoint.withAuthenticatedSession
-      .serverLogic { session => _ =>
+      .serverLogic { session => showKeys =>
         service
           .get(session.userId)
-          .mapResponse(GlobalSettingsView.from)
+          .mapResponse(GlobalSettingsView.from(_, showKeys))
       }
 
   private def updateSettings(using auth: Authenticator[F]) =
@@ -46,13 +46,14 @@ object SettingsController extends TapirSchema with TapirJson {
     def toDomain(uid: UserId): GlobalSettings = GlobalSettings(uid, signal, trade, note)
 
   object GlobalSettingsView:
-    def from(gs: GlobalSettings): GlobalSettingsView =
-      GlobalSettingsView(gs.signal, gs.trade.map(t => t.copy(broker = t.broker.redacted)), gs.note)
+    def from(gs: GlobalSettings, showKeys: Boolean = false): GlobalSettingsView =
+      GlobalSettingsView(gs.signal, gs.trade.map(t => t.copy(broker = if showKeys then t.broker else t.broker.redacted)), gs.note)
 
   private val basePath = "settings"
 
   val getGlobalSettingsEndpoint = Controller.securedEndpoint.get
     .in(basePath)
+    .in(query[Boolean]("showKeys").default(false))
     .out(jsonBody[GlobalSettingsView])
     .description("Retrieve global settings")
 
