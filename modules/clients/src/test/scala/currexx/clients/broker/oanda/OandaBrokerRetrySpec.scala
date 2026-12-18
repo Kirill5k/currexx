@@ -194,7 +194,7 @@ class OandaBrokerRetrySpec extends Sttp4WordSpec {
         trace.events mustBe List("position")
       }
 
-    List(StatusCode.BadRequest, StatusCode.Unauthorized, StatusCode.Forbidden, StatusCode.Conflict).foreach { status =>
+    List(StatusCode.BadRequest, StatusCode.Forbidden, StatusCode.Conflict).foreach { status =>
       s"report a permanent entry rejection on HTTP $status without sleeping or resubmitting" in
         submit(entry, List("Rejected", entryResponse(filled = true)), Nil, status = Some(status)).asserting { trace =>
           trace.result mustBe Left(AppError.ClientFailure("oanda", s"Open position returned ${status.code}"))
@@ -208,11 +208,13 @@ class OandaBrokerRetrySpec extends Sttp4WordSpec {
         }
     }
 
-    "report an entry rate limit without sleeping, looking up the order or resubmitting" in
-      submit(entry, List("Rate limited"), Nil, status = Some(StatusCode.TooManyRequests)).asserting { trace =>
-        trace.result.left.value mustBe a[AppError.BrokerUnavailable]
-        trace.events mustBe List("submit")
-      }
+    List(StatusCode.TooManyRequests, StatusCode.Unauthorized).foreach { status =>
+      s"report a transient entry rejection on HTTP $status without sleeping, looking up the order or resubmitting" in
+        submit(entry, List("Retry later", entryResponse(filled = true)), Nil, status = Some(status)).asserting { trace =>
+          trace.result mustBe Left(AppError.BrokerUnavailable(s"oanda open-position: HTTP ${status.code}"))
+          trace.events mustBe List("submit")
+        }
+    }
 
     List(StatusCode.ServiceUnavailable, StatusCode.TooManyRequests, StatusCode.Unauthorized, StatusCode.Forbidden, StatusCode.BadRequest)
       .foreach { status =>
@@ -235,13 +237,15 @@ class OandaBrokerRetrySpec extends Sttp4WordSpec {
         trace.events mustBe List("position")
       }
 
-    List(None, Some(original)).foreach { allowed =>
-      s"report a close rate limit with guarded=${allowed.isDefined} without resubmitting" in
-        submit(exit, List("Rate limited"), List(positionResponse()), allowed, Some(StatusCode.TooManyRequests)).asserting { trace =>
-          trace.result mustBe Left(AppError.BrokerUnavailable("oanda close-position: HTTP 429"))
+    for
+      status  <- List(StatusCode.TooManyRequests, StatusCode.Unauthorized)
+      allowed <- List(None, Some(original))
+    do
+      s"report a transient close rejection on HTTP $status with guarded=${allowed.isDefined} without resubmitting" in
+        submit(exit, List("Retry later"), List(positionResponse()), allowed, Some(status)).asserting { trace =>
+          trace.result mustBe Left(AppError.BrokerUnavailable(s"oanda close-position: HTTP ${status.code}"))
           trace.events mustBe List("position", "submit")
         }
-    }
 
     List(
       ("a server error", StatusCode.ServiceUnavailable, List("Server error")),

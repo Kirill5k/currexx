@@ -165,10 +165,10 @@ final private class LiveOandaBrokerClient[F[_]](
         .body(asJson(request))
         .response(asJson[ClosePositionResponse])
     }.attempt.flatMap {
-      case Left(error)                                      => unconfirmed(s"outcome unknown: ${error.getMessage}")
-      case Right(r) if r.code == StatusCode.TooManyRequests => unavailable("close-position", "HTTP 429")
-      case Right(r) if isAmbiguous(r.code)                  => unconfirmed(s"returned HTTP ${r.code}")
-      case Right(r)                                         =>
+      case Left(error)                              => unconfirmed(s"outcome unknown: ${error.getMessage}")
+      case Right(r) if isTransientRejection(r.code) => unavailable("close-position", s"HTTP ${r.code.code}")
+      case Right(r) if isAmbiguous(r.code)          => unconfirmed(s"returned HTTP ${r.code}")
+      case Right(r)                                 =>
         r.body match
           case Right(res)                  => res.toResult(request, tradeIds.fold(List.empty[String])(_.toList)).fold(unconfirmed, F.pure)
           case Left(_) if r.code.isSuccess => unconfirmed("returned an unparseable response")
@@ -198,7 +198,7 @@ final private class LiveOandaBrokerClient[F[_]](
         case Right(r)    =>
           (r.code, r.body) match
             case (StatusCode.Created, Right(res))                       => F.pure(res.toResult(clientOrderId))
-            case (StatusCode.TooManyRequests, _)                        => unavailable("open-position", "HTTP 429")
+            case (status, _) if isTransientRejection(status)            => unavailable("open-position", s"HTTP ${status.code}")
             case (status, _) if status.isSuccess || isAmbiguous(status) => lookUpOrder(status.code.toString)
             case (status, body)                                         =>
               logger.error(s"$name-client/open-position-${status.code}\n${body.fold(identity, _ => "")}") >>
@@ -285,6 +285,10 @@ final private class LiveOandaBrokerClient[F[_]](
         case Left(_) if !response.code.isSuccess => unavailable(endpoint, s"HTTP ${response.code}")
         case Left(error)                         => unavailable(endpoint, s"Invalid response: ${error.getMessage}")
     }
+
+  // 401 and 429 reject the request before execution, so retrying them is safe; Oanda also returns transient 401s.
+  private def isTransientRejection(status: StatusCode): Boolean =
+    status == StatusCode.TooManyRequests || status == StatusCode.Unauthorized
 
   private def isAmbiguous(status: StatusCode): Boolean = status.isServerError || status == StatusCode.RequestTimeout
 
