@@ -53,13 +53,22 @@ object MarketController extends TapirSchema with TapirJson with TapirCodecs {
   given Schema[Map[IndicatorId, Reading]] =
     Schema.schemaForMap[IndicatorId, Reading](_.value)
 
+  final case class PositionView(
+      position: currexx.domain.market.TradeOrder.Position,
+      openedAt: Instant,
+      openPrice: Option[BigDecimal]
+  ) derives Codec.AsObject
+
+  object PositionView:
+    def from(pos: PositionState): PositionView = PositionView(pos.position, pos.openedAt, pos.openPrice)
+
   final case class PendingOrderView(action: TradeAction, requestedAt: Instant) derives Codec.AsObject
 
   given Schema[PendingOrderView] =
     Schema.derived[PendingOrderView].description("Order awaiting retry or confirmation from the broker")
 
   final case class MarketStateView(
-      currentPosition: Option[PositionState],
+      currentPosition: Option[PositionView],
       pendingOrder: Option[PendingOrderView],
       profile: MarketProfile,
       lastUpdatedAt: Instant,
@@ -69,7 +78,7 @@ object MarketController extends TapirSchema with TapirJson with TapirCodecs {
   object MarketStateView:
     def from(ms: MarketState): MarketStateView =
       MarketStateView(
-        currentPosition = ms.currentPosition,
+        currentPosition = ms.currentPosition.map(PositionView.from),
         pendingOrder = ms.pendingOrder.map(order => PendingOrderView(order.action, order.requestedAt)),
         profile = ms.profile,
         lastUpdatedAt = ms.lastUpdatedAt,

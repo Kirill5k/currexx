@@ -346,5 +346,41 @@ class OrderStatsCollectorSpec extends AnyWordSpec with Matchers {
       val unpriced = TradeOrderPlacement(uid, Exit(cp, None), brokerParams, exitTime)
       OrderStatsCollector.collectTradeOnly(List(mkEnter(Position.Buy, 100, 0), unpriced), settings = noCosts).isLeft mustBe true
     }
+
+    "use execution fill prices consistently on reversals instead of mixing execution and reference prices" in {
+      val t0      = start
+      val t1      = start.plusSeconds(3600)
+      val t2      = start.plusSeconds(7200)
+      val buyOpen = TradeOrderPlacement(
+        uid,
+        Enter(Position.Buy, cp, BigDecimal(100), BigDecimal(1)),
+        brokerParams,
+        t0,
+        List(OrderExecution(BigDecimal(102), t0, BigDecimal(1), "1", "1", List("1")))
+      )
+      val sellFlip = TradeOrderPlacement(
+        uid,
+        Enter(Position.Sell, cp, BigDecimal(110), BigDecimal(1)),
+        brokerParams,
+        t1,
+        List(OrderExecution(BigDecimal(112), t1, BigDecimal(1), "2", "2", List("2")))
+      )
+      val finalClose = TradeOrderPlacement(
+        uid,
+        Exit(cp, Some(BigDecimal(105))),
+        brokerParams,
+        t2,
+        List(OrderExecution(BigDecimal(104), t2, BigDecimal(1), "3", "3", List("3")))
+      )
+      val stats = collectTrades(List(buyOpen, sellFlip, finalClose), settings = noCosts)
+
+      stats.total mustBe 2
+      // Buy filled at 102, reversed at 112 -> +10; Sell filled at 112, exited at 104 -> +8; total = +18
+      stats.completedTrades.map(t => (t.entryPrice, t.exitPrice, t.netProfit)) mustBe List(
+        (BigDecimal(102), BigDecimal(112), BigDecimal(10)),
+        (BigDecimal(112), BigDecimal(104), BigDecimal(8))
+      )
+      stats.totalProfit mustBe BigDecimal(18)
+    }
   }
 }

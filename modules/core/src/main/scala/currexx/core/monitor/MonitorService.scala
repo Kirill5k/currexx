@@ -1,6 +1,7 @@
 package currexx.core.monitor
 
 import cats.effect.{Ref, Temporal}
+import cats.effect.std.KeyedMutex
 import cats.syntax.flatMap.*
 import cats.syntax.foldable.*
 import cats.syntax.functor.*
@@ -28,50 +29,75 @@ trait MonitorService[F[_]]:
 final private class LiveMonitorService[F[_]](
     private val repository: MonitorRepository[F],
     private val actionDispatcher: ActionDispatcher[F],
-    private val generations: Ref[F, Map[MonitorId, Long]]
+    private val generations: Ref[F, Map[MonitorId, Long]],
+    private val locks: KeyedMutex[F, MonitorId]
 )(using
     F: Temporal[F],
     clock: Clock[F]
 ) extends MonitorService[F] {
-  override def getAll(uid: UserId): F[List[Monitor]]       = repository.getAll(uid)
-  override def get(uid: UserId, id: MonitorId): F[Monitor] = repository.find(uid, id)
-  override def delete(uid: UserId, id: MonitorId): F[Unit] = repository.delete(uid, id) >> bumpGeneration(id).void
-  override def pause(uid: UserId, id: MonitorId): F[Unit]  = repository.activate(uid, id, false) >> bumpGeneration(id).void
-  override def resume(uid: UserId, id: MonitorId): F[Unit] = repository.activate(uid, id, true).flatMap(scheduleMonitor)
+  private def withMonitorLock[A](id: MonitorId)(fa: F[A]): F[A] =
+    locks.lock(id).surround(fa)
+
+  override def getAll(uid: UserId): F[List[Monitor]] =
+    repository.getAll(uid)
+  override def get(uid: UserId, id: MonitorId): F[Monitor] =
+    repository.find(uid, id)
+  override def delete(uid: UserId, id: MonitorId): F[Unit] =
+    withMonitorLock(id)(repository.delete(uid, id) >> bumpGeneration(id).void)
+  override def pause(uid: UserId, id: MonitorId): F[Unit] =
+    withMonitorLock(id)(repository.activate(uid, id, false) >> bumpGeneration(id).void)
+  override def resume(uid: UserId, id: MonitorId): F[Unit] =
+    withMonitorLock(id)(repository.activate(uid, id, true).flatMap(scheduleMonitor))
 
   override def update(mon: UpdateMonitor): F[Unit] =
-    repository.update(mon).flatMap(updated => if updated.active then scheduleMonitor(updated) else bumpGeneration(updated.id).void)
+    withMonitorLock(mon.id) {
+      repository
+        .update(mon)
+        .flatMap(updated => if updated.active then scheduleMonitor(updated) else bumpGeneration(updated.id).void)
+    }
 
-  override def create(cm: CreateMonitor): F[MonitorId] = repository.create(cm).flatTap(scheduleMonitor).map(_.id)
+  override def create(cm: CreateMonitor): F[MonitorId] =
+    repository.create(cm).flatTap(mon => withMonitorLock(mon.id)(scheduleMonitor(mon))).map(_.id)
 
   override def triggerMonitor(uid: UserId, id: MonitorId): F[Unit] =
     get(uid, id).flatMap(mon => F.whenA(mon.active)(executeMonitor(uid, mon)))
 
   override def runScheduled(uid: UserId, id: MonitorId, generation: Long): F[Unit] =
-    generations.get.map(_.get(id).contains(generation)).flatMap { isCurrent =>
-      F.whenA(isCurrent) {
-        get(uid, id).flatMap { mon =>
-          F.whenA(mon.active)(executeMonitor(uid, mon) >> rescheduleIfCurrent(generation, mon))
-        }
+    for
+      current <- generations.get.map(_.get(id))
+      _       <- F.whenA(current.contains(generation)) {
+        for
+          mon <- get(uid, id)
+          _   <- F.whenA(mon.active)(executeMonitor(uid, mon) >> rescheduleIfCurrent(generation, mon))
+        yield ()
       }
-    }
+    yield ()
 
   private def executeMonitor(uid: UserId, mon: Monitor): F[Unit] =
     repository.updateQueriedTimestamp(uid, mon.id) >> (mon match
       case md: Monitor.MarketData =>
         actionDispatcher.dispatch(Action.FetchMarketData(uid, mon.currencyPairs, md.interval, md.candleCount))
-      case p: Monitor.Profit => actionDispatcher.dispatch(Action.AssertProfit(uid, mon.currencyPairs, p.limits)))
+      case p: Monitor.Profit =>
+        actionDispatcher.dispatch(Action.AssertProfit(uid, mon.currencyPairs, p.limits)))
 
   override def rescheduleAll: F[Unit] =
     clock.now.flatMap { now =>
       repository.stream
         .filter(_.active)
-        .map(scheduleMonitorAt(now))
+        .map(mon => withMonitorLock(mon.id)(scheduleIfUnscheduled(now)(mon)))
         .map(Stream.eval)
         .parJoinUnbounded
         .compile
         .drain
     }
+
+  private def scheduleIfUnscheduled(now: Instant)(mon: Monitor): F[Unit] =
+    generations
+      .modify { map =>
+        if map.contains(mon.id) then (map, None)
+        else (map.updated(mon.id, 1L), Some(1L))
+      }
+      .flatMap(_.traverse_(dispatchSchedule(mon, mon.durationBetweenNextQuery(now), _)))
 
   private def bumpGeneration(id: MonitorId): F[Long] =
     generations.modify { map =>
@@ -104,4 +130,7 @@ object MonitorService:
       repository: MonitorRepository[F],
       actionDispatcher: ActionDispatcher[F]
   ): F[MonitorService[F]] =
-    Ref.of[F, Map[MonitorId, Long]](Map.empty).map(LiveMonitorService(repository, actionDispatcher, _))
+    for
+      generations <- Ref.of[F, Map[MonitorId, Long]](Map.empty)
+      locks       <- KeyedMutex[F, MonitorId]
+    yield LiveMonitorService(repository, actionDispatcher, generations, locks)

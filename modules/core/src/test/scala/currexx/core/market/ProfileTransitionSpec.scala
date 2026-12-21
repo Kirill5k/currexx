@@ -344,6 +344,36 @@ class ProfileTransitionSpec extends AnyWordSpec with Matchers with OptionValues:
       removed.state.unreadable mustBe empty
       removed.state.invalidated mustBe empty
     }
+
+    "clear an unreadable event source on a fresh candle with no emitted signals while preserving it on a stale candle" in {
+      val cross        = Indicator.LinesCrossing(ValueSource.Close, VT.EMA(20), VT.EMA(10))
+      val crossId      = IndicatorId.Crossover
+      val crossSources = sources.updated(crossId, cross)
+      val notCrossed   = Rule.Condition.Not(Rule.Condition.CrossoverOccurred(Direction.Upward))
+
+      val zeroVolume = ProfileTransition(
+        state.copy(sources = crossSources),
+        batch().copy(sources = crossSources, missingVolume = Set(momentum, crossId))
+      )
+      zeroVolume.state.unreadable mustBe Set(momentum, crossId)
+      fires(notCrossed, zeroVolume.state) mustBe false
+
+      // A skipped stale candle carries no signals and must not clear unreadable.
+      val stale = ProfileTransition(
+        zeroVolume.state,
+        batch().copy(candleTime = hours(2), sources = crossSources, detected = false)
+      )
+      stale.state.unreadable mustBe Set(momentum, crossId)
+      fires(notCrossed, stale.state) mustBe false
+
+      // A fresh readable candle with zero emitted signals clears unreadable for event sources.
+      val recovered = ProfileTransition(
+        stale.state,
+        batch().copy(candleTime = hours(3), sources = crossSources, detected = true)
+      )
+      recovered.state.unreadable mustBe empty
+      fires(notCrossed, recovered.state) mustBe true
+    }
   }
 
   "A momentum zone in the profile transition" should {
@@ -528,5 +558,21 @@ class ProfileTransitionSpec extends AnyWordSpec with Matchers with OptionValues:
 
     "keep the time it was requested at when it is reduced to its exit, so its retries carry on" in {
       after(TradeAction.FlipToShort, batch()).map(_.requestedAt) mustBe Some(pending(TradeAction.FlipToShort).requestedAt)
+    }
+
+    "preserve a reconcile-only order across newer candles, configuration changes and interval resets" in {
+      val reconcileOpen = pending(TradeAction.OpenLong).toReconcile
+      val reconcileFlip = pending(TradeAction.FlipToShort).toReconcile
+      val changes       = List(
+        batch(),
+        sameCandle.copy(revision = 3L),
+        sameCandle.copy(interval = Interval.M5),
+        batch().copy(closureGap = Some(71.hours))
+      )
+      List(reconcileOpen, reconcileFlip).foreach { order =>
+        changes.foreach { next =>
+          ProfileTransition(state.copy(pendingOrder = Some(order)), next).state.pendingOrder mustBe Some(order)
+        }
+      }
     }
   }

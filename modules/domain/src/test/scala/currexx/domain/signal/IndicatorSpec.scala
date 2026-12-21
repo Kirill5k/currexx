@@ -221,7 +221,7 @@ class IndicatorSpec extends AnyWordSpec with Matchers {
       Indicator.VolatilityRegimeDetection(1, ValueTransformation.SMA(1)).requiredCandles mustBe 3
     }
 
-    "take the largest regime under a composite, through explicit names, and ignore every other indicator" in {
+    "take the largest requirement under a composite, through explicit names, and ignore indicators without one" in {
       val regime = Indicator.VolatilityRegimeDetection(22, ValueTransformation.SMA(81))
       Indicator
         .compositeAnyOf(
@@ -231,6 +231,54 @@ class IndicatorSpec extends AnyWordSpec with Matchers {
         )
         .requiredCandles mustBe 103
       Indicator.TrendChangeDetection(ValueSource.Close, ValueTransformation.SMA(200)).requiredCandles mustBe 0
+    }
+
+    "cover IchimokuKijunSen warm-up directly and through downstream smoothers unless reset by an OHLC or volume stage" in {
+      val kijun4 = ValueTransformation.IchimokuKijunSen(4)
+      val kijun1 = ValueTransformation.IchimokuKijunSen(1)
+
+      // Single-point indicators need length candles (warm-up + 1 complete value)
+      Indicator.ValueTracking(ValueRole.Price, ValueSource.Close, kijun4).requiredCandles mustBe 4
+      Indicator.ValueTracking(ValueRole.Price, ValueSource.Close, kijun1).requiredCandles mustBe 1
+      Indicator.ValueTracking(ValueRole.Price, ValueSource.Close, ValueTransformation.SMA(10)).requiredCandles mustBe 0
+      Indicator
+        .ValueTracking(ValueRole.Price, ValueSource.Close, ValueTransformation.sequenced(kijun4, ValueTransformation.EMA(3)))
+        .requiredCandles mustBe 4
+      Indicator
+        .ValueTracking(ValueRole.Price, ValueSource.Close, ValueTransformation.sequenced(kijun1, ValueTransformation.EMA(3)))
+        .requiredCandles mustBe 1
+      Indicator
+        .ValueTracking(ValueRole.Price, ValueSource.Close, ValueTransformation.sequenced(kijun4, ValueTransformation.SMA(5)))
+        .requiredCandles mustBe 4
+      Indicator
+        .ValueTracking(ValueRole.Price, ValueSource.Close, ValueTransformation.sequenced(kijun4, ValueTransformation.ADX(14)))
+        .requiredCandles mustBe 0
+      Indicator
+        .ValueTracking(ValueRole.Price, ValueSource.Close, ValueTransformation.sequenced(kijun4, ValueTransformation.CMF(10)))
+        .requiredCandles mustBe 0
+      Indicator
+        .ValueTracking(ValueRole.Price, ValueSource.Close, ValueTransformation.sequenced(ValueTransformation.ADX(14), kijun4))
+        .requiredCandles mustBe 4
+      Indicator
+        .ValueTracking(ValueRole.Price, ValueSource.Close, ValueTransformation.sequenced(ValueTransformation.ADX(14), kijun1))
+        .requiredCandles mustBe 1
+      Indicator.ThresholdCrossing(ValueSource.Close, kijun4, 2.0, 1.0).requiredCandles mustBe 4
+      Indicator.ThresholdCrossing(ValueSource.Close, kijun1, 2.0, 1.0).requiredCandles mustBe 1
+
+      // Two-point indicators need length + 1 candles (warm-up + 2 complete values), including IchimokuKijunSen(1) -> 2
+      Indicator.TrendChangeDetection(ValueSource.Close, kijun4).requiredCandles mustBe 5
+      Indicator.TrendChangeDetection(ValueSource.Close, kijun1).requiredCandles mustBe 2
+      Indicator
+        .TrendChangeDetection(ValueSource.Close, ValueTransformation.sequenced(kijun1, ValueTransformation.EMA(3)))
+        .requiredCandles mustBe 2
+      Indicator
+        .TrendChangeDetection(ValueSource.Close, ValueTransformation.sequenced(kijun1, ValueTransformation.ADX(14)))
+        .requiredCandles mustBe 0
+      Indicator.LinesCrossing(ValueSource.Close, kijun4, ValueTransformation.EMA(3)).requiredCandles mustBe 5
+      Indicator.LinesCrossing(ValueSource.Close, kijun1, ValueTransformation.EMA(3)).requiredCandles mustBe 2
+      Indicator.PriceLineCrossing(ValueSource.Close, ValueRole.ChannelMiddleBand, kijun4).requiredCandles mustBe 5
+      Indicator.KeltnerChannel(ValueSource.Close, kijun4, atrLength = 2, atrMultiplier = 1.0).requiredCandles mustBe 5
+      Indicator.BollingerBands(ValueSource.Close, kijun4, stdDevLength = 2, stdDevMultiplier = 1.0).requiredCandles mustBe 5
     }
   }
 

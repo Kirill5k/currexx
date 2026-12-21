@@ -323,7 +323,8 @@ object MomentumOscillators {
     * @param length
     *   The lookback period (typically 26).
     * @return
-    *   A list of Kijun-Sen values, sorted from latest to earliest, same size as input. Uses (high + low) / 2 as fallback during warm-up.
+    *   A list of Kijun-Sen values, sorted from latest to earliest, same size as input. Returns Double.NaN during warm-up before `length`
+    *   candles exist.
     */
   def ichimokuKijunSen(highs: List[Double], lows: List[Double], length: Int): List[Double] =
     ichimokuKijunSen(highs.toArray, lows.toArray, length).toList
@@ -333,13 +334,10 @@ object MomentumOscillators {
     require(length > 0, "Kijun-Sen period must be positive")
     val size   = math.min(highs.length, lows.length)
     val result = new Array[Double](size)
-    var index  = size - 1
+    java.util.Arrays.fill(result, Double.NaN)
+    var index = size - length
     while (index >= 0) {
-      result(index) = if (size - index >= length) {
-        (highest(highs, index, index + length - 1) + lowest(lows, index, index + length - 1)) / 2.0
-      } else {
-        (highs(index) + lows(index)) / 2.0
-      }
+      result(index) = (highest(highs, index, index + length - 1) + lowest(lows, index, index + length - 1)) / 2.0
       index -= 1
     }
     result

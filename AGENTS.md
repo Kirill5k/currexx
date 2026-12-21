@@ -85,18 +85,20 @@ The `Action` enum (modules/core/src/main/scala/currexx/core/common/action/Action
 - `FetchMarketData` - Retrieve market data from external APIs
 - `ProcessMarketData` - Process fetched data through signal detection
 - `ProcessSignals` - Handle detected signals and update market state
-- `ProcessMarketStateUpdate` - Evaluate trading rules against new state
+- `ProcessMarketStateUpdate` - Evaluate entries only for the current candle. A delayed update can still close the same position using the original candle's readings if the interval and configuration have not changed.
 - `ProcessTradeOrderPlacement` - Apply the broker result and clear the matching pending order in one state write.
 - `StorePendingOrder` - Store a market-closed order or an unconfirmed automated close with its account, trade IDs, signal candle and configuration revision. An exit also keeps its original reference quote when available.
 - `RetryPendingOrder` - Recheck the account, trade IDs and signal validity before retrying, discarding directly under the pair lock when no longer valid. Pure closes use their original reference quote (if any) without calling market-data feeds; flips fetch a fresh quote only after the close succeeds. A flip whose close went through but whose entry the broker could not take yet (market closed, outage) stays stored: its next retry finds nothing to close and sends the entry again. A fresh flip in the same situation holds nothing and leaves the pair flat.
-- `ResumePendingOrders` - Dispatch `ResumePendingOrder` for every stored pending order at startup
+- `ResumePendingOrders` - Retry startup preparation after a failure. Mark stored entries for reconciliation before allowing signal processing or scheduling monitors. Broker checks run separately for each pair.
 - `ResumePendingOrder` - Check the broker for a possible entry fill (or an already-recorded flip exit) before expiring the entry and resuming only a guarded exit. Never resubmit an uncertain entry.
 
 The `ActionDispatcher` queues actions and the `ActionProcessor` handles them asynchronously. Services communicate by dispatching actions, not by calling each other directly.
 
 `DELETE /trade/orders` queues `CloseOpenOrders` or `CloseAllOpenOrders`. A 204 confirms queuing, not execution. Log actions with `logName`, not their full payloads.
 
-`TradeService` owns the per-user, per-pair mutex. `ActionProcessor` uses `withPairLock` before reading or updating market state. Manual orders, direct closes and profit checks lock internally; do not wrap them again.
+`TradeService` owns the per-user, per-pair mutex. `ActionProcessor` uses `withPairLock` before reading or updating market state. It applies a rule close or stores its pending retry before releasing the lock. If the write fails, retry the write, not the broker request. Manual orders, direct closes and profit checks lock internally; do not wrap them again.
+
+After a same-side fill, keep the previous trade IDs and the new fill separate until the broker confirms the position. If an original trade remains open, keep the original opening time. If the position reopened, use the new fill time. Until confirmation, `PositionOpenFor` and its negation cannot trigger if the two opening times give different results.
 
 Oanda broker reads retry once in the HTTP client. Ordinary broker outages get up to five action retries, with the delay outside the lock. A failed account or position read does not discard a pending exit.
 
@@ -123,7 +125,7 @@ A signal is either an event (something happened on this candle) or a level (what
 
 When a market-data feed returns zero volume on all candles in a window, `SignalService` skips volume-dependent indicators (and any `All` composite containing one, marking all of its leaves unavailable) and lists them in `SignalBatch.missingVolume` so rules reading them do not fire on stale or synthetic readings and `MarketService` warns once with the true reason.
 
-`Indicator.requiredCandles` is the shortest candle window a volatility regime can be read from: the candles before its first ATR value, the values its average reads, and one more to compare the regime with the previous candle's. A recursive average (EMA, JMA, Kalman) reads no fixed number of values and is counted as reading none, so for it this is where a comparison becomes possible, not where the average has settled. It counts no other indicator and is zero for an indicator without a regime. With a shorter window the regime is listed in `SignalBatch.unavailable` and withdrawn from the market state: rules that read it do not fire, exits that do not read it still do, and the optimiser scores such a candidate zero. `MarketService` warns when a window is first found too short; `MarketState.unreadable` holds the readings already reported. A monitor's `candleCount` must cover it (S4 v20 needs 103 and is run at 104).
+`Indicator.requiredCandles` is the shortest candle window a volatility regime or Kijun-Sen indicator can be read from: for a regime, the candles before its first ATR value, the values its average reads, and one more to compare the regime with the previous candle's (a recursive average reads no fixed number of values and is counted as reading none); for an `IchimokuKijunSen` indicator (directly or in a `Sequenced` chain unless reset by an OHLC/volume stage), its `length - 1` warm-up bars plus the 1 value (`ValueTracking`/`ThresholdCrossing`) or 2 values (`TrendChangeDetection`/crossings/channels) needed to produce a reading. With a shorter window the reading is listed in `SignalBatch.unavailable` and withdrawn from the market state: rules that read it do not fire, exits that do not read it still do, and the optimiser scores such a candidate zero. `MarketService` warns when a window is first found too short; `MarketState.unreadable` holds the readings already reported. A monitor's `candleCount` must cover it (S4 v20 needs 103 and is run at 104).
 
 ### Value Transformations (`ValueTransformation`)
 
@@ -231,10 +233,11 @@ Main entry point: `modules/core/src/main/scala/currexx/core/Application.scala`
 Startup sequence:
 1. Load configuration from PureConfig
 2. Initialize MongoDB connection and HTTP backend
-3. Create ActionDispatcher and dispatch `RescheduleAllMonitors`
+3. Create ActionDispatcher
 4. Initialize clients, services (auth, signals, monitors, markets, trades, settings)
 5. Create HTTP endpoints (Health, Auth, Signals, Monitors, Markets, Trades, Settings)
-6. Start ActionProcessor, LogEventProcessor, and HTTP server in parallel streams
+6. Start ActionProcessor, LogEventProcessor, the HTTP server and pending-order preparation in parallel. Signal processing waits for preparation outside the pair lock.
+7. Queue recovery for each stored order and dispatch `RescheduleAllMonitors`.
 
 ## File Naming Conventions
 

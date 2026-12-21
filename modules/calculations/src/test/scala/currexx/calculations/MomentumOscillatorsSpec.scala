@@ -188,11 +188,15 @@ class MomentumOscillatorsSpec extends AnyWordSpec with Matchers {
     }
 
     "ichimokuKijunSen" should {
-      "use the bar midpoint until a complete window exists" in {
+      "return NaN during warm-up until a complete window exists" in {
         val high = Array(4.0, 3.0, 2.0, 1.0)
         val low  = Array(2.0, 1.0, 0.0, -1.0)
-        MomentumOscillators.ichimokuKijunSen(high, low, 2).toList mustBe List(2.5, 1.5, 0.5, 0.0)
-        MomentumOscillators.ichimokuKijunSen(high, low, 5).toList mustBe List(3.0, 2.0, 1.0, 0.0)
+        val k2   = MomentumOscillators.ichimokuKijunSen(high, low, 2)
+        k2.take(3).toList mustBe List(2.5, 1.5, 0.5)
+        k2.last.isNaN mustBe true
+        val k5 = MomentumOscillators.ichimokuKijunSen(high, low, 5)
+        k5.length mustBe 4
+        k5.forall(_.isNaN) mustBe true
       }
 
       "calculate Kijun-Sen (base line) values" in {
@@ -203,8 +207,10 @@ class MomentumOscillatorsSpec extends AnyWordSpec with Matchers {
         )
 
         kijun.size mustBe values.size
-        // Kijun-Sen is (highest high + lowest low) / 2 over 26 periods
+        // Kijun-Sen is (highest high + lowest low) / 2 over 26 periods; oldest 25 bars are warm-up NaN.
         kijun.take(5).map(rounded(5)) mustBe List(1.12338, 1.12338, 1.12338, 1.12338, 1.12131)
+        kijun.take(values.size - 25).forall(java.lang.Double.isFinite) mustBe true
+        kijun.drop(values.size - 25).forall(_.isNaN) mustBe true
       }
     }
 
@@ -297,7 +303,10 @@ class MomentumOscillatorsSpec extends AnyWordSpec with Matchers {
         MomentumOscillators.williamsR(close, high, low, period).toList mustBe List.fill(size)(-50.0)
         MomentumOscillators.averageDirectionalIndex(close, high, low, period).toList mustBe List.fill(size)(0.0)
         MomentumOscillators.commodityChannelIndex(close, high, low, period).toList mustBe List.fill(size)(0.0)
-        MomentumOscillators.ichimokuKijunSen(high, low, period).toList mustBe List.fill(size)(1.0)
+        val kijun = MomentumOscillators.ichimokuKijunSen(high, low, period)
+        kijun.length mustBe size
+        kijun.take(completed).toList mustBe List.fill(completed)(1.0)
+        kijun.drop(completed).forall(_.isNaN) mustBe true
         MomentumOscillators.chaikinMoneyFlow(close, high, low, volume, period).toList mustBe List.fill(size)(0.0)
         MomentumOscillators.jurikRelativeStrengthIndex(close, period).toList mustBe List.fill(size)(50.0)
       }
@@ -321,9 +330,9 @@ class MomentumOscillatorsSpec extends AnyWordSpec with Matchers {
       calculations.foreach { calculate =>
         val first    = calculate()
         val second   = calculate()
-        val expected = second.toList
+        val expected = second.toList.map(java.lang.Double.doubleToRawLongBits)
         first(0) = -999.0
-        second.toList mustBe expected
+        second.toList.map(java.lang.Double.doubleToRawLongBits) mustBe expected
         close.toList mustBe List(4.0, 3.0, 2.0, 1.0)
         high.toList mustBe List(5.0, 4.0, 3.0, 2.0)
         low.toList mustBe List(3.0, 2.0, 1.0, 0.0)

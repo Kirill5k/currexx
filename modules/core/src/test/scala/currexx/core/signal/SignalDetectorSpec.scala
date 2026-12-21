@@ -44,6 +44,52 @@ class SignalDetectorSpec extends AnyWordSpec with Matchers {
         )
       }
 
+      "not generate a false reversal or trend level from Ichimoku Kijun-Sen warm-up fallback bars" in {
+        val kijun = Indicator.TrendChangeDetection(ValueSource.Close, VT.IchimokuKijunSen(length = 4))
+        // 6 bars newest-first: complete Kijun(4) exists only for indices 0, 1, 2.
+        // Index 0 has lower range (midpoint 9.0), indices 1 and 2 have identical full-window midpoint 10.0 (flat plateau),
+        // while index 3 (warm-up bar!) has single-bar midpoint 5.0 (< 10.0), which would falsely confirm a peak without warm-up exclusion.
+        val t0     = Instant.parse("2026-01-01T00:00:00Z")
+        val ranges = List(
+          PriceRange(open = 9.0, high = 10.0, low = 8.0, close = 9.0, volume = 1.0, time = t0.plusSeconds(5 * 3600)),
+          PriceRange(open = 10.0, high = 12.0, low = 8.0, close = 10.0, volume = 1.0, time = t0.plusSeconds(4 * 3600)),
+          PriceRange(open = 10.0, high = 12.0, low = 8.0, close = 10.0, volume = 1.0, time = t0.plusSeconds(3 * 3600)),
+          PriceRange(open = 5.0, high = 6.0, low = 4.0, close = 5.0, volume = 1.0, time = t0.plusSeconds(2 * 3600)),
+          PriceRange(open = 10.0, high = 16.0, low = 8.0, close = 10.0, volume = 1.0, time = t0.plusSeconds(1 * 3600)),
+          PriceRange(open = 10.0, high = 16.0, low = 4.0, close = 10.0, volume = 1.0, time = t0)
+        )
+        val data = Markets.timeSeriesData.copy(prices = NonEmptyList.fromListUnsafe(ranges))
+        // Complete Kijun(4) values (newest-first): idx0 = (12+4)/2 = 8.0, idx1 = (16+4)/2 = 10.0, idx2 = (16+4)/2 = 10.0;
+        // idx3 is warm-up with midpoint 5.0. Without excluding warm-up, [8, 10, 10, 5] fires a false Upward->Downward reversal!
+        val detected = SignalDetector.pure.detect(Users.uid, data)(kijun)
+        detected.map(_.condition) mustBe List(Condition.TrendLevel(Direction.Downward))
+
+        // With fewer than `length` candles, no complete Kijun value exists at all.
+        val tooShort = Markets.timeSeriesData.copy(prices = NonEmptyList.fromListUnsafe(ranges.take(3)))
+        SignalDetector.pure.detect(Users.uid, tooShort)(kijun) mustBe empty
+        SignalDetector.pure.detect(Users.uid, tooShort)(
+          Indicator.ValueTracking(ValueRole.Price, ValueSource.Close, VT.IchimokuKijunSen(length = 4))
+        ) mustBe empty
+        SignalDetector.pure.detect(Users.uid, tooShort)(
+          Indicator.KeltnerChannel(ValueSource.Close, VT.IchimokuKijunSen(length = 4), atrLength = 2, atrMultiplier = 1.0)
+        ) mustBe empty
+        SignalDetector.pure.detect(Users.uid, tooShort)(
+          Indicator.BollingerBands(ValueSource.Close, VT.IchimokuKijunSen(length = 4), stdDevLength = 2, stdDevMultiplier = 1.0)
+        ) mustBe empty
+      }
+
+      "not generate a false reversal during SMA warm-up on a monotonic rising series" in {
+        val sma4   = Indicator.TrendChangeDetection(ValueSource.Close, VT.SMA(length = 4))
+        val t0     = Instant.parse("2026-01-01T00:00:00Z")
+        val rising = List(10.0, 8.0, 6.0, 4.0, 2.0).zipWithIndex.map { case (p, idx) =>
+          PriceRange(open = p, high = p, low = p, close = p, volume = 1.0, time = t0.plusSeconds((4 - idx) * 3600L))
+        }
+        val data = Markets.timeSeriesData.copy(prices = NonEmptyList.fromListUnsafe(rising))
+        // Partial warm-up SMA(4) newest-first is [7.0, 5.0, 4.0, 3.0, 2.0]; previously raw-price fallback gave [7.0, 5.0, 6.0, 4.0, 2.0],
+        // falsely firing a Downward->Upward reversal on a strictly rising line.
+        SignalDetector.pure.detect(Users.uid, data)(sma4).map(_.condition) mustBe List(Condition.TrendLevel(Direction.Upward))
+      }
+
       "report the trend direction as a level when trend hasn't changed" in {
         val timeSeriesData = Markets.timeSeriesData.copy(prices = Markets.priceRanges.drop(2))
         val signal         = SignalDetector.pure.detect(Users.uid, timeSeriesData)(indicator)

@@ -14,6 +14,18 @@ class MovingAveragesSpec extends AnyWordSpec with Matchers {
       sma9.take(6).map(rounded(4)) mustBe List(1.1296, 1.1298, 1.1306, 1.1337, 1.1379, 1.1426)
     }
 
+    "calculate partial Simple Moving Averages during warm-up before a full window exists" in {
+      // Oldest-to-newest: 2, 4, 6, 8, 10 -> SMA(4) newest-first: [7.0, 5.0, 4.0, 3.0, 2.0] (strictly monotonic, no raw-price jump)
+      val rising = Array(10.0, 8.0, 6.0, 4.0, 2.0)
+      MovingAverages.simple(rising, 4).toList mustBe List(7.0, 5.0, 4.0, 3.0, 2.0)
+      MovingAverages.simple(Array(6.0, 4.0, 2.0), 5).toList mustBe List(4.0, 3.0, 2.0)
+      MovingAverages.simple(Array.emptyDoubleArray, 4).toList mustBe Nil
+      for (count <- 0 to 5) {
+        MovingAverages.simple(rising, 4, count).toList mustBe List(7.0, 5.0, 4.0, 3.0, 2.0).take(count)
+        MovingAverages.simple(Array(6.0, 4.0, 2.0), 5, count).toList mustBe List(4.0, 3.0, 2.0).take(count)
+      }
+    }
+
     "calculate Exponential Moving Average" in {
       val ema12 = MovingAverages.exponential(values, 12)
       ema12.take(6).map(rounded(4)) mustBe List(1.1337, 1.1329, 1.133, 1.1357, 1.1389, 1.144)
@@ -67,7 +79,7 @@ class MovingAveragesSpec extends AnyWordSpec with Matchers {
       MovingAverages.nyquist(Array(3.0), 3, 2, 1.0, MovingAverages.weighted).toList mustBe List(3.0)
       MovingAverages.nyquist(Array(7.0, 4.0, 1.0), 3, 2, 1.0, MovingAverages.weighted).toList mustBe
         List(10.0 - 14.0 / 3.0, 5.0, 1.0)
-      MovingAverages.nyquist(Array(7.0, 4.0, 1.0), 3, 3, 1.0, MovingAverages.simple).toList mustBe List(5.0, 4.0, 1.0)
+      MovingAverages.nyquist(Array(7.0, 4.0, 1.0), 3, 3, 1.0, MovingAverages.simple).toList mustBe List(5.5, 3.25, 1.0)
       MovingAverages.nyquist(Array(5.0, 3.0, 1.0), 3, 3, 1.0, MovingAverages.exponential).toList mustBe
         List(4.5, 2.5, 1.0)
     }

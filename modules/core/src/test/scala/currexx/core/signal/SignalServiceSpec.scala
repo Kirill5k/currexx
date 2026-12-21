@@ -6,8 +6,10 @@ import currexx.core.MockActionDispatcher
 import currexx.core.common.action.Action
 import currexx.core.common.http.SearchParams
 import currexx.core.fixtures.{Indicators, Markets, Processing, Settings, Signals, Users}
+import currexx.core.market.{MarketProfile, MarketState, ProfileTransition, Reading}
 import currexx.core.settings.{GlobalSettings, SignalSettings, StrategyConfiguration}
 import currexx.core.signal.db.SignalRepository
+import currexx.core.trade.Rule
 import currexx.domain.errors.AppError
 import currexx.domain.market.MarketTimeSeriesData
 import currexx.domain.signal.{Condition, Direction, Indicator, IndicatorId, ValueRole, ValueSource, ValueTransformation, VolatilityRegime}
@@ -337,6 +339,110 @@ class SignalServiceSpec extends IOWordSpec {
         }
       }
 
+      "report IchimokuKijunSen indicators as unavailable when the candle window is shorter than their warm-up" in {
+        val kijunTrack = Indicator.ValueTracking(ValueRole.Price, ValueSource.Close, ValueTransformation.IchimokuKijunSen(4))
+        val kijunEma   = Indicator.Named(
+          IndicatorId("kijun-ema"),
+          Indicator.ValueTracking(
+            ValueRole.Price,
+            ValueSource.Close,
+            ValueTransformation.sequenced(ValueTransformation.IchimokuKijunSen(4), ValueTransformation.EMA(3))
+          )
+        )
+        val settings  = SignalSettings(List(kijunTrack, kijunEma))
+        val shortData = Markets.timeSeriesData.copy(prices = NonEmptyList.fromListUnsafe(Markets.priceRanges.toList.take(3)))
+        val fullData  = Markets.timeSeriesData.copy(prices = NonEmptyList.fromListUnsafe(Markets.priceRanges.toList.take(4)))
+
+        def batchFor(data: MarketTimeSeriesData): IO[List[SignalBatch]] =
+          given Clock[IO]                = Clock.mock(data.latestTime)
+          val (signRepo, settRepo, disp) = mocks
+          when(settRepo.apply(any[UserId])).thenReturnIO(settings)
+          when(signRepo.saveAll(anyList[Signal], any[SignalOrigin])).thenReturnUnit
+          for
+            svc <- SignalService.make[IO](signRepo, Processing.signals(settRepo), disp)
+            _   <- svc.processMarketData(Users.uid, data)
+          yield disp.submittedActions.toList.collect { case Action.ProcessSignals(_, _, batch) => batch }
+
+        val result = for
+          shortBatches <- batchFor(shortData)
+          fullBatches  <- batchFor(fullData)
+        yield (shortBatches, fullBatches)
+
+        result.asserting { (shortBatches, fullBatches) =>
+          shortBatches.map(b => (b.signals, b.unavailable)) mustBe List(
+            Nil -> Set(kijunTrack.resolvedId.get, kijunEma.resolvedId.get)
+          )
+          fullBatches.map(b => (b.signals.map(_.triggeredBy), b.unavailable)) mustBe List(
+            List(kijunTrack, kijunEma) -> Set.empty
+          )
+          // Applying the short-window batch withdraws any stale Kijun-Sen reading so rules reading it cannot fire.
+          val shortBatch = shortBatches.head
+          val prior      = MarketState
+            .initial(Users.uid, Markets.gbpeur, shortBatch.candleTime.minusSeconds(3600))
+            .copy(
+              profile = MarketProfile().updated(kijunTrack.resolvedId.get, Reading.Value(BigDecimal(10))),
+              configRevision = Some(shortBatch.revision),
+              interval = Some(shortBatch.interval),
+              lastCandleTime = Some(shortBatch.candleTime.minusSeconds(3600)),
+              sources = shortBatch.sources
+            )
+          val transitioned = ProfileTransition(prior, shortBatch)
+          transitioned.withdrawn mustBe Set(kijunTrack.resolvedId.get, kijunEma.resolvedId.get)
+          transitioned.state.profile.number(kijunTrack.resolvedId.get) mustBe None
+          val triggered = Rule.findTriggeredAction(
+            List(Rule(currexx.core.trade.TradeAction.OpenLong, Rule.Condition.ValueIs(ValueRole.Price, Rule.Operator.GreaterThan, 5.0))),
+            transitioned.state,
+            transitioned.state.previousProfile.getOrElse(MarketProfile())
+          )
+          triggered mustBe None
+        }
+      }
+
+      "report IchimokuKijunSen(1) trend detection as unavailable on a single candle so stale trends cannot fire" in {
+        val kijunTrend = Indicator.TrendChangeDetection(ValueSource.Close, ValueTransformation.IchimokuKijunSen(1))
+        val settings   = SignalSettings(List(kijunTrend))
+        val oneCandle  = Markets.timeSeriesData.copy(prices = NonEmptyList.one(Markets.priceRanges.head))
+        val twoCandles = Markets.timeSeriesData.copy(prices = NonEmptyList.fromListUnsafe(Markets.priceRanges.toList.take(2)))
+
+        def batchFor(data: MarketTimeSeriesData): IO[SignalBatch] =
+          given Clock[IO]                = Clock.mock(data.latestTime)
+          val (signRepo, settRepo, disp) = mocks
+          when(settRepo.apply(any[UserId])).thenReturnIO(settings)
+          when(signRepo.saveAll(anyList[Signal], any[SignalOrigin])).thenReturnUnit
+          for
+            svc <- SignalService.make[IO](signRepo, Processing.signals(settRepo), disp)
+            _   <- svc.processMarketData(Users.uid, data)
+          yield disp.submittedActions.toList.collect { case Action.ProcessSignals(_, _, batch) => batch }.head
+
+        (for
+          oneBatch <- batchFor(oneCandle)
+          twoBatch <- batchFor(twoCandles)
+        yield (oneBatch, twoBatch)).asserting { (oneBatch, twoBatch) =>
+          oneBatch.unavailable mustBe Set(kijunTrend.resolvedId.get)
+          oneBatch.signals mustBe Nil
+          twoBatch.unavailable mustBe empty
+          val prior = MarketState
+            .initial(Users.uid, Markets.gbpeur, oneBatch.candleTime.minusSeconds(3600))
+            .copy(
+              profile = MarketProfile().updated(
+                kijunTrend.resolvedId.get,
+                Reading.Trend(Direction.Upward, oneBatch.candleTime.minusSeconds(3600))
+              ),
+              configRevision = Some(oneBatch.revision),
+              interval = Some(oneBatch.interval),
+              lastCandleTime = Some(oneBatch.candleTime.minusSeconds(3600)),
+              sources = oneBatch.sources
+            )
+          val transitioned = ProfileTransition(prior, oneBatch)
+          transitioned.state.profile.trend() mustBe None
+          Rule.findTriggeredAction(
+            List(Rule(currexx.core.trade.TradeAction.OpenLong, Rule.Condition.TrendIs(Direction.Upward))),
+            transitioned.state,
+            transitioned.state.previousProfile.getOrElse(MarketProfile())
+          ) mustBe None
+        }
+      }
+
       "dispatch an empty batch for stale data" in {
         val timeSeriesData = Markets.timeSeriesData
 
@@ -358,7 +464,10 @@ class SignalServiceSpec extends IOWordSpec {
             Action.ProcessSignals(
               Users.uid,
               Markets.gbpeur,
-              expectedBatch(timeSeriesData.latestTime).copy(closureGap = SignalBatch.closureGap(timeSeriesData))
+              expectedBatch(timeSeriesData.latestTime).copy(
+                closureGap = SignalBatch.closureGap(timeSeriesData),
+                detected = false
+              )
             )
           )
           res mustBe ()

@@ -36,7 +36,8 @@ object MovingAverages {
     result
   }
 
-  /** Calculates the Simple Moving Average (SMA). For initial elements where a full window is not available, the original price is used.
+  /** Calculates the Simple Moving Average (SMA). For initial elements where a full window is not available, a partial average over the
+    * available bars is used.
     * @param values
     *   A list of prices sorted from latest to earliest.
     * @param n
@@ -63,7 +64,7 @@ object MovingAverages {
         window(wSize) = price
         wSize += 1
         runningSum += price
-        if (i < result.length) result(i) = if (wSize < n) price else runningSum / n
+        if (i < result.length) result(i) = runningSum / wSize
       } else {
         runningSum += price - window(wStart)
         window(wStart) = price

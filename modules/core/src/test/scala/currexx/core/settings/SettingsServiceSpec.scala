@@ -1,6 +1,6 @@
 package currexx.core.settings
 
-import cats.effect.IO
+import cats.effect.{Deferred, IO, Ref}
 import currexx.core.fixtures.{Settings, Users}
 import currexx.core.settings.db.SettingsRepository
 import currexx.core.trade.{Rule, TradeAction, TradeStrategy}
@@ -121,6 +121,38 @@ class SettingsServiceSpec extends IOWordSpec {
           verify(repo).update(switchedWithNewKey)
           verifyNoMoreInteractions(repo)
           succeed
+        }
+      }
+
+      "serialize concurrent updates so a redacted-key update cannot reverse an API-key rotation" in {
+        val oldSettings = Settings.global
+        val rotated     = oldSettings.copy(trade =
+          oldSettings.trade.map(t => t.copy(broker = currexx.clients.broker.BrokerParameters.Oanda("rotated-key", true, "account")))
+        )
+        val redactedUpdate = oldSettings.copy(trade = oldSettings.trade.map(t => t.copy(broker = t.broker.redacted)))
+
+        val result = for
+          store           <- Ref.of[IO, GlobalSettings](oldSettings)
+          rotationEntered <- Deferred[IO, Unit]
+          releaseRotation <- Deferred[IO, Unit]
+          repo = new SettingsRepository[IO]:
+            override def get(uid: UserId): IO[GlobalSettings] = store.get
+            override def createFor(uid: UserId): IO[Unit]     = IO.unit
+            override def update(gs: GlobalSettings): IO[Unit] =
+              if gs == rotated then rotationEntered.complete(()) *> releaseRotation.get *> store.set(gs)
+              else store.set(gs)
+          svc           <- SettingsService.make(repo)
+          rotateFiber   <- svc.update(rotated).start
+          _             <- rotationEntered.get
+          redactedFiber <- svc.update(redactedUpdate).start
+          _             <- releaseRotation.complete(())
+          _             <- rotateFiber.joinWithNever
+          _             <- redactedFiber.joinWithNever
+          finalSettings <- store.get
+        yield finalSettings
+
+        result.asserting { finalSettings =>
+          finalSettings.trade.map(_.broker) mustBe rotated.trade.map(_.broker)
         }
       }
     }

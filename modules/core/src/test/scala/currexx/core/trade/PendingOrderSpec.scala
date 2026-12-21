@@ -139,18 +139,46 @@ class PendingOrderSpec extends AnyWordSpec with Matchers {
       openLong.covers(openLong.copy(requestedAt = requestedAt.plusSeconds(60), entry = EntrySignal(TradeOrder.Position.Buy))) mustBe true
       openLong.covers(PendingOrder.Open(requestedAt, account, entrySignal(TradeOrder.Position.Sell))) mustBe false
       openLong.covers(openLong.copy(account = account.copy(id = "another"))) mustBe false
+      openLong.toReconcile.covers(openLong.toReconcile) mustBe false
+    }
+
+    "know which settlements retain a pending order" in {
+      PendingSettlement.Direct.keepsPendingOrder mustBe false
+      PendingSettlement.Settled(requestedAt).keepsPendingOrder mustBe true
     }
 
     "survive a JSON round trip with a kind discriminator" in
-      (TradeAction.values.toList.map(pending) :+ closeOf(TradeAction.FlipToShort)).foreach { order =>
+      (TradeAction.values.toList.map(pending) ++ List(
+        closeOf(TradeAction.FlipToShort),
+        pending(TradeAction.OpenLong).toReconcile,
+        pending(TradeAction.FlipToShort).toReconcile
+      )).foreach { order =>
         val encoded      = order.asJson
         val expectedKind = order match
-          case _: PendingOrder.Close => "close"
-          case _: PendingOrder.Open  => "open"
-          case _: PendingOrder.Flip  => "flip"
+          case _: PendingOrder.Close     => "close"
+          case _: PendingOrder.Open      => "open"
+          case _: PendingOrder.Flip      => "flip"
+          case _: PendingOrder.Reconcile => "reconcile"
         encoded.hcursor.get[String]("kind") mustBe Right(expectedKind)
         decode[PendingOrder](encoded.noSpaces) mustBe Right(order)
       }
+
+    "preserve reconciliation obligations across signal expiry while preventing resubmission" in {
+      val reconcileOpen = pending(TradeAction.OpenLong).toReconcile
+      val reconcileFlip = pending(TradeAction.FlipToShort).toReconcile
+      reconcileOpen.needsReconciliation mustBe true
+      reconcileOpen.blocksRuleEvaluation mustBe true
+      reconcileOpen.onSignalExpired mustBe Some(reconcileOpen)
+      reconcileOpen.validFor(Some(candleTime), Some(3L)) mustBe None
+      reconcileOpen.withoutEntry mustBe None
+
+      reconcileFlip.needsReconciliation mustBe true
+      reconcileFlip.hasExit mustBe true
+      reconcileFlip.blocksRuleEvaluation mustBe true
+      reconcileFlip.onSignalExpired mustBe Some(reconcileFlip)
+      reconcileFlip.validFor(Some(candleTime), Some(3L)) mustBe None
+      reconcileFlip.withoutEntry mustBe Some(closeOf(TradeAction.FlipToShort))
+    }
 
     "be sent again after 30 seconds at first, then after twice as long each time, up to 5 minutes" in {
       (1 to 7).map(PendingOrder.retryDelay).toList mustBe

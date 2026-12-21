@@ -39,6 +39,15 @@ enum PendingOrder derives ConfiguredCodec:
   case Close(requestedAt: Instant, account: BrokerAccount, exit: ExitGuard, trigger: Option[OrderTrigger] = None)
   case Open(requestedAt: Instant, account: BrokerAccount, entry: EntrySignal)
   case Flip(requestedAt: Instant, account: BrokerAccount, exit: ExitGuard, entry: EntrySignal)
+  // An entry (or flip) whose submission eligibility is gone (restart or unknown outcome), kept solely so recovery
+  // can check the broker for a fill without being cleared by a newer candle or configuration change.
+  case Reconcile(
+      requestedAt: Instant,
+      account: BrokerAccount,
+      side: TradeOrder.Position,
+      exit: Option[ExitGuard] = None,
+      trigger: Option[OrderTrigger] = None
+  )
 
   def requestedAt: Instant
   def account: BrokerAccount
@@ -49,28 +58,55 @@ enum PendingOrder derives ConfiguredCodec:
     case PendingOrder.Open(_, _, EntrySignal(TradeOrder.Position.Sell, _, _))    => TradeAction.OpenShort
     case PendingOrder.Flip(_, _, _, EntrySignal(TradeOrder.Position.Buy, _, _))  => TradeAction.FlipToLong
     case PendingOrder.Flip(_, _, _, EntrySignal(TradeOrder.Position.Sell, _, _)) => TradeAction.FlipToShort
+    case PendingOrder.Reconcile(_, _, TradeOrder.Position.Buy, None, _)          => TradeAction.OpenLong
+    case PendingOrder.Reconcile(_, _, TradeOrder.Position.Sell, None, _)         => TradeAction.OpenShort
+    case PendingOrder.Reconcile(_, _, TradeOrder.Position.Buy, Some(_), _)       => TradeAction.FlipToLong
+    case PendingOrder.Reconcile(_, _, TradeOrder.Position.Sell, Some(_), _)      => TradeAction.FlipToShort
 
   // The broker's position is not known to match the state until the exit is confirmed.
   def hasExit: Boolean = this match
     case _: PendingOrder.Close | _: PendingOrder.Flip => true
+    case r: PendingOrder.Reconcile                    => r.exit.isDefined
     case _: PendingOrder.Open                         => false
+
+  def needsReconciliation: Boolean = this match
+    case _: PendingOrder.Reconcile => true
+    case _                         => false
+
+  // Rule evaluation must wait whenever an exit or a possible fill has not yet been confirmed with the broker.
+  def blocksRuleEvaluation: Boolean = hasExit || needsReconciliation
 
   def entrySide: Option[TradeOrder.Position] = this match
     case PendingOrder.Open(_, _, entry)    => Some(entry.side)
     case PendingOrder.Flip(_, _, _, entry) => Some(entry.side)
+    case r: PendingOrder.Reconcile         => Some(r.side)
     case _: PendingOrder.Close             => None
 
   def at(time: Instant): PendingOrder = this match
-    case c: PendingOrder.Close => c.copy(requestedAt = time)
-    case o: PendingOrder.Open  => o.copy(requestedAt = time)
-    case f: PendingOrder.Flip  => f.copy(requestedAt = time)
+    case c: PendingOrder.Close     => c.copy(requestedAt = time)
+    case o: PendingOrder.Open      => o.copy(requestedAt = time)
+    case f: PendingOrder.Flip      => f.copy(requestedAt = time)
+    case r: PendingOrder.Reconcile => r.copy(requestedAt = time)
+
+  // Drop submission eligibility while keeping the obligation to check the broker for a possible fill.
+  def toReconcile: PendingOrder = this match
+    case c: PendingOrder.Close     => c
+    case o: PendingOrder.Open      => PendingOrder.Reconcile(o.requestedAt, o.account, o.entry.side, None, OrderTrigger.from(o))
+    case f: PendingOrder.Flip      => PendingOrder.Reconcile(f.requestedAt, f.account, f.entry.side, Some(f.exit), OrderTrigger.from(f))
+    case r: PendingOrder.Reconcile => r
+
+  // Called when a newer candle or configuration expires submission eligibility. A pending reconciliation survives until resolved.
+  def onSignalExpired: Option[PendingOrder] = this match
+    case r: PendingOrder.Reconcile => Some(r)
+    case other                     => other.withoutEntry
 
   // An entry belongs to the candle and the configuration that signalled it: a flip is reduced to its close, an entry is discarded.
   // The close is still the flip that the rules asked for, and is recorded as such when it is sent.
   def withoutEntry: Option[PendingOrder.Close] = this match
-    case c: PendingOrder.Close => Some(c)
-    case f: PendingOrder.Flip  => Some(PendingOrder.Close(f.requestedAt, f.account, f.exit, OrderTrigger.from(f)))
-    case _: PendingOrder.Open  => None
+    case c: PendingOrder.Close     => Some(c)
+    case f: PendingOrder.Flip      => Some(PendingOrder.Close(f.requestedAt, f.account, f.exit, OrderTrigger.from(f)))
+    case r: PendingOrder.Reconcile => r.exit.map(PendingOrder.Close(r.requestedAt, r.account, _, r.trigger))
+    case _: PendingOrder.Open      => None
 
   // The order as it may be sent for a market state that has this latest candle and this configuration revision.
   def validFor(candleTime: Option[Instant], configRevision: Option[Long]): Option[PendingOrder] = this match
@@ -79,6 +115,7 @@ enum PendingOrder derives ConfiguredCodec:
     case _: PendingOrder.Open                                                   => None
     case f: PendingOrder.Flip if f.entry.isValidFor(candleTime, configRevision) => Some(f)
     case f: PendingOrder.Flip                                                   => f.withoutEntry
+    case _: PendingOrder.Reconcile                                              => None
 
   // Whether sending this order again already does what `other` was requested for.
   def covers(other: PendingOrder): Boolean = (this, other) match
@@ -110,4 +147,6 @@ enum PendingSettlement:
   case Direct
   case Settled(requestedAt: Instant)
 
-  def keepsPendingOrder: Boolean = this != Direct
+  def keepsPendingOrder: Boolean = this match
+    case _: Settled => true
+    case Direct     => false

@@ -1,6 +1,7 @@
 package currexx.core.common.action
 
 import cats.data.NonEmptyList
+import currexx.core.market.MarketState
 import currexx.core.signal.SignalBatch
 import currexx.core.monitor.MonitorId
 import currexx.core.trade.{PendingOrder, PendingSettlement, TradeOrderPlacement}
@@ -19,11 +20,21 @@ enum Action:
   case AssertProfit(uid: UserId, cps: NonEmptyList[CurrencyPair], limits: Limits)
   case ProcessMarketData(uid: UserId, data: MarketTimeSeriesData)
   case ProcessSignals(uid: UserId, currencyPair: CurrencyPair, batch: SignalBatch)
-  case ProcessMarketStateUpdate(uid: UserId, currencyPair: CurrencyPair)
+  case ProcessMarketStateUpdate(
+      uid: UserId,
+      currencyPair: CurrencyPair,
+      signalCandle: Option[Instant] = None,
+      configRevision: Option[Long] = None,
+      // Retain the original readings for protective exits. Entries always require a current candle.
+      exitSnapshot: Option[MarketState] = None
+  )
+  // Evaluates applicable close rules after broker recovery restores an open position without replaying expired entry signals.
+  case EvaluateExitRules(uid: UserId, currencyPair: CurrencyPair)
   case ProcessTradeOrderPlacement(order: TradeOrderPlacement, settlement: PendingSettlement)
   case CloseOpenOrders(uid: UserId, currencyPair: CurrencyPair)
   case CloseAllOpenOrders(uid: UserId)
   case StorePendingOrder(uid: UserId, currencyPair: CurrencyPair, order: PendingOrder)
+  case DiscardPendingOrder(uid: UserId, currencyPair: CurrencyPair, requestedAt: Instant)
   // `requestedAt` names the stored order these retries belong to; they stop once the state holds another order or none
   case RetryPendingOrder(uid: UserId, currencyPair: CurrencyPair, requestedAt: Instant, attempt: Int)
   // Dispatches ResumePendingOrder for every order that was stored when the application stopped
@@ -45,12 +56,17 @@ enum Action:
       case AssertProfit(uid, cps, _)                   => batch(uid, cps)
       case ProcessMarketData(uid, data)                => pair(uid, data.currencyPair)
       case ProcessSignals(uid, cp, _)                  => pair(uid, cp)
-      case ProcessMarketStateUpdate(uid, cp)           => pair(uid, cp)
+      case ProcessMarketStateUpdate(uid, cp, _, _, _)  => pair(uid, cp)
+      case EvaluateExitRules(uid, cp)                  => pair(uid, cp)
       case ProcessTradeOrderPlacement(top, _)          => pair(top.userId, top.order.currencyPair)
       case CloseOpenOrders(uid, cp)                    => pair(uid, cp)
       case CloseAllOpenOrders(uid)                     => s"$productPrefix($uid)"
       case StorePendingOrder(uid, cp, _)               => pair(uid, cp)
+      case DiscardPendingOrder(uid, cp, _)             => pair(uid, cp)
       case RetryPendingOrder(uid, cp, _, _)            => pair(uid, cp)
       case ResumePendingOrder(uid, cp, _)              => pair(uid, cp)
       case SetupNewUser(uid)                           => s"$productPrefix($uid)"
       case Retried(action, _)                          => action.logName
+
+object Action:
+  type ExitUpdate = ProcessTradeOrderPlacement | StorePendingOrder

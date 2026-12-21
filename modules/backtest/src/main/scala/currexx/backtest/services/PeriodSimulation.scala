@@ -14,9 +14,12 @@ object PeriodSimulation:
     * strategy produce different results on the same data, so figures from either side of the change are not compared by mistake.
     *
     * Reports without a version are version 1. Version 2 reports the volatility regime and the momentum zone on every candle, where version
-    * 1 reported them only when they changed inside the candle window.
+    * 1 reported them only when they changed inside the candle window. Version 3 adds trend-level reporting, requires a known prior reading
+    * before trend/momentum change conditions fire, skips volume indicators on zero-volume windows, blocks unreadable event conditions,
+    * returns NaN for Kijun-Sen warm-up bars, computes partial SMA averages during warm-up, and uses execution fill prices consistently in
+    * trade accounting.
     */
-  val simulationVersion: Int = 2
+  val simulationVersion: Int = 3
 
   def run[F[_]: Temporal](
       services: TestServices[F],

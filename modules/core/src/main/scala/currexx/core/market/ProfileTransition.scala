@@ -29,9 +29,9 @@ object ProfileTransition:
       )
 
   // A pending entry is only sent while the candle and the configuration that signalled it are still the current ones.
-  // A pending exit stays until the broker confirms it.
+  // A pending exit or unresolved fill reconciliation stays until confirmed with the broker.
   private def withoutPendingEntry(state: MarketState): Option[PendingOrder] =
-    state.pendingOrder.flatMap(_.withoutEntry)
+    state.pendingOrder.flatMap(_.onSignalExpired)
 
   private def readingIds(state: MarketState): Set[IndicatorId] =
     state.profile.readings.keySet ++ state.previousProfile.toList.flatMap(_.readings.keySet)
@@ -87,7 +87,9 @@ object ProfileTransition:
       lastCandleTime = if newCandle && batch.signals.nonEmpty then Some(batch.candleTime) else adjusted.lastCandleTime,
       lastTimeStateCandle = if newTime then Some(batch.candleTime) else adjusted.lastTimeStateCandle,
       // A reading that has returned can be read again, so a window that becomes too short for it later is reported again.
-      unreadable = adjusted.unreadable.filterNot(updated.readings.contains),
+      unreadable =
+        if newCandle && batch.detected then adjusted.unreadable.intersect(batch.allUnavailable)
+        else adjusted.unreadable,
       pendingOrder = if newTime then withoutPendingEntry(adjusted) else adjusted.pendingOrder
     )
     val ready = if next.invalidated.isEmpty then Set.empty[IndicatorId]

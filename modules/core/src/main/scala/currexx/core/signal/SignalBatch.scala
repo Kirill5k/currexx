@@ -19,7 +19,9 @@ final case class SignalBatch(
     // Readings the candle window was too short to produce. They are withdrawn rather than left at their last value.
     unavailable: Set[IndicatorId] = Set.empty,
     // Readings skipped because the market-data feed returned zero volume. Withdrawn just like short-window readings.
-    missingVolume: Set[IndicatorId] = Set.empty
+    missingVolume: Set[IndicatorId] = Set.empty,
+    // False when signal detection was skipped (e.g. a stale candle), distinguishing it from a fresh candle with no events.
+    detected: Boolean = true
 ):
   /** What happened on this candle, without the levels that every candle restates. */
   lazy val events: List[Signal] = signals.filterNot(_.condition.isLevel)

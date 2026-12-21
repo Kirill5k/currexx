@@ -110,7 +110,7 @@ object Rule extends JsonCodecs {
       state: MarketState,
       previousProfile: MarketProfile
   ): Option[TradeAction] =
-    if state.invalidated.isEmpty then
+    if state.invalidated.isEmpty && state.unreadable.isEmpty && !state.currentPosition.exists(_.unconfirmedFill.nonEmpty) then
       rules.collectFirst { case rule if isSatisfied(rule.conditions, state, previousProfile) => rule.action }
     else rules.collectFirst { case rule if evaluate(rule.conditions, state, previousProfile).contains(true) => rule.action }
 
@@ -120,10 +120,20 @@ object Rule extends JsonCodecs {
       previousProfile: MarketProfile
   ): Option[Boolean] =
     condition match
-      case Condition.AllOf(cs) => combine(cs.iterator.map(evaluate(_, state, previousProfile)), decisive = false)
-      case Condition.AnyOf(cs) => combine(cs.iterator.map(evaluate(_, state, previousProfile)), decisive = true)
-      case Condition.Not(c)    => evaluate(c, state, previousProfile).map(!_)
-      case leaf                => Option.unless(unavailable(leaf, state))(isSatisfied(leaf, state, previousProfile))
+      case Condition.AllOf(cs)                 => combine(cs.iterator.map(evaluate(_, state, previousProfile)), decisive = false)
+      case Condition.AnyOf(cs)                 => combine(cs.iterator.map(evaluate(_, state, previousProfile)), decisive = true)
+      case Condition.Not(c)                    => evaluate(c, state, previousProfile).map(!_)
+      case Condition.PositionOpenFor(duration) => positionOpenFor(state, duration)
+      case leaf                                => Option.unless(unavailable(leaf, state))(isSatisfied(leaf, state, previousProfile))
+
+  // Until the broker confirms an increase or a reopening, a time rule is valid only if both opening times agree.
+  private def positionOpenFor(state: MarketState, duration: FiniteDuration): Option[Boolean] =
+    state.currentPosition match
+      case None      => Some(false)
+      case Some(pos) =>
+        def oldEnough(at: java.time.Instant) = Duration.between(at, state.lastUpdatedAt).toNanos >= duration.toNanos
+        val result                           = oldEnough(pos.openedAt)
+        Option.when(pos.unconfirmedFill.forall(fill => oldEnough(fill.time) == result))(result)
 
   @scala.annotation.tailrec
   private def combine(values: Iterator[Option[Boolean]], decisive: Boolean, unknown: Boolean = false): Option[Boolean] =
@@ -136,10 +146,10 @@ object Rule extends JsonCodecs {
   private def unavailable(condition: Condition, state: MarketState): Boolean =
     val noPositionStop = condition.isInstanceOf[Condition.PriceMovedAgainstEntry] && state.currentPosition.isEmpty
     !noPositionStop && StrategyCheck.inputs(condition).exists { input =>
-      state.invalidated.contains(input.id) && (input.timing match
+      state.unreadable.contains(input.id) || (state.invalidated.contains(input.id) && (input.timing match
         case StrategyCheck.Timing.State   => !state.profile.readings.contains(input.id)
         case StrategyCheck.Timing.History => true
-        case StrategyCheck.Timing.Event   => false)
+        case StrategyCheck.Timing.Event   => false))
     }
 
   private def isSatisfied(condition: Condition, state: MarketState, previousProfile: MarketProfile): Boolean = {
@@ -220,11 +230,7 @@ object Rule extends JsonCodecs {
       case Condition.NoPosition =>
         state.currentPosition.isEmpty
 
-      case Condition.PositionOpenFor(duration) =>
-        state.currentPosition.exists { pos =>
-          // Deliberately compares wall-clock fill time against state.lastUpdatedAt rather than candle time (unlike TrendActiveFor).
-          Duration.between(pos.openedAt, state.lastUpdatedAt).toNanos >= duration.toNanos
-        }
+      case Condition.PositionOpenFor(duration) => positionOpenFor(state, duration).contains(true)
 
       case Condition.VelocityIs(direction, of) =>
         currentProfile.number(of.getOrElse(IndicatorId.forValue(ValueRole.Velocity))) match {

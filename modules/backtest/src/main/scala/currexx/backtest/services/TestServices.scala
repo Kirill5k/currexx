@@ -69,13 +69,15 @@ final class TestServices[F[_]] private (
       _      <- collectPendingActions { case Action.ProcessSignals(uid, cp, batch) =>
         marketService.processSignals(uid, cp, batch)
       }
-      _ <- collectPendingActions { case Action.ProcessMarketStateUpdate(uid, cp) =>
-        marketService.getState(uid, cp).flatMap(tradeService.processMarketStateUpdate)
+      _ <- collectPendingActions { case Action.ProcessMarketStateUpdate(uid, cp, _, _, _) =>
+        marketService.getState(uid, cp).flatMap(tradeService.processMarketStateUpdate).flatMap(_.traverse_(applyOrder))
       }
       _ <- applyOrderActions
     yield ()
 
-  private def applyOrderActions: F[Unit] = collectPendingActions {
+  private def applyOrderActions: F[Unit] = collectPendingActions { case a: Action.ExitUpdate => applyOrder(a) }
+
+  private def applyOrder(action: Action.ExitUpdate): F[Unit] = action match {
     case Action.ProcessTradeOrderPlacement(top, settlement) => marketService.processTradeOrderPlacement(top, settlement)
     case Action.StorePendingOrder(uid, cp, order)           => marketService.storePendingOrder(uid, cp, order)
   }

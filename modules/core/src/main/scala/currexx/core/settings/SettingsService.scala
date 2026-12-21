@@ -1,6 +1,7 @@
 package currexx.core.settings
 
 import cats.effect.Async
+import cats.effect.std.KeyedMutex
 import cats.syntax.applicativeError.*
 import cats.syntax.flatMap.*
 import cats.syntax.functor.*
@@ -16,7 +17,8 @@ trait SettingsService[F[_]] {
 }
 
 final private class LiveSettingsService[F[_]](
-    private val repository: SettingsRepository[F]
+    private val repository: SettingsRepository[F],
+    private val locks: KeyedMutex[F, UserId]
 )(using
     F: Async[F]
 ) extends SettingsService[F] {
@@ -27,9 +29,8 @@ final private class LiveSettingsService[F[_]](
 
   override def update(gs: GlobalSettings): F[Unit] =
     for
-      _        <- F.fromEither(StrategyConfiguration.from(gs))
-      resolved <- resolveBrokerApiKey(gs)
-      _        <- repository.update(resolved)
+      _ <- F.fromEither(StrategyConfiguration.from(gs))
+      _ <- locks.lock(gs.userId).surround(resolveBrokerApiKey(gs).flatMap(repository.update))
     yield ()
 
   private def resolveBrokerApiKey(gs: GlobalSettings): F[GlobalSettings] =
@@ -59,4 +60,4 @@ final private class LiveSettingsService[F[_]](
 
 object SettingsService:
   def make[F[_]: Async](repository: SettingsRepository[F]): F[SettingsService[F]] =
-    Async[F].pure(LiveSettingsService(repository))
+    KeyedMutex[F, UserId].map(LiveSettingsService(repository, _))

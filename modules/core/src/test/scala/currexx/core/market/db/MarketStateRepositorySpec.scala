@@ -7,7 +7,16 @@ import cats.syntax.traverse.*
 import currexx.core.common.action.Action
 import currexx.core.common.db.Repository
 import currexx.core.fixtures.{Markets, Processing, Signals, Trades, Users}
-import currexx.core.market.{MarketProfile, MarketService, MarketState, PositionState, ProfileTransition, Reading}
+import currexx.core.market.{
+  MarketProfile,
+  MarketService,
+  MarketState,
+  PlacementMark,
+  PositionState,
+  ProfileTransition,
+  Reading,
+  UnconfirmedFill
+}
 import currexx.core.signal.SignalBatch
 import currexx.core.trade.{BrokerPosition, EntrySignal, ExitGuard, OrderTrigger, PendingOrder, PendingSettlement, TradeAction}
 import currexx.core.{MockActionDispatcher, MongoSpec}
@@ -49,13 +58,17 @@ class MarketStateRepositorySpec extends MongoSpec {
         val source  = Indicator.Named(id, Indicator.ValueTracking(ValueRole.Momentum, ValueSource.Close, ValueTransformation.CMF(20)))
         val profile = MarketProfile().updated(id, Reading.Value(BigDecimal("0.12345678901234567890123456789")))
         val state   = initial.copy(
+          currentPosition = Some(
+            PositionState(TradeOrder.Position.Buy, ts, None, Some(List("43", "44")), Some(UnconfirmedFill(ts.plusSeconds(10), List("45"))))
+          ),
           profile = profile,
           previousProfile = Some(profile),
           configRevision = Some(3L),
           interval = Some(Interval.H1),
           invalidated = Set(IndicatorId.Trend),
           unreadable = Set(IndicatorId.VolatilityRegime),
-          sources = Map(id -> source)
+          sources = Map(id -> source),
+          lastPlacement = Some(PlacementMark(ts.minusSeconds(120), Some(43L)))
         )
         (for
           repo   <- MarketStateRepository.make(db)
@@ -140,7 +153,9 @@ class MarketStateRepositorySpec extends MongoSpec {
           sameActions mustBe empty
           nextCandle.profile.trend() mustBe Some(Reading.Trend(Direction.Downward, ts.plusSeconds(3600)))
           nextCandle.previousProfile mustBe Some(state.profile)
-          dispatcher.submittedActions mustBe List(Action.ProcessMarketStateUpdate(Users.uid, Markets.gbpeur))
+          dispatcher.submittedActions mustBe List(
+            Action.ProcessMarketStateUpdate(Users.uid, Markets.gbpeur, Some(ts.plusSeconds(3600)), Some(0L))
+          )
         }
       }
 
@@ -309,7 +324,9 @@ class MarketStateRepositorySpec extends MongoSpec {
         result.map { case (acceptedState, state) =>
           state mustBe acceptedState
           state.flatMap(_.profile.trend()) mustBe Some(Reading.Trend(Direction.Upward, newer.time))
-          dispatcher.submittedActions.toList mustBe List(Action.ProcessMarketStateUpdate(Users.uid, Markets.gbpeur))
+          dispatcher.submittedActions.toList mustBe List(
+            Action.ProcessMarketStateUpdate(Users.uid, Markets.gbpeur, Some(newer.time), Some(0L))
+          )
         }
       }
 
@@ -340,7 +357,11 @@ class MarketStateRepositorySpec extends MongoSpec {
           state.flatMap(_.lastCandleTime) mustBe Some(followingCandle)
           state.flatMap(s => s.profile.number(IndicatorId.forValue(ValueRole.Price))) mustBe Some(BigDecimal("1.25"))
           state.flatMap(_.profile.trend()) mustBe Some(Reading.Trend(Direction.Upward, trendSignal.time))
-          dispatcher.submittedActions.toList mustBe List.fill(3)(Action.ProcessMarketStateUpdate(Users.uid, Markets.gbpeur))
+          dispatcher.submittedActions.toList mustBe List(
+            Action.ProcessMarketStateUpdate(Users.uid, Markets.gbpeur, Some(previousCandle), Some(0L)),
+            Action.ProcessMarketStateUpdate(Users.uid, Markets.gbpeur, Some(completedCandle), Some(0L)),
+            Action.ProcessMarketStateUpdate(Users.uid, Markets.gbpeur, Some(followingCandle), Some(0L))
+          )
         }
       }
 
@@ -393,7 +414,9 @@ class MarketStateRepositorySpec extends MongoSpec {
           firstShift.flatMap(_.currentPosition).map(_.openedAt) mustBe Some(shiftedAt)
           state.flatMap(_.lastCandleTime) mustBe Some(reopenedAt)
           state.flatMap(_.profile.trend()) mustBe Some(Reading.Trend(Direction.Downward, reopenedAt))
-          dispatcher.submittedActions.toList mustBe List(Action.ProcessMarketStateUpdate(Users.uid, Markets.gbpeur))
+          dispatcher.submittedActions.toList mustBe List(
+            Action.ProcessMarketStateUpdate(Users.uid, Markets.gbpeur, Some(reopenedAt), Some(0L))
+          )
         }
       }
 
@@ -541,24 +564,55 @@ class MarketStateRepositorySpec extends MongoSpec {
           Trades.account,
           ExitGuard(NonEmptyList.one("45"), None)
         )
-        val result = for
-          repo          <- MarketStateRepository.make(db)
-          _             <- repo.save(initial.copy(pendingOrder = Some(pendingFlip)))
-          storedFlip    <- repo.find(Users.uid, Markets.gbpeur)
-          _             <- repo.save(storedFlip.get.copy(pendingOrder = Some(pendingOpen)))
-          storedOpen    <- repo.find(Users.uid, Markets.gbpeur)
-          _             <- repo.save(storedOpen.get.copy(pendingOrder = Some(pendingClose)))
-          storedClose   <- repo.find(Users.uid, Markets.gbpeur)
-          _             <- repo.save(storedClose.get.copy(pendingOrder = Some(unpricedClose)))
-          storedNoPrice <- repo.find(Users.uid, Markets.gbpeur)
-        yield (storedFlip, storedOpen, storedClose, storedNoPrice)
+        val pendingReconcile = pendingFlip.toReconcile
+        val result           = for
+          repo            <- MarketStateRepository.make(db)
+          _               <- repo.save(initial.copy(pendingOrder = Some(pendingFlip)))
+          storedFlip      <- repo.find(Users.uid, Markets.gbpeur)
+          _               <- repo.save(storedFlip.get.copy(pendingOrder = Some(pendingOpen)))
+          storedOpen      <- repo.find(Users.uid, Markets.gbpeur)
+          _               <- repo.save(storedOpen.get.copy(pendingOrder = Some(pendingClose)))
+          storedClose     <- repo.find(Users.uid, Markets.gbpeur)
+          _               <- repo.save(storedClose.get.copy(pendingOrder = Some(unpricedClose)))
+          storedNoPrice   <- repo.find(Users.uid, Markets.gbpeur)
+          _               <- repo.save(storedNoPrice.get.copy(pendingOrder = Some(pendingReconcile)))
+          storedReconcile <- repo.find(Users.uid, Markets.gbpeur)
+        yield (storedFlip, storedOpen, storedClose, storedNoPrice, storedReconcile)
 
-        result.map { (storedFlip, storedOpen, storedClose, storedNoPrice) =>
+        result.map { (storedFlip, storedOpen, storedClose, storedNoPrice, storedReconcile) =>
           storedFlip.flatMap(_.pendingOrder) mustBe Some(pendingFlip)
           storedOpen.flatMap(_.pendingOrder) mustBe Some(pendingOpen)
           storedClose.flatMap(_.pendingOrder) mustBe Some(pendingClose)
           storedNoPrice.flatMap(_.pendingOrder) mustBe Some(unpricedClose)
+          storedReconcile.flatMap(_.pendingOrder) mustBe Some(pendingReconcile)
         }
+      }
+
+      "persist a normal exit placement on a missing state so a delayed earlier entry cannot restore the position" in withEmbeddedMongoDb {
+        db =>
+          val dispatcher = MockActionDispatcher[IO]
+          val exit       = Trades.order.copy(
+            order = TradeOrder.Exit(Markets.gbpeur, Some(BigDecimal("1.25"))),
+            time = ts.plusSeconds(10),
+            executions = List(Trades.execution.copy(time = ts.plusSeconds(10), transactionId = "11", tradeIds = List("10")))
+          )
+          val delayedEntry = Trades.order.copy(
+            time = ts.plusSeconds(5),
+            executions = List(Trades.execution.copy(time = ts.plusSeconds(5), transactionId = "10", tradeIds = List("10"))),
+            brokerPosition = Some(BrokerPosition.Open(TradeOrder.Position.Buy, BigDecimal("1.20"), List("10")))
+          )
+          val result = for
+            repo    <- MarketStateRepository.make(db)
+            service <- MarketService.make[IO](repo, dispatcher, Processing.fixed)
+            _       <- service.processTradeOrderPlacement(exit, PendingSettlement.Direct)
+            _       <- service.processTradeOrderPlacement(delayedEntry, PendingSettlement.Direct)
+            found   <- repo.find(Users.uid, Markets.gbpeur)
+          yield found
+
+          result.map { found =>
+            found.flatMap(_.currentPosition) mustBe None
+            found.flatMap(_.lastPlacement) mustBe Some(PlacementMark.from(exit))
+          }
       }
 
       "be read back with the time that its retries were dispatched with" in withEmbeddedMongoDb { db =>

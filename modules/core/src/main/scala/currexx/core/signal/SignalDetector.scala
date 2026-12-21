@@ -116,9 +116,11 @@ final private class PureSignalDetector extends SignalDetector {
   ): Option[Signal] = {
     val source      = ValueTransformer.extractFrom(window, indicator.source)
     val transformed = ValueTransformer.transformTo(source, window, indicator.transformation, 1)
-    transformed.headOption.map { latestValue =>
-      makeSignal(uid, window, indicator)(Condition.ValueUpdated(indicator.role, BigDecimal.valueOf(latestValue)))
-    }
+    transformed.headOption
+      .filter(java.lang.Double.isFinite)
+      .map { latestValue =>
+        makeSignal(uid, window, indicator)(Condition.ValueUpdated(indicator.role, BigDecimal.valueOf(latestValue)))
+      }
   }
 
   private def detectComposite(uid: UserId, window: NumericalWindow, composite: Indicator.Composite): List[Signal] =

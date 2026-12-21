@@ -439,14 +439,18 @@ object OrderStatsCollector {
           Right(state.copy(invalidOrderCount = state.invalidOrderCount + 1))
 
         case (Some((placement, open)), _: TO.Enter) =>
-          fillPrice(currentOrder)
-            .flatMap(closeTrade(open, placement.time, _, currentOrder.time, settings))
-            .map(trade => state.copy(trades = trade :: state.trades, openPosition = Some(currentOrder)))
+          for
+            entryPrice <- fillPrice(placement)
+            exitPrice  <- fillPrice(currentOrder)
+            trade      <- closeTrade(open, entryPrice, placement.time, exitPrice, currentOrder.time, settings)
+          yield state.copy(trades = trade :: state.trades, openPosition = Some(currentOrder))
 
         case (Some((placement, open)), _: TO.Exit) =>
-          fillPrice(currentOrder)
-            .flatMap(closeTrade(open, placement.time, _, currentOrder.time, settings))
-            .map(trade => state.copy(trades = trade :: state.trades, openPosition = None))
+          for
+            entryPrice <- fillPrice(placement)
+            exitPrice  <- fillPrice(currentOrder)
+            trade      <- closeTrade(open, entryPrice, placement.time, exitPrice, currentOrder.time, settings)
+          yield state.copy(trades = trade :: state.trades, openPosition = None)
       }
     }
 
@@ -463,7 +467,9 @@ object OrderStatsCollector {
 
       closing
         .traverse { case (placement, open, mark) =>
-          closeTrade(open, placement.time, mark.price, mark.observedAt, settings, forcedClosure = true)
+          fillPrice(placement).flatMap(entryPrice =>
+            closeTrade(open, entryPrice, placement.time, mark.price, mark.observedAt, settings, forcedClosure = true)
+          )
         }
         .map { forcedClosure =>
           state.copy(
@@ -521,6 +527,7 @@ object OrderStatsCollector {
 
   private def closeTrade(
       open: TO.Enter,
+      entryPrice: BigDecimal,
       openedAt: Instant,
       exitPrice: BigDecimal,
       closedAt: Instant,
@@ -529,7 +536,7 @@ object OrderStatsCollector {
   ): Either[IllegalArgumentException, CompletedTrade] =
     for
       units      = open.volume * settings.unitsPerLot.value
-      grossQuote = priceProfit(open.position, open.price, exitPrice) * units
+      grossQuote = priceProfit(open.position, entryPrice, exitPrice) * units
       gross <- toAccountCurrency(open.currencyPair, grossQuote, exitPrice, settings)
       costs <- transactionCosts(open.currencyPair, units, exitPrice, settings)
     yield CompletedTrade(
@@ -537,7 +544,7 @@ object OrderStatsCollector {
       position = open.position,
       openedAt = openedAt,
       closedAt = closedAt,
-      entryPrice = open.price,
+      entryPrice = entryPrice,
       exitPrice = exitPrice,
       volume = open.volume,
       grossProfit = gross,

@@ -48,7 +48,8 @@ final private class LiveSignalService[F[_]](
         sources = config.sources,
         signals = signals,
         unavailable = if fresh then SignalBatch.unavailable(config.sources, data.prices.size) else Set.empty,
-        missingVolume = volumeUnavailable
+        missingVolume = volumeUnavailable,
+        detected = fresh
       )
       // A level repeats on every candle and can be recomputed from the candles, so only what happened is kept.
       origin = SignalOrigin(feed = data.source, candleCount = data.prices.size, configRevision = config.revision)

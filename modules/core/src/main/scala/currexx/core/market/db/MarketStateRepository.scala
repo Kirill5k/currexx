@@ -9,7 +9,7 @@ import currexx.domain.market.{CurrencyPair, Interval}
 import currexx.domain.user.UserId
 import currexx.domain.errors.AppError
 import currexx.core.common.db.Repository
-import currexx.core.market.{MarketProfile, MarketState, PositionState}
+import currexx.core.market.{MarketProfile, MarketState, PlacementMark, PositionState}
 import currexx.core.trade.PendingOrder
 import kirill5k.common.cats.syntax.applicative.*
 import mongo4cats.circe.MongoJsonCodecs
@@ -70,6 +70,7 @@ final private class LiveMarketStateRepository[F[_]](
           .set("lastCandleTime", state.lastCandleTime)
           .set("lastTimeStateCandle", state.lastTimeStateCandle)
           .set(PendingOrderField, state.pendingOrder)
+          .set("lastPlacement", state.lastPlacement)
           .inc(VersionField, 1)
           .currentDate(Repository.Field.LastUpdatedAt)
           .setOnInsert("userId", state.userId.toObjectId)
@@ -115,6 +116,7 @@ object MarketStateRepository extends MongoJsonCodecs {
           .withAddedCodec[PositionState]
           .withAddedCodec[Interval]
           .withAddedCodec[PendingOrder]
+          .withAddedCodec[PlacementMark]
       )
       .map(coll => LiveMarketStateRepository[F](coll))
 }

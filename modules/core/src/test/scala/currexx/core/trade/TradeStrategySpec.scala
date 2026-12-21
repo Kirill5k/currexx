@@ -1,7 +1,7 @@
 package currexx.core.trade
 
 import currexx.core.fixtures.Markets.*
-import currexx.core.market.{MarketProfile, MarketState, MomentumZone, PositionState, Reading}
+import currexx.core.market.{MarketProfile, MarketState, MomentumZone, PositionState, Reading, UnconfirmedFill}
 import currexx.core.trade.Rule.Condition
 import currexx.domain.market.TradeOrder
 import currexx.domain.signal.{Boundary, Direction, IndicatorId, ValueRole, VolatilityRegime}
@@ -55,6 +55,19 @@ class TradeStrategySpec extends AnyWordSpec with Matchers {
       Rule
         .findTriggeredAction(List(Rule(TradeAction.ClosePosition, condition)), current, current.previousProfile.getOrElse(MarketProfile()))
         .nonEmpty
+
+    "defer only time conditions that depend on whether the position reopened" in {
+      val current = positionOpenForState.copy(
+        currentPosition =
+          positionOpenForState.currentPosition.map(_.copy(unconfirmedFill = Some(UnconfirmedFill(ts.minusSeconds(5), List("12"))))),
+        lastUpdatedAt = ts
+      )
+      val age = Condition.PositionOpenFor(60.seconds)
+      firesReady(age, current) mustBe false
+      firesReady(Condition.Not(age), current) mustBe false
+      firesReady(Condition.anyOf(age, Condition.positionIsBuy), current) mustBe true
+      firesReady(Condition.PositionOpenFor(5.seconds), current) mustBe true
+    }
 
     "keep a negated zone unknown without disabling an independent price stop" in {
       val price   = IndicatorId.forValue(ValueRole.Price)
@@ -116,6 +129,20 @@ class TradeStrategySpec extends AnyWordSpec with Matchers {
         Condition.MomentumIs(Direction.Still),
         current.copy(previousProfile = Some(current.profile), invalidated = Set.empty)
       ) mustBe true
+    }
+
+    "withhold event conditions and their negation while the event source is unreadable" in {
+      val current = state.copy(
+        invalidated = Set(IndicatorId.Crossover),
+        unreadable = Set(IndicatorId.Crossover)
+      )
+      val cross = Condition.CrossoverOccurred(Direction.Upward)
+      firesReady(cross, current) mustBe false
+      firesReady(Condition.Not(cross), current) mustBe false
+      firesReady(Condition.allOf(Condition.NoPosition, Condition.Not(cross)), current.copy(currentPosition = None)) mustBe false
+
+      val readableAgain = current.copy(unreadable = Set.empty)
+      firesReady(Condition.Not(cross), readableAgain) mustBe true
     }
   }
 

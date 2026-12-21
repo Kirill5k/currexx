@@ -44,6 +44,7 @@ class ValueTransformerSpec extends AnyWordSpec with Matchers {
       val source = transformer.extractFrom(window, ValueSource.Close)
       val cases  = List(
         VT.SMA(2)                               -> List(9.0, 3.0, 0.0),
+        VT.SMA(4)                               -> List(6.0, 3.0, 0.0),
         VT.EMA(3)                               -> List(7.5, 3.0, 0.0),
         VT.WMA(2)                               -> List(10.0, 4.0, 0.0),
         VT.NMA(2, 2, 1.0, MovingAverage.Simple) -> List(12.0, 4.5, 0.0),
@@ -73,7 +74,17 @@ class ValueTransformerSpec extends AnyWordSpec with Matchers {
     "preserve the exact newest output at each requested depth" in {
       val window = new NumericalWindow(data)
       val source = window.closings
-      val stages = List(VT.SMA(2), VT.JMA(2, 0, 2), VT.RSI(2), VT.ATR(2), VT.StandardDeviation(2), VT.CMF(2))
+      val stages = List(
+        VT.SMA(2),
+        VT.JMA(2, 0, 2),
+        VT.RSI(2),
+        VT.ATR(2),
+        VT.StandardDeviation(2),
+        VT.CMF(2),
+        VT.IchimokuKijunSen(2),
+        VT.Sequenced(List(VT.IchimokuKijunSen(2), VT.EMA(3))),
+        VT.Sequenced(List(VT.IchimokuKijunSen(2), VT.SMA(2)))
+      )
       for {
         stage <- stages ++ stages.map(last => VT.Sequenced(List(VT.EMA(2), last)))
         count <- 0 to 4
@@ -116,18 +127,37 @@ class ValueTransformerSpec extends AnyWordSpec with Matchers {
         VT.ADX(1)                        -> List(100.0, 0.0, 0.0),
         VT.WilliamsR(2)                  -> List(-25.0, -25.0, -50.0),
         VT.CCI(2)                        -> List(3.0 / (0.015 * 3.0), 3.0 / (0.015 * 3.0), 0.0),
-        VT.IchimokuKijunSen(2)           -> List(8.0, 2.0, -1.0),
+        VT.IchimokuKijunSen(2)           -> List(8.0, 2.0, Double.NaN),
         VT.ParabolicSAR(0.02, 0.2, 0.02) -> List(-4.0, -4.0, -4.0),
         VT.CMF(2)                        -> List(0.0, 0.0, 0.0)
       )
       cases.foreach { (transformation, expected) =>
         withClue(s"$transformation after EMA(3): ") {
           val actual = transformer.transformTo(input, window, VT.Sequenced(List(VT.EMA(3), transformation)))
-          actual.toList mustBe expected
+          actual.toList.map(java.lang.Double.doubleToRawLongBits) mustBe expected.map(java.lang.Double.doubleToRawLongBits)
           input.toList mustBe List(-120.0, -60.0, 0.0)
           window.closings.toList mustBe List(11.0, 5.0, -1.0)
         }
       }
+    }
+
+    "seed stages following IchimokuKijunSen from complete Kijun values while preserving NaN warm-up bars" in {
+      val window = new NumericalWindow(data)
+      val source = window.closings
+      // Kijun(2) on 3-bar data has complete values [8.0, 2.0] and 1 warm-up NaN.
+      // EMA(3) on [8.0, 2.0] gives [5.0, 2.0]; SMA(2) on [8.0, 2.0] gives [5.0, 2.0].
+      val smoothedEma = transformer.transformTo(source, window, VT.Sequenced(List(VT.IchimokuKijunSen(2), VT.EMA(3))))
+      smoothedEma.take(2).toList mustBe List(5.0, 2.0)
+      smoothedEma(2).isNaN mustBe true
+
+      val smoothedSma = transformer.transformTo(source, window, VT.Sequenced(List(VT.IchimokuKijunSen(2), VT.SMA(2))))
+      smoothedSma.take(2).toList mustBe List(5.0, 2.0)
+      smoothedSma(2).isNaN mustBe true
+
+      // When fewer than `length` candles exist, downstream stages produce all NaN.
+      val tooShort = transformer.transformTo(source, window, VT.Sequenced(List(VT.IchimokuKijunSen(4), VT.EMA(3))))
+      tooShort.length mustBe 3
+      tooShort.forall(_.isNaN) mustBe true
     }
   }
 }
