@@ -1,14 +1,13 @@
 package currexx.core.auth.user.db
 
 import cats.effect.IO
-import cats.effect.unsafe.IORuntime
 import currexx.core.MongoSpec
 import currexx.core.common.db.Repository
 import currexx.domain.user.{PasswordHash, User, UserEmail, UserId}
 import currexx.domain.errors.AppError.{AccountAlreadyExists, EntityDoesNotExist}
 import currexx.core.fixtures.Users
-import mongo4cats.bson.ObjectId
-import mongo4cats.client.MongoClient
+import mongo4cats.bson.{Document, ObjectId}
+import mongo4cats.bson.syntax.*
 import mongo4cats.database.MongoDatabase
 
 import scala.concurrent.Future
@@ -28,7 +27,7 @@ class UserRepositorySpec extends MongoSpec {
           yield acc
 
           result.map { acc =>
-            acc mustBe User(Users.uid, Users.details.email, Users.details.name, Users.hash, Users.regDate)
+            acc mustBe Users.user
           }
         }
 
@@ -52,7 +51,7 @@ class UserRepositorySpec extends MongoSpec {
           yield acc
 
           result.map { acc =>
-            acc mustBe Some(User(Users.uid, Users.details.email, Users.details.name, Users.hash, Users.regDate))
+            acc mustBe Some(Users.user)
           }
         }
 
@@ -124,17 +123,15 @@ class UserRepositorySpec extends MongoSpec {
     }
   }
 
-  def withEmbeddedMongoDb[A](test: MongoDatabase[IO] => IO[A]): Future[A] =
-    withRunningEmbeddedMongo {
-      MongoClient
-        .fromConnectionString[IO](s"mongodb://localhost:$mongoPort")
-        .use { client =>
-          for
-            db   <- client.getDatabase("currexx")
-            accs <- db.getCollection(Repository.Collection.Users)
-            _    <- accs.insertOne(accDoc(Users.uid, Users.details.email, password = Users.hash, registrationDate = Users.regDate))
-            res  <- test(db)
-          yield res
-        }
-    }.unsafeToFuture()(using IORuntime.global)
+  override protected def withEmbeddedMongoDb[A](test: MongoDatabase[IO] => IO[A]): Future[A] =
+    super.withEmbeddedMongoDb { db =>
+      val account = Document(
+        "_id"              := Users.uid.toObjectId,
+        "email"            := Users.email.value,
+        "password"         := Users.hash.value,
+        "name"             := Document.parse("""{"first":"John","last":"Bloggs"}"""),
+        "registrationDate" := Users.regDate
+      )
+      db.getCollection(Repository.Collection.Users).flatMap(_.insertOne(account)) >> test(db)
+    }
 }

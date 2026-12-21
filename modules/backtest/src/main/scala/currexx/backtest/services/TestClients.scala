@@ -2,7 +2,7 @@ package currexx.backtest.services
 
 import cats.{Monad, MonadThrow}
 import cats.data.NonEmptyList
-import cats.effect.{Concurrent, Ref}
+import cats.effect.Ref
 import cats.syntax.flatMap.*
 import cats.syntax.functor.*
 import currexx.clients.broker.{BrokerClient, BrokerParameters}
@@ -105,23 +105,3 @@ final class TestMarketDataClient[F[_]](
   override def timeSeriesData(currencyPair: CurrencyPair, interval: Interval, candleCount: CandleCount): F[MarketTimeSeriesData] =
     priceRef.get.map(_.get).map(data => data.copy(prices = NonEmptyList(data.prices.head, data.prices.tail.take(candleCount.value - 1))))
   override def latestPrice(currencyPair: CurrencyPair): F[PriceRange] = priceRef.get.map(_.get.prices.head)
-
-  def setData(tsd: MarketTimeSeriesData): F[Unit] = priceRef.set(Some(tsd))
-
-final class TestClients[F[_]](
-    val broker: TestBrokerClient[F],
-    val data: TestMarketDataClient[F]
-)
-
-object TestClients {
-  def make[F[_]: Concurrent](clock: Clock[F]): F[TestClients[F]] =
-    for
-      price         <- Ref.of[F, Option[MarketTimeSeriesData]](None)
-      positions     <- Ref.of[F, Map[CurrencyPair, OpenedTradeOrder]](Map.empty)
-      marketOpen    <- Ref.of[F, Boolean](true)
-      tradeSequence <- Ref.of[F, Long](0L)
-    yield TestClients[F](
-      TestBrokerClient[F](clock, positions, marketOpen, tradeSequence),
-      TestMarketDataClient[F](price)
-    )
-}

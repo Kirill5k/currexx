@@ -13,7 +13,6 @@ object PasswordEncryptor:
   def make[F[_]](using F: Sync[F]): F[PasswordEncryptor[F]] =
     F.pure {
       new PasswordEncryptor[F] {
-        // Generate a fresh random BCrypt salt for each password while remaining compatible with legacy stored hashes.
         override def hash(password: Password): F[PasswordHash] =
           F.delay(password.value.bcryptBounded(generateSalt)).map(s => PasswordHash(s))
 

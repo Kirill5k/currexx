@@ -2,6 +2,7 @@ package currexx.clients.broker.oanda
 
 import cats.data.NonEmptyList
 import cats.effect.IO
+import currexx.clients.RecordingAsync
 import currexx.clients.broker.BrokerParameters
 import currexx.domain.errors.AppError
 import currexx.domain.market.Currency.{EUR, GBP, USD}
@@ -111,11 +112,11 @@ class OandaBrokerClientSpec extends Sttp4WordSpec {
       }
 
     List(
-      ("long", 100000, 0, List("longOrderFillTransaction"), longCloseExecution),
-      ("short", 0, -100000, List("shortOrderFillTransaction"), shortCloseExecution)
-    ).foreach { case (side, longUnits, shortUnits, transactions, expectedExecution) =>
+      ("long", 100000, 0, "longOrderFillTransaction", longCloseExecution),
+      ("short", 0, -100000, "shortOrderFillTransaction", shortCloseExecution)
+    ).foreach { case (side, longUnits, shortUnits, transaction, expectedExecution) =>
       s"return the execution of a filled $side close" in
-        submitExit(longUnits, shortUnits, closeResponse(transactions*))
+        submitExit(longUnits, shortUnits, closeResponse(transaction))
           .asserting(_ mustBe OrderPlacementResult.filled(expectedExecution))
     }
 
@@ -571,6 +572,8 @@ class OandaBrokerClientSpec extends Sttp4WordSpec {
     }
 
     "retry a transient 401 on the account GET and eventually succeed" in {
+      given retries: RecordingAsync = new RecordingAsync
+
       val testingBackend = fs2BackendStub
         .whenRequestMatches(_.hasPath("/v3/accounts"))
         .thenRespondCyclic(
@@ -587,11 +590,14 @@ class OandaBrokerClientSpec extends Sttp4WordSpec {
 
       result.asserting { orders =>
         orders must have size 2
+        retries.sleeps must have size 1
       }
     }
 
     List("another 503" -> false, "a timeout" -> true).foreach { (failure, timeoutOnRetry) =>
       s"stop after one broker GET retry when a 503 is followed by $failure" in {
+        given retries: RecordingAsync = new RecordingAsync
+
         val reads          = AtomicReference(0)
         val testingBackend = fs2BackendStub.whenRequestMatchesPartial {
           case r if r.isGet && r.hasPath("/v3/accounts") =>
@@ -606,6 +612,7 @@ class OandaBrokerClientSpec extends Sttp4WordSpec {
           .asserting { result =>
             result.left.value mustBe a[AppError.BrokerUnavailable]
             reads.get mustBe 2
+            retries.sleeps must have size 1
           }
       }
     }

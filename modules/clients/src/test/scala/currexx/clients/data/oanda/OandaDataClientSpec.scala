@@ -3,6 +3,7 @@ package currexx.clients.data.oanda
 import cats.effect.{Deferred, IO, Ref, Temporal}
 import cats.effect.std.KeyedMutex
 import cats.syntax.parallel.*
+import currexx.clients.RecordingAsync
 import currexx.clients.data.oanda.OandaDataClient.CacheKey
 import currexx.domain.errors.AppError
 import currexx.domain.market.Currency.{EUR, USD}
@@ -95,11 +96,8 @@ class OandaDataClientSpec extends Sttp4WordSpec {
         )
 
         val testingBackend = fs2BackendStub
-          .whenRequestMatchesPartial {
-            case r if r.isGet && r.isGoingTo("oanda.com/v3/instruments/EUR_USD/candles") && r.hasParams(requestParams) =>
-              ResponseStub.adjust(readJson("oanda/instruments-rud-usd-success-response.json"))
-            case _ => throw new RuntimeException()
-          }
+          .whenRequestMatches(r => r.isGet && r.isGoingTo("oanda.com/v3/instruments/EUR_USD/candles") && r.hasParams(requestParams))
+          .thenRespond(ResponseStub.adjust(readJson("oanda/instruments-rud-usd-success-response.json")))
 
         val result = makeClient(testingBackend).flatMap(_.timeSeriesData(pair, Interval.H1, CandleCount.Default))
 
@@ -123,23 +121,9 @@ class OandaDataClientSpec extends Sttp4WordSpec {
         "count"             -> "81",
         "alignmentTimezone" -> "UTC"
       )
-      val response = io.circe.parser
-        .parse(readJson("oanda/instruments-rud-usd-success-response.json"))
-        .toOption
-        .get
-        .hcursor
-        .downField("candles")
-        .withFocus(_.mapArray(_.takeRight(81)))
-        .top
-        .get
-        .noSpaces
-
       val testingBackend = fs2BackendStub
-        .whenRequestMatchesPartial {
-          case r if r.isGet && r.isGoingTo("oanda.com/v3/instruments/EUR_USD/candles") && r.hasParams(requestParams) =>
-            ResponseStub.adjust(response)
-          case _ => throw new RuntimeException()
-        }
+        .whenRequestMatches(r => r.isGet && r.isGoingTo("oanda.com/v3/instruments/EUR_USD/candles") && r.hasParams(requestParams))
+        .thenRespond(ResponseStub.adjust(candlesResponse(81)))
 
       val result = makeClient(testingBackend).flatMap(_.timeSeriesData(pair, Interval.H1, CandleCount.from(80).toOption.get))
 
@@ -153,24 +137,13 @@ class OandaDataClientSpec extends Sttp4WordSpec {
     "cache different candle counts separately and reuse matching windows" in {
       given Clock[IO] = Clock.mock[IO](Instant.parse("2026-02-06T21:03:00Z"))
 
-      def response(count: Int): String = io.circe.parser
-        .parse(readJson("oanda/instruments-rud-usd-success-response.json"))
-        .toOption
-        .get
-        .hcursor
-        .downField("candles")
-        .withFocus(_.mapArray(_.takeRight(count)))
-        .top
-        .get
-        .noSpaces
-
       val result = for
         calls <- Ref.of[IO, Int](0)
         backend = fs2BackendStub
           .whenRequestMatches(_.hasParams(Map("count" -> "81")))
-          .thenRespondF(calls.update(_ + 1).as(ResponseStub.adjust(response(81))))
+          .thenRespondF(calls.update(_ + 1).as(ResponseStub.adjust(candlesResponse(81))))
           .whenRequestMatches(_.hasParams(Map("count" -> "126")))
-          .thenRespondF(calls.update(_ + 1).as(ResponseStub.adjust(response(126))))
+          .thenRespondF(calls.update(_ + 1).as(ResponseStub.adjust(candlesResponse(126))))
         client <- makeClient(backend)
         small  <- client.timeSeriesData(pair, Interval.H1, CandleCount.from(80).toOption.get)
         large  <- client.timeSeriesData(pair, Interval.H1, CandleCount.from(125).toOption.get)
@@ -189,15 +162,10 @@ class OandaDataClientSpec extends Sttp4WordSpec {
     "retry unauthorized responses and cache the successful response" in {
       given Clock[IO] = Clock.mock[IO](Instant.parse("2026-02-06T22:00:00Z"))
 
-      val requests       = AtomicInteger(0)
-      val response       = readJson("oanda/instruments-rud-usd-success-response.json")
-      val testingBackend = fs2BackendStub.whenAnyRequest.thenRespond {
-        if requests.incrementAndGet() == 1 then ResponseStub.adjust("Unauthorized", StatusCode.Unauthorized)
-        else ResponseStub.adjust(response)
-      }
-
-      val result = for
-        client <- makeClient(testingBackend)
+      val requests = AtomicInteger(0)
+      val retries  = new RecordingAsync
+      val result   = for
+        client <- makeClient(unauthorizedOnce(requests), retries)
         res    <- client.timeSeriesData(pair, Interval.H1, CandleCount.Default)
         cached <- client.timeSeriesData(pair, Interval.H1, CandleCount.Default)
       yield (res, cached)
@@ -208,58 +176,45 @@ class OandaDataClientSpec extends Sttp4WordSpec {
         timeSeriesData.prices must have size 100
         cached mustBe timeSeriesData
         requests.get mustBe 2
+        retries.sleeps must have size 1
       }
     }
 
-    "fail after exhausting unauthorized retries" in {
-      given Clock[IO] = Clock.mock[IO](Instant.parse("2026-02-06T22:00:00Z"))
+    List(
+      ("fail after exhausting unauthorized retries", StatusCode.Unauthorized, 7),
+      ("fail immediately on forbidden responses", StatusCode.Forbidden, 1)
+    ).foreach { case (description, status, attempts) =>
+      description in {
+        given Clock[IO] = Clock.mock[IO](Instant.parse("2026-02-06T22:00:00Z"))
 
-      val requests       = AtomicInteger(0)
-      val testingBackend = fs2BackendStub.whenAnyRequest.thenRespond {
-        requests.incrementAndGet()
-        ResponseStub.adjust("Unauthorized", StatusCode.Unauthorized)
-      }
+        val requests = AtomicInteger(0)
+        val retries  = new RecordingAsync
+        val backend  = fs2BackendStub.whenAnyRequest.thenRespond {
+          requests.incrementAndGet()
+          ResponseStub.adjust("Access denied", status)
+        }
 
-      val result = makeClient(testingBackend).flatMap(_.timeSeriesData(pair, Interval.H1, CandleCount.Default).attempt)
+        val result = makeClient(backend, retries).flatMap(_.timeSeriesData(pair, Interval.H1, CandleCount.Default).attempt)
 
-      result.asserting { res =>
-        res mustBe Left(AppError.AccessDenied("oanda-data authentication has expired or is invalid"))
-        requests.get mustBe 7
-      }
-    }
-
-    "fail immediately on forbidden responses" in {
-      given Clock[IO] = Clock.mock[IO](Instant.parse("2026-02-06T22:00:00Z"))
-
-      val requests       = AtomicInteger(0)
-      val testingBackend = fs2BackendStub.whenAnyRequest.thenRespond {
-        requests.incrementAndGet()
-        ResponseStub.adjust("Forbidden", StatusCode.Forbidden)
-      }
-
-      val result = makeClient(testingBackend).flatMap(_.timeSeriesData(pair, Interval.H1, CandleCount.Default).attempt)
-
-      result.asserting { res =>
-        res mustBe Left(AppError.AccessDenied("oanda-data authentication has expired or is invalid"))
-        requests.get mustBe 1
+        result.asserting { res =>
+          res mustBe Left(AppError.AccessDenied("oanda-data authentication has expired or is invalid"))
+          requests.get mustBe attempts
+          retries.sleeps must have size (attempts - 1)
+        }
       }
     }
 
     "retry an unauthorized response when retrieving the latest price" in {
       given Clock[IO] = Clock.mock[IO](Instant.parse("2026-02-06T22:00:00Z"))
 
-      val requests       = AtomicInteger(0)
-      val response       = readJson("oanda/instruments-rud-usd-success-response.json")
-      val testingBackend = fs2BackendStub.whenAnyRequest.thenRespond {
-        if requests.incrementAndGet() == 1 then ResponseStub.adjust("Unauthorized", StatusCode.Unauthorized)
-        else ResponseStub.adjust(response)
-      }
-
-      val result = makeClient(testingBackend).flatMap(_.latestPrice(pair))
+      val requests = AtomicInteger(0)
+      val retries  = new RecordingAsync
+      val result   = makeClient(unauthorizedOnce(requests), retries).flatMap(_.latestPrice(pair))
 
       result.asserting { price =>
         price mustBe PriceRange(1.18222, 1.18241, 1.18134, 1.18168, 1859.0, Instant.parse("2026-02-06T21:00:00Z"))
         requests.get mustBe 2
+        retries.sleeps must have size 1
       }
     }
 
@@ -271,23 +226,10 @@ class OandaDataClientSpec extends Sttp4WordSpec {
         "count"             -> "1",
         "alignmentTimezone" -> "UTC"
       )
-      val response = """{
-        "instrument": "EUR_USD",
-        "granularity": "M1",
-        "candles": [{
-          "complete": false,
-          "volume": 10,
-          "time": "2026-02-06T21:00:00Z",
-          "mid": {"o": "1.18222", "h": "1.18241", "l": "1.18134", "c": "1.18168"}
-        }]
-      }"""
 
       val testingBackend = fs2BackendStub
-        .whenRequestMatchesPartial {
-          case r if r.isGet && r.isGoingTo("oanda.com/v3/instruments/EUR_USD/candles") && r.hasParams(requestParams) =>
-            ResponseStub.adjust(response)
-          case _ => throw new RuntimeException()
-        }
+        .whenRequestMatches(r => r.isGet && r.isGoingTo("oanda.com/v3/instruments/EUR_USD/candles") && r.hasParams(requestParams))
+        .thenRespond(ResponseStub.adjust(quote("1.18168")))
 
       val result = makeClient(testingBackend).flatMap(_.latestPrice(pair))
 
@@ -299,18 +241,7 @@ class OandaDataClientSpec extends Sttp4WordSpec {
     "fetch fresh quotes on consecutive latestPrice calls without serving cached values" in {
       given Clock[IO] = Clock.mock[IO](Instant.parse("2026-02-06T21:00:30Z"))
 
-      val calls                        = AtomicInteger(0)
-      def quote(close: String): String = s"""{
-        "instrument": "EUR_USD",
-        "granularity": "M1",
-        "candles": [{
-          "complete": false,
-          "volume": 10,
-          "time": "2026-02-06T21:00:00Z",
-          "mid": {"o": "1.18222", "h": "1.18241", "l": "1.18134", "c": "$close"}
-        }]
-      }"""
-
+      val calls          = AtomicInteger(0)
       val testingBackend = fs2BackendStub.whenAnyRequest.thenRespond {
         val n = calls.incrementAndGet()
         ResponseStub.adjust(quote(if n == 1 then "1.18168" else "1.18210"))
@@ -347,13 +278,41 @@ class OandaDataClientSpec extends Sttp4WordSpec {
     }
   }
 
+  private def quote(close: String): String = s"""{
+    "instrument": "EUR_USD",
+    "granularity": "M1",
+    "candles": [{
+      "complete": false,
+      "volume": 10,
+      "time": "2026-02-06T21:00:00Z",
+      "mid": {"o": "1.18222", "h": "1.18241", "l": "1.18134", "c": "$close"}
+    }]
+  }"""
+
+  private def unauthorizedOnce(requests: AtomicInteger) =
+    fs2BackendStub.whenAnyRequest.thenRespond {
+      if requests.incrementAndGet() == 1 then ResponseStub.adjust("Unauthorized", StatusCode.Unauthorized)
+      else ResponseStub.adjust(readJson("oanda/instruments-rud-usd-success-response.json"))
+    }
+
+  private def candlesResponse(count: Int): String = io.circe.parser
+    .parse(readJson("oanda/instruments-rud-usd-success-response.json"))
+    .toOption
+    .get
+    .hcursor
+    .downField("candles")
+    .withFocus(_.mapArray(_.takeRight(count)))
+    .top
+    .get
+    .noSpaces
+
   private def makeClient(
       backend: WebSocketStreamBackend[IO, Fs2Streams[IO]],
-      clientConfig: OandaDataConfig = config
+      retryTimer: Temporal[IO] = IO.asyncForIO
   )(using marketClock: Clock[IO]): IO[OandaDataClient[IO]] =
     for
       // Cache expiry uses real time; the scenario clock controls candle completion.
       cache        <- Cache.make[IO, CacheKey, MarketTimeSeriesData](3.minutes, 15.seconds)(using Temporal[IO], Clock.make[IO])
       requestMutex <- KeyedMutex[IO, CacheKey]
-    yield LiveOandaDataClient[IO](backend, clientConfig, cache, requestMutex)
+    yield LiveOandaDataClient[IO](backend, config, cache, requestMutex)(using retryTimer, summon[Logger[IO]], marketClock)
 }

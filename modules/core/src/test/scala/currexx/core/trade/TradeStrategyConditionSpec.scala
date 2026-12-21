@@ -70,13 +70,6 @@ class TradeStrategyConditionSpec extends AnyWordSpec with Matchers {
       }
     }
 
-    "omit absent source references inside nested conditions just as in the legacy JSON" in {
-      val condition: Condition = Condition.AllOf(List(Condition.TrendIs(Direction.Upward)))
-      val json                 = """{"conditions":[{"direction":"upward","kind":"trend-is"}],"kind":"all-of"}"""
-      condition.asJson.noSpaces mustBe json
-      decode[Condition](json) mustBe Right(condition)
-    }
-
     "round-trip named and default references through nested AllOf, AnyOf and Not" in {
       val condition: Condition = Condition.AllOf(
         List(

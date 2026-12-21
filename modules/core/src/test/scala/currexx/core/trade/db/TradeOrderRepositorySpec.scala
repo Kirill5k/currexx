@@ -1,17 +1,11 @@
 package currexx.core.trade.db
 
-import cats.effect.IO
-import cats.effect.unsafe.IORuntime
 import currexx.core.MongoSpec
 import currexx.core.common.db.Repository
 import currexx.core.common.http.SearchParams
 import currexx.core.fixtures.{Markets, Trades, Users}
 import currexx.domain.market.TradeOrder
-import mongo4cats.client.MongoClient
-import mongo4cats.database.MongoDatabase
 import mongo4cats.operations.{Filter, Update}
-
-import scala.concurrent.Future
 
 class TradeOrderRepositorySpec extends MongoSpec {
   override protected val mongoPort: Int = 12355
@@ -20,11 +14,13 @@ class TradeOrderRepositorySpec extends MongoSpec {
 
   "A TradeOrderRepository" when {
     "save" should {
-      "store order in the repository without persisting broker apiKey" in withEmbeddedMongoDb { db =>
-        val result = for
+      "store orders and executions without persisting the broker API key" in withEmbeddedMongoDb { db =>
+        val earlier = Trades.order.copy(time = Trades.ts.minusSeconds(100))
+        val filled  = Trades.order.copy(executions = List(Trades.execution))
+        val result  = for
           repo       <- TradeOrderRepository.make(db)
-          _          <- repo.save(Trades.order)
-          _          <- repo.save(Trades.order.copy(time = Trades.ts.minusSeconds(100)))
+          _          <- repo.save(earlier)
+          _          <- repo.save(filled)
           collection <- db.getCollection(Repository.Collection.TradeOrders)
           rawDocs    <- collection.find.all
           res        <- repo.getAll(Users.uid, emptySearchParams)
@@ -34,19 +30,8 @@ class TradeOrderRepositorySpec extends MongoSpec {
           rawDocs.foreach { doc =>
             doc.getDocument("broker").exists(_.contains("apiKey")) mustBe false
           }
-          res mustBe List(Trades.order, Trades.order.copy(time = Trades.ts.minusSeconds(100)))
+          res mustBe List(filled, earlier)
         }
-      }
-
-      "store the order's executions" in withEmbeddedMongoDb { db =>
-        val order  = Trades.order.copy(executions = List(Trades.execution))
-        val result = for
-          repo <- TradeOrderRepository.make(db)
-          _    <- repo.save(order)
-          res  <- repo.getAll(Users.uid, emptySearchParams)
-        yield res
-
-        result.map(_ mustBe List(order))
       }
 
       "read orders stored before executions were recorded and with legacy broker apiKey" in withEmbeddedMongoDb { db =>
@@ -90,6 +75,8 @@ class TradeOrderRepositorySpec extends MongoSpec {
         val result = for
           repo <- TradeOrderRepository.make(db)
           _    <- repo.save(Trades.order)
+          _    <- repo.save(Trades.order.copy(time = Trades.ts.minusSeconds(100)))
+          _    <- repo.save(Trades.order.copy(time = Trades.ts.plusSeconds(100)))
           sp = SearchParams(Some(Trades.ts.minusSeconds(10)), Some(Trades.ts.plusSeconds(10)))
           res <- repo.getAll(Users.uid, sp)
         yield res
@@ -134,10 +121,4 @@ class TradeOrderRepositorySpec extends MongoSpec {
     }
   }
 
-  def withEmbeddedMongoDb[A](test: MongoDatabase[IO] => IO[A]): Future[A] =
-    withRunningEmbeddedMongo {
-      MongoClient
-        .fromConnectionString[IO](s"mongodb://localhost:$mongoPort")
-        .use(_.getDatabase("currexx").flatMap(test))
-    }.unsafeToFuture()(using IORuntime.global)
 }

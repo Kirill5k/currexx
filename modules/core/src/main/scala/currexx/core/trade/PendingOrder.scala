@@ -33,7 +33,7 @@ final case class EntrySignal(
   * under the candle and the configuration that signalled it.
   *
   * A close keeps the trigger of the order it was held for, so the order sent again is recorded as made by the same rule. It has none when
-  * no rule made it (a manual or a profit-limit close), and none when it was stored before triggers were recorded.
+  * no rule made it (a manual or a profit-limit close).
   */
 enum PendingOrder derives ConfiguredCodec:
   case Close(requestedAt: Instant, account: BrokerAccount, exit: ExitGuard, trigger: Option[OrderTrigger] = None)
@@ -59,11 +59,6 @@ enum PendingOrder derives ConfiguredCodec:
     case PendingOrder.Open(_, _, entry)    => Some(entry.side)
     case PendingOrder.Flip(_, _, _, entry) => Some(entry.side)
     case _: PendingOrder.Close             => None
-
-  def exitGuard: Option[ExitGuard] = this match
-    case PendingOrder.Close(_, _, exit, _) => Some(exit)
-    case PendingOrder.Flip(_, _, exit, _)  => Some(exit)
-    case _: PendingOrder.Open              => None
 
   def at(time: Instant): PendingOrder = this match
     case c: PendingOrder.Close => c.copy(requestedAt = time)

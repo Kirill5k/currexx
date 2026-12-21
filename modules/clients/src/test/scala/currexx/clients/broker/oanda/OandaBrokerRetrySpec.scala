@@ -36,7 +36,7 @@ class OandaBrokerRetrySpec extends Sttp4WordSpec {
 
   "An OandaBrokerClient handling market closures" should {
     "report a halted entry immediately without sleeping or submitting again" in
-      submitEntry(List(entryResponse(Some("MARKET_HALTED")), entryResponse(filled = true))).asserting { trace =>
+      submit(entry, entryResponse("MARKET_HALTED")).asserting { trace =>
         trace.result mustBe Right(OrderPlacementResult.MarketClosed())
         trace.events mustBe List("submit")
         trace.sleeps mustBe empty
@@ -45,7 +45,7 @@ class OandaBrokerRetrySpec extends Sttp4WordSpec {
 
     "report a halted entry without looking the order up when its transactions carry no other metadata" in {
       val response = """{"orderCreateTransaction":{"id":"201"},"orderCancelTransaction":{"reason":"MARKET_HALTED"}}"""
-      submitEntry(List(response)).asserting { trace =>
+      submit(entry, response).asserting { trace =>
         trace.result mustBe Right(OrderPlacementResult.MarketClosed())
         trace.events mustBe List("submit")
         trace.sleeps mustBe empty
@@ -53,21 +53,21 @@ class OandaBrokerRetrySpec extends Sttp4WordSpec {
     }
 
     "return other entry cancellations without retrying" in
-      submitEntry(List(entryResponse(Some("INSUFFICIENT_MARGIN")))).asserting { trace =>
+      submit(entry, entryResponse("INSUFFICIENT_MARGIN")).asserting { trace =>
         trace.result mustBe Right(OrderPlacementResult.Cancelled("INSUFFICIENT_MARGIN"))
         trace.sleeps mustBe empty
         trace.submissions must have size 1
       }
 
     "avoid resubmitting an entry response that contains both a fill and a market halt" in
-      submitEntry(List(entryResponse(Some("MARKET_HALTED"), filled = true))).asserting { trace =>
+      submit(entry, entryResponse("MARKET_HALTED", filled = true)).asserting { trace =>
         trace.result mustBe Right(halted)
         trace.sleeps mustBe empty
         trace.submissions must have size 1
       }
 
     "report a halted exit immediately without sleeping or reading the position again" in
-      submitExit(List(haltedClose)).asserting { trace =>
+      submit(exit, haltedClose).asserting { trace =>
         trace.result mustBe Right(OrderPlacementResult.MarketClosed(List("123")))
         trace.events mustBe List("position", "submit")
         trace.sleeps mustBe empty
@@ -77,7 +77,7 @@ class OandaBrokerRetrySpec extends Sttp4WordSpec {
     "allow a plain hedged close but withhold retry IDs when both sides were halted" in {
       val cancelled = closeResponse("longOrderCancelTransaction" -> cancellation(), "shortOrderCancelTransaction" -> cancellation())
       val position  = positionResponse(shortUnits = -100000, shortIds = Some(List("124")))
-      submitExit(List(cancelled), List(position)).asserting { trace =>
+      submit(exit, cancelled, position).asserting { trace =>
         trace.result mustBe Right(OrderPlacementResult.MarketClosed())
         trace.sleeps mustBe empty
         trace.submissions must have size 1
@@ -91,7 +91,7 @@ class OandaBrokerRetrySpec extends Sttp4WordSpec {
       "an unidentified open side" -> positionResponse(shortUnits = -100000)
     ).foreach { case (description, position) =>
       s"allow a plain close with $description but never return partial trade IDs" in
-        submitExit(List(haltedClose), List(position)).asserting { trace =>
+        submit(exit, haltedClose, position).asserting { trace =>
           trace.result mustBe Right(OrderPlacementResult.MarketClosed())
           trace.events mustBe List("position", "submit")
         }
@@ -103,7 +103,7 @@ class OandaBrokerRetrySpec extends Sttp4WordSpec {
         "shortOrderCancelTransaction" -> cancellation("FOK_ORDER_IMMEDIATE_PARTIAL_FILL")
       )
       val position = positionResponse(shortUnits = -100000, shortIds = Some(List("124")))
-      submitExit(List(cancelled), List(position)).asserting { trace =>
+      submit(exit, cancelled, position).asserting { trace =>
         trace.result mustBe Right(OrderPlacementResult.Cancelled("MARKET_HALTED; FOK_ORDER_IMMEDIATE_PARTIAL_FILL"))
         trace.sleeps mustBe empty
         trace.submissions must have size 1
@@ -113,7 +113,7 @@ class OandaBrokerRetrySpec extends Sttp4WordSpec {
     "avoid repeating a close when one side filled and another was halted" in {
       val response = closeResponse("longOrderFillTransaction" -> fill("long"), "shortOrderCancelTransaction" -> cancellation())
       val position = positionResponse(shortUnits = -100000, shortIds = Some(List("124")))
-      submitExit(List(response), List(position)).asserting { trace =>
+      submit(exit, response, position).asserting { trace =>
         trace.result mustBe Right(halted)
         trace.sleeps mustBe empty
         trace.submissions must have size 1
@@ -122,7 +122,7 @@ class OandaBrokerRetrySpec extends Sttp4WordSpec {
 
     "preserve a definitive cancellation even with missing metadata and an invalid fill" in {
       val response = """{"longOrderCancelTransaction":{"reason":"FOK_ORDER_IMMEDIATE_PARTIAL_FILL"},"longOrderFillTransaction":false}"""
-      submitExit(List(response)).asserting { trace =>
+      submit(exit, response).asserting { trace =>
         trace.result mustBe Right(OrderPlacementResult.Cancelled("FOK_ORDER_IMMEDIATE_PARTIAL_FILL"))
         trace.events mustBe List("position", "submit")
       }
@@ -141,7 +141,7 @@ class OandaBrokerRetrySpec extends Sttp4WordSpec {
       "a different instrument"                  -> positionResponse().replace("EUR_USD", "GBP_USD")
     ).foreach { case (description, position) =>
       s"block $description before the PUT" in
-        submit(exit, List(haltedClose), List(position), Some(original)).asserting { trace =>
+        submit(exit, haltedClose, position, Some(original)).asserting { trace =>
           trace.result match
             case Left(AppError.OrderPlacementBlocked(`pair`, reason)) => reason must not be empty
             case other                                                => fail(s"Expected a blocked close, received $other")
@@ -150,7 +150,7 @@ class OandaBrokerRetrySpec extends Sttp4WordSpec {
     }
 
     "block an invalid set of original IDs" in
-      submit(exit, List(haltedClose), List(positionResponse()), Some(NonEmptyList.of("123", ""))).asserting { trace =>
+      submit(exit, haltedClose, allowed = Some(NonEmptyList.of("123", ""))).asserting { trace =>
         trace.result.left.value mustBe a[AppError.OrderPlacementBlocked]
         trace.events mustBe List("position")
       }
@@ -160,7 +160,7 @@ class OandaBrokerRetrySpec extends Sttp4WordSpec {
       ("missing", StatusCode.NotFound, "No position")
     ).foreach { case (description, status, position) =>
       s"return NoPosition without submitting when the position is $description" in
-        submit(exit, List(haltedClose), List(position), Some(original), positionStatus = status).asserting { trace =>
+        submit(exit, haltedClose, position, Some(original), positionStatus = status).asserting { trace =>
           trace.result mustBe Right(OrderPlacementResult.NoPosition)
           trace.events mustBe List("position")
         }
@@ -169,7 +169,7 @@ class OandaBrokerRetrySpec extends Sttp4WordSpec {
     "close the remaining original trade after a single read and return only its ID on a halt" in {
       val position = positionResponse(longUnits = 0, shortUnits = -100000, shortIds = Some(List("124")))
       val halted   = closeResponse("shortOrderCancelTransaction" -> cancellation())
-      submit(exit, List(halted), List(position), Some(original)).asserting { trace =>
+      submit(exit, halted, position, Some(original)).asserting { trace =>
         trace.result mustBe Right(OrderPlacementResult.MarketClosed(List("124")))
         trace.events mustBe List("position", "submit")
         trace.submissions.head must include(""""shortUnits":"ALL"""")
@@ -180,7 +180,7 @@ class OandaBrokerRetrySpec extends Sttp4WordSpec {
     "allow the same trades in any order" in {
       val position = positionResponse(longIds = Some(List("124", "123")))
       val response = closeResponse("longOrderFillTransaction" -> fill("long"))
-      submit(exit, List(response), List(position), Some(original)).asserting { trace =>
+      submit(exit, response, position, Some(original)).asserting { trace =>
         trace.result.value mustBe a[OrderPlacementResult.Filled]
         trace.events mustBe List("position", "submit")
       }
@@ -189,20 +189,20 @@ class OandaBrokerRetrySpec extends Sttp4WordSpec {
 
   "Order placement failures" should {
     "block a plain close before submitting if the position belongs to another instrument" in
-      submitExit(List(haltedClose), List(positionResponse().replace("EUR_USD", "GBP_USD"))).asserting { trace =>
+      submit(exit, haltedClose, positionResponse().replace("EUR_USD", "GBP_USD")).asserting { trace =>
         trace.result mustBe Left(AppError.OrderPlacementBlocked(pair, "Broker returned a different instrument"))
         trace.events mustBe List("position")
       }
 
     List(StatusCode.BadRequest, StatusCode.Forbidden, StatusCode.Conflict).foreach { status =>
       s"report a permanent entry rejection on HTTP $status without sleeping or resubmitting" in
-        submit(entry, List("Rejected", entryResponse(filled = true)), Nil, status = Some(status)).asserting { trace =>
+        submit(entry, "Rejected", status = Some(status)).asserting { trace =>
           trace.result mustBe Left(AppError.ClientFailure("oanda", s"Open position returned ${status.code}"))
           trace.events mustBe List("submit")
         }
 
       s"report a permanent guarded close rejection on HTTP $status" in
-        submit(exit, List("Rejected"), List(positionResponse()), Some(original), Some(status)).asserting { trace =>
+        submit(exit, "Rejected", allowed = Some(original), status = Some(status)).asserting { trace =>
           trace.result mustBe Left(AppError.ClientFailure("oanda", s"close-position returned $status: Rejected"))
           trace.events mustBe List("position", "submit")
         }
@@ -210,7 +210,7 @@ class OandaBrokerRetrySpec extends Sttp4WordSpec {
 
     List(StatusCode.TooManyRequests, StatusCode.Unauthorized).foreach { status =>
       s"report a transient entry rejection on HTTP $status without sleeping, looking up the order or resubmitting" in
-        submit(entry, List("Retry later", entryResponse(filled = true)), Nil, status = Some(status)).asserting { trace =>
+        submit(entry, "Retry later", status = Some(status)).asserting { trace =>
           trace.result mustBe Left(AppError.BrokerUnavailable(s"oanda open-position: HTTP ${status.code}"))
           trace.events mustBe List("submit")
         }
@@ -219,20 +219,20 @@ class OandaBrokerRetrySpec extends Sttp4WordSpec {
     List(StatusCode.ServiceUnavailable, StatusCode.TooManyRequests, StatusCode.Unauthorized, StatusCode.Forbidden, StatusCode.BadRequest)
       .foreach { status =>
         s"make an HTTP $status during account lookup retryable before the POST" in
-          submit(entry, Nil, Nil, accountStatus = status).asserting { trace =>
+          submit(entry, timedOut, accountStatus = status).asserting { trace =>
             trace.result.left.value mustBe a[AppError.BrokerUnavailable]
             trace.events mustBe empty
           }
 
         s"make an HTTP $status during position lookup retryable before the PUT" in
-          submit(exit, Nil, List("Retry later"), Some(original), positionStatus = status).asserting { trace =>
+          submit(exit, timedOut, "Retry later", Some(original), positionStatus = status).asserting { trace =>
             trace.result.left.value mustBe a[AppError.BrokerUnavailable]
             trace.events mustBe List("position")
           }
       }
 
     "make a timed-out position read retryable before the PUT" in
-      submit(exit, Nil, Nil, Some(original)).asserting { trace =>
+      submit(exit, timedOut, timedOut, Some(original)).asserting { trace =>
         trace.result.left.value mustBe a[AppError.BrokerUnavailable]
         trace.events mustBe List("position")
       }
@@ -242,29 +242,29 @@ class OandaBrokerRetrySpec extends Sttp4WordSpec {
       allowed <- List(None, Some(original))
     do
       s"report a transient close rejection on HTTP $status with guarded=${allowed.isDefined} without resubmitting" in
-        submit(exit, List("Retry later"), List(positionResponse()), allowed, Some(status)).asserting { trace =>
+        submit(exit, "Retry later", allowed = allowed, status = Some(status)).asserting { trace =>
           trace.result mustBe Left(AppError.BrokerUnavailable(s"oanda close-position: HTTP ${status.code}"))
           trace.events mustBe List("position", "submit")
         }
 
     List(
-      ("a server error", StatusCode.ServiceUnavailable, List("Server error")),
-      ("an HTTP timeout", StatusCode.RequestTimeout, List("Request timed out")),
-      ("a timeout", StatusCode.Ok, Nil),
-      ("an invalid response", StatusCode.Ok, List("invalid json")),
-      ("a malformed fill", StatusCode.Ok, List(closeResponse("longOrderFillTransaction" -> Json.obj()))),
-      ("a null fill", StatusCode.Ok, List(closeResponse("longOrderFillTransaction" -> Json.Null))),
-      ("a missing fill", StatusCode.Ok, List(closeResponse()))
-    ).foreach { case (description, status, responses) =>
+      ("a server error", StatusCode.ServiceUnavailable, Some("Server error")),
+      ("an HTTP timeout", StatusCode.RequestTimeout, Some("Request timed out")),
+      ("a timeout", StatusCode.Ok, None),
+      ("an invalid response", StatusCode.Ok, Some("invalid json")),
+      ("a malformed fill", StatusCode.Ok, Some(closeResponse("longOrderFillTransaction" -> Json.obj()))),
+      ("a null fill", StatusCode.Ok, Some(closeResponse("longOrderFillTransaction" -> Json.Null))),
+      ("a missing fill", StatusCode.Ok, Some(closeResponse()))
+    ).foreach { case (description, status, response) =>
       s"allow a guarded retry after $description without repeating the PUT" in
-        submit(exit, responses, List(positionResponse()), Some(original), Some(status)).asserting { trace =>
+        submit(exit, response.getOrElse(timedOut), allowed = Some(original), status = Some(status)).asserting { trace =>
           trace.result.left.value mustBe a[AppError.BrokerUnavailable]
           trace.events mustBe List("position", "submit")
         }
 
       s"identify only the original position after $description on the first PUT" in {
         val position = positionResponse(longIds = Some(original.toList), shortIds = Some(List("999")))
-        submit(exit, responses, List(position), status = Some(status)).asserting { trace =>
+        submit(exit, response.getOrElse(timedOut), position, status = Some(status)).asserting { trace =>
           trace.result match
             case Left(AppError.CloseOutcomeUnknown(`original`, message)) => message must include("EUR_USD")
             case other => fail(s"Expected the trade IDs for a guarded retry, received $other")
@@ -279,7 +279,7 @@ class OandaBrokerRetrySpec extends Sttp4WordSpec {
       "both sides open" -> positionResponse(shortUnits = -100000, shortIds = Some(List("124")))
     ).foreach { case (description, position) =>
       s"never allow a guarded retry after an ambiguous PUT with $description" in
-        submitExit(Nil, List(position)).asserting { trace =>
+        submit(exit, timedOut, position).asserting { trace =>
           trace.result.left.value mustBe a[AppError.ClientFailure]
           trace.events mustBe List("position", "submit")
         }
@@ -299,7 +299,7 @@ class OandaBrokerRetrySpec extends Sttp4WordSpec {
       )
     ).foreach { case (description, lookups, sleeps) =>
       s"recover a delayed fill by the submitted client ID after $description" in
-        submit(entry, Nil, Nil, lookups = lookups).asserting { trace =>
+        submit(entry, timedOut, lookups = lookups).asserting { trace =>
           trace.result mustBe Right(OrderPlacementResult.FilledWithoutExecution(Some("42")))
           trace.submissions must have size 1
           trace.events mustBe "submit" :: List.fill(lookups.size)(List("sleep", "lookup")).flatten
@@ -309,7 +309,7 @@ class OandaBrokerRetrySpec extends Sttp4WordSpec {
 
     "stop after three inconclusive checks of the same order without a second POST" in {
       val unknown = StatusCode.Ok -> """{"order":{"id":"42","state":"UNKNOWN"}}"""
-      submit(entry, List("Request timed out"), Nil, status = Some(StatusCode.RequestTimeout), lookups = List(missing, unknown, missing))
+      submit(entry, "Request timed out", status = Some(StatusCode.RequestTimeout), lookups = List(missing, unknown, missing))
         .asserting { trace =>
           trace.result.left.value mustBe a[AppError.OrderOutcomeUnknown]
           trace.submissions must have size 1
@@ -326,14 +326,12 @@ class OandaBrokerRetrySpec extends Sttp4WordSpec {
       events: List[String]
   )
 
-  private def entryResponse(reason: Option[String] = None, filled: Boolean = false): String = {
+  private def entryResponse(reason: String, filled: Boolean = false): String = {
     val transaction = parse("""{
       "id":"201", "time":"2026-09-28T09:00:00Z", "userID":123, "accountID":"123-456-789", "batchID":"201"
     }""").toOption.get
-    val cancellation = reason.map(value =>
-      "orderCancelTransaction" -> transaction.deepMerge(
-        Json.obj("id" -> Json.fromString("203"), "type" -> Json.fromString("ORDER_CANCEL"), "reason" -> Json.fromString(value))
-      )
+    val cancellation = transaction.deepMerge(
+      Json.obj("id" -> Json.fromString("203"), "type" -> Json.fromString("ORDER_CANCEL"), "reason" -> Json.fromString(reason))
     )
     val fill = Option.when(filled)(
       "orderFillTransaction" -> parse("""{
@@ -345,9 +343,10 @@ class OandaBrokerRetrySpec extends Sttp4WordSpec {
       .obj(
         (List(
           "orderCreateTransaction" -> transaction,
+          "orderCancelTransaction" -> cancellation,
           "relatedTransactionIDs"  -> Json.arr(Json.fromString("201"), Json.fromString("202")),
           "lastTransactionID"      -> Json.fromString("202")
-        ) ++ cancellation.toList ++ fill.toList)*
+        ) ++ fill.toList)*
       )
       .noSpaces
   }
@@ -383,16 +382,12 @@ class OandaBrokerRetrySpec extends Sttp4WordSpec {
       }
       .noSpaces
 
-  private def submitEntry(responses: List[String]): IO[Trace] =
-    submit(entry, responses, Nil)
-
-  private def submitExit(responses: List[String], positions: List[String] = List(positionResponse())): IO[Trace] =
-    submit(exit, responses, positions)
+  private def timedOut: Nothing = throw new SocketTimeoutException("Read timed out")
 
   private def submit(
       order: TradeOrder,
-      responses: List[String],
-      positions: List[String],
+      response: => String,
+      position: => String = positionResponse(),
       allowed: Option[NonEmptyList[String]] = None,
       status: Option[StatusCode] = None,
       positionStatus: StatusCode = StatusCode.Ok,
@@ -402,7 +397,6 @@ class OandaBrokerRetrySpec extends Sttp4WordSpec {
     val sleeps      = AtomicReference(List.empty[FiniteDuration])
     val submissions = AtomicReference(List.empty[String])
     val events      = AtomicReference(List.empty[String])
-    val reads       = AtomicReference(0)
     given Clock[IO] = new Clock[IO] {
       override def now: IO[Instant]                                          = IO.pure(fillTime)
       override def durationBetweenNowAnd(other: Instant): IO[FiniteDuration] =
@@ -418,9 +412,7 @@ class OandaBrokerRetrySpec extends Sttp4WordSpec {
         ResponseStub.adjust(readJson("oanda/accounts-success-response.json"), accountStatus)
       case r if r.isGet && r.hasPath("/v3/accounts/123-456-789/positions/EUR_USD") =>
         events.updateAndGet(_ :+ "position")
-        if positions.isEmpty then throw new SocketTimeoutException("Position read timed out")
-        val index = reads.getAndUpdate(_ + 1)
-        ResponseStub.adjust(positions(math.min(index, positions.size - 1)), positionStatus)
+        ResponseStub.adjust(position, positionStatus)
       case r if r.isGet && r.uri.path.init == List("v3", "accounts", "123-456-789", "orders") =>
         val specifier = r.uri.path.last
         if !specifier.startsWith("@") || !submissions.get.head.contains(s""""clientExtensions":{"id":"${specifier.tail}"}""") then
@@ -432,10 +424,8 @@ class OandaBrokerRetrySpec extends Sttp4WordSpec {
           if (r.isPost && r.hasPath("/v3/accounts/123-456-789/orders")) ||
             (r.isPut && r.hasPath("/v3/accounts/123-456-789/positions/EUR_USD/close")) =>
         events.updateAndGet(_ :+ "submit")
-        val index = submissions.getAndUpdate(_ :+ r.body.toString).size
-        if responses.isEmpty then throw new SocketTimeoutException("Read timed out")
-        val code = status.filter(_ => index == 0).getOrElse(if r.isPost then StatusCode.Created else StatusCode.Ok)
-        ResponseStub.adjust(responses(math.min(index, responses.size - 1)), code)
+        submissions.updateAndGet(_ :+ r.body.toString)
+        ResponseStub.adjust(response, status.getOrElse(if r.isPost then StatusCode.Created else StatusCode.Ok))
       case _ => throw new RuntimeException("Unexpected request")
     }
 

@@ -117,8 +117,15 @@ val root = project
   .settings(noPublish)
   .settings(
     name := "currexx",
-    // Delegate once: sbt 2's aggregated test task otherwise runs core tests twice.
+    // Delegate explicitly: sbt 2's aggregated test task otherwise runs core tests twice.
     Test / test / aggregate := false,
-    Test / test             := (core / Test / test).evaluated
+    Test / test             := Def
+      .sequential(
+        (domain / Test / test).toTask(""),
+        (calculations / Test / test).toTask(""),
+        (clients / Test / test).toTask(""),
+        (core / Test / test).toTask("")
+      )
+      .value
   )
   .aggregate(core, algorithms, calculations, domain, clients, backtest)

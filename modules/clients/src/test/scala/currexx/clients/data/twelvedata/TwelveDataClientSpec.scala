@@ -2,6 +2,7 @@ package currexx.clients.data.twelvedata
 
 import cats.effect.{Deferred, IO, Ref, Temporal}
 import cats.syntax.parallel.*
+import currexx.clients.RecordingAsync
 import currexx.clients.data.twelvedata.TwelveDataClient.CacheKey
 import currexx.domain.errors.AppError
 import currexx.domain.market.Currency.{EUR, USD}
@@ -160,22 +161,12 @@ class TwelveDataClientSpec extends Sttp4WordSpec {
       s"cache current quotes separately from M1 history when quoteFirst=$quoteFirst" in {
         given Clock[IO] = Clock.mock[IO](Instant.parse("2026-01-19T13:00:00Z"))
 
-        val response      = readJson("twelvedata/eur-usd-hourly-prices.response.json")
-        val quoteResponse = io.circe.parser
-          .parse(response)
-          .toOption
-          .get
-          .hcursor
-          .downField("values")
-          .withFocus(_.mapArray(_.take(1)))
-          .top
-          .get
-          .noSpaces
-        val result = for
+        val response = readJson("twelvedata/eur-usd-hourly-prices.response.json")
+        val result   = for
           calls <- Ref.of[IO, Int](0)
           backend = fs2BackendStub
             .whenRequestMatches(_.hasParams(Map("outputsize" -> "1")))
-            .thenRespondF(calls.update(_ + 1).as(ResponseStub.adjust(quoteResponse)))
+            .thenRespondF(calls.update(_ + 1).as(ResponseStub.adjust(hourlyResponse(1))))
             .whenRequestMatches(_.hasParams(Map("outputsize" -> "101")))
             .thenRespondF(calls.update(_ + 1).as(ResponseStub.adjust(response)))
           client <- makeClient(backend)
@@ -192,53 +183,37 @@ class TwelveDataClientSpec extends Sttp4WordSpec {
       }
     }
 
-    "retrieve time-series data" in {
-      given Clock[IO] = Clock.mock[IO](Instant.parse("2022-11-08T10:15:30Z"))
+    List("retrieve daily candles" -> false, "retry after the configured delay on an API rate limit" -> true).foreach {
+      case (description, rateLimited) =>
+        description in {
+          given Clock[IO] = Clock.mock[IO](Instant.parse("2022-11-08T10:15:30Z"))
 
-      val requestParams = Map(
-        "symbol"     -> "EUR/USD",
-        "interval"   -> "1day",
-        "apikey"     -> "api-key",
-        "outputsize" -> "101",
-        "timezone"   -> "UTC"
-      )
+          val requestParams = Map(
+            "symbol"     -> "EUR/USD",
+            "interval"   -> "1day",
+            "apikey"     -> "api-key",
+            "outputsize" -> "101",
+            "timezone"   -> "UTC"
+          )
+          val retries = new RecordingAsync
+          val request = fs2BackendStub
+            .whenRequestMatches(r => r.isGet && r.isGoingTo("twelve-data.com/time_series") && r.hasParams(requestParams))
+          val success = ResponseStub.adjust(readJson("twelvedata/eur-usd-daily-prices.response.json"))
+          val backend =
+            if rateLimited then request.thenRespondCyclic(ResponseStub.adjust(readJson("twelvedata/limit-error.json")), success)
+            else request.thenRespond(success)
 
-      val testingBackend = fs2BackendStub
-        .whenRequestMatchesPartial {
-          case r if r.isGet && r.isGoingTo("twelve-data.com/time_series") && r.hasParams(requestParams) =>
-            ResponseStub.adjust(readJson("twelvedata/eur-usd-daily-prices.response.json"))
-          case _ => throw new RuntimeException()
+          val result = makeClient(backend, retries).flatMap(_.timeSeriesData(pair, Interval.D1, CandleCount.Default))
+
+          result.timeout(5.seconds).asserting { timeSeriesData =>
+            retries.sleeps mustBe (if rateLimited then List(100.millis) else Nil)
+            timeSeriesData.currencyPair mustBe pair
+            timeSeriesData.interval mustBe Interval.D1
+            timeSeriesData.prices must have size 100
+            timeSeriesData.prices.head mustBe PriceRange(0.99105, 1.0034, 0.9899, 1.0025, 0.0, Instant.parse("2022-11-07T00:00:00Z"))
+            timeSeriesData.prices.last mustBe PriceRange(1.0424, 1.0463, 1.0418, 1.0452, 0.0, Instant.parse("2022-07-03T00:00:00Z"))
+          }
         }
-
-      val result = makeClient(testingBackend).flatMap(_.timeSeriesData(pair, Interval.D1, CandleCount.Default))
-
-      result.asserting { timeSeriesData =>
-        timeSeriesData.currencyPair mustBe pair
-        timeSeriesData.interval mustBe Interval.D1
-        timeSeriesData.prices must have size 100
-        timeSeriesData.prices.head mustBe PriceRange(0.99105, 1.0034, 0.9899, 1.0025, 0.0, Instant.parse(s"2022-11-07T00:00:00Z"))
-        timeSeriesData.prices.last mustBe PriceRange(1.0424, 1.0463, 1.0418, 1.0452, 0.0, Instant.parse("2022-07-03T00:00:00Z"))
-      }
-    }
-
-    "retry after some delay in case of api limit error" in {
-      given Clock[IO] = Clock.mock[IO](Instant.parse("2022-11-08T10:15:30Z"))
-
-      val testingBackend = fs2BackendStub.whenAnyRequest
-        .thenRespondCyclic(
-          ResponseStub.adjust(readJson("twelvedata/limit-error.json")),
-          ResponseStub.adjust(readJson("twelvedata/eur-usd-daily-prices.response.json"))
-        )
-
-      val result = makeClient(testingBackend).flatMap(_.timeSeriesData(pair, Interval.D1, CandleCount.Default))
-
-      result.timeout(5.seconds).asserting { timeSeriesData =>
-        timeSeriesData.currencyPair mustBe pair
-        timeSeriesData.interval mustBe Interval.D1
-        timeSeriesData.prices must have size 100
-        timeSeriesData.prices.head mustBe PriceRange(0.99105, 1.0034, 0.9899, 1.0025, 0.0, Instant.parse(s"2022-11-07T00:00:00Z"))
-        timeSeriesData.prices.last mustBe PriceRange(1.0424, 1.0463, 1.0418, 1.0452, 0.0, Instant.parse("2022-07-03T00:00:00Z"))
-      }
     }
 
     List(
@@ -267,11 +242,8 @@ class TwelveDataClientSpec extends Sttp4WordSpec {
         )
 
         val testingBackend = fs2BackendStub
-          .whenRequestMatchesPartial {
-            case r if r.isGet && r.isGoingTo("twelve-data.com/time_series") && r.hasParams(requestParams) =>
-              ResponseStub.adjust(readJson("twelvedata/eur-usd-hourly-prices.response.json"))
-            case _ => throw new RuntimeException()
-          }
+          .whenRequestMatches(r => r.isGet && r.isGoingTo("twelve-data.com/time_series") && r.hasParams(requestParams))
+          .thenRespond(ResponseStub.adjust(readJson("twelvedata/eur-usd-hourly-prices.response.json")))
 
         val result = makeClient(testingBackend).flatMap(_.timeSeriesData(pair, Interval.H1, CandleCount.Default))
 
@@ -297,23 +269,9 @@ class TwelveDataClientSpec extends Sttp4WordSpec {
         "outputsize" -> "81",
         "timezone"   -> "UTC"
       )
-      val response = io.circe.parser
-        .parse(readJson("twelvedata/eur-usd-hourly-prices.response.json"))
-        .toOption
-        .get
-        .hcursor
-        .downField("values")
-        .withFocus(_.mapArray(_.take(81)))
-        .top
-        .get
-        .noSpaces
-
       val testingBackend = fs2BackendStub
-        .whenRequestMatchesPartial {
-          case r if r.isGet && r.isGoingTo("twelve-data.com/time_series") && r.hasParams(requestParams) =>
-            ResponseStub.adjust(response)
-          case _ => throw new RuntimeException()
-        }
+        .whenRequestMatches(r => r.isGet && r.isGoingTo("twelve-data.com/time_series") && r.hasParams(requestParams))
+        .thenRespond(ResponseStub.adjust(hourlyResponse(81)))
 
       val result = makeClient(testingBackend).flatMap(_.timeSeriesData(pair, Interval.H1, CandleCount.from(80).toOption.get))
 
@@ -327,24 +285,13 @@ class TwelveDataClientSpec extends Sttp4WordSpec {
     "cache different candle counts separately and reuse matching windows" in {
       given Clock[IO] = Clock.mock[IO](Instant.parse("2026-01-19T12:03:00Z"))
 
-      def response(count: Int): String = io.circe.parser
-        .parse(readJson("twelvedata/eur-usd-hourly-prices.response.json"))
-        .toOption
-        .get
-        .hcursor
-        .downField("values")
-        .withFocus(_.mapArray(_.take(count)))
-        .top
-        .get
-        .noSpaces
-
       val result = for
         calls <- Ref.of[IO, Int](0)
         backend = fs2BackendStub
           .whenRequestMatches(_.hasParams(Map("outputsize" -> "81")))
-          .thenRespondF(calls.update(_ + 1).as(ResponseStub.adjust(response(81))))
+          .thenRespondF(calls.update(_ + 1).as(ResponseStub.adjust(hourlyResponse(81))))
           .whenRequestMatches(_.hasParams(Map("outputsize" -> "126")))
-          .thenRespondF(calls.update(_ + 1).as(ResponseStub.adjust(response(126))))
+          .thenRespondF(calls.update(_ + 1).as(ResponseStub.adjust(hourlyResponse(126))))
         client <- makeClient(backend)
         small  <- client.timeSeriesData(pair, Interval.H1, CandleCount.from(80).toOption.get)
         large  <- client.timeSeriesData(pair, Interval.H1, CandleCount.from(125).toOption.get)
@@ -382,11 +329,8 @@ class TwelveDataClientSpec extends Sttp4WordSpec {
       }"""
 
       val testingBackend = fs2BackendStub
-        .whenRequestMatchesPartial {
-          case r if r.isGet && r.isGoingTo("twelve-data.com/time_series") && r.hasParams(requestParams) =>
-            ResponseStub.adjust(response)
-          case _ => throw new RuntimeException()
-        }
+        .whenRequestMatches(r => r.isGet && r.isGoingTo("twelve-data.com/time_series") && r.hasParams(requestParams))
+        .thenRespond(ResponseStub.adjust(response))
 
       val result = makeClient(testingBackend).flatMap(_.latestPrice(pair))
 
@@ -399,16 +343,18 @@ class TwelveDataClientSpec extends Sttp4WordSpec {
       given Clock[IO] = Clock.mock[IO](Instant.parse("2022-11-08T10:15:30Z"))
 
       val calls   = AtomicInteger(0)
+      val retries = new RecordingAsync
       val backend = fs2BackendStub.whenAnyRequest.thenRespond {
         calls.incrementAndGet()
         ResponseStub.adjust(readJson("twelvedata/limit-error.json"))
       }
 
-      val result = makeClient(backend).flatMap(_.timeSeriesData(pair, Interval.D1, CandleCount.Default).attempt)
+      val result = makeClient(backend, retries).flatMap(_.timeSeriesData(pair, Interval.D1, CandleCount.Default).attempt)
 
       result.timeout(5.seconds).asserting { res =>
         res mustBe Left(AppError.MarketDataUnavailable("twelve-data", "Rate limit exceeded after 3 retries"))
         calls.get mustBe 4
+        retries.sleeps mustBe List.fill(3)(100.millis)
       }
     }
 
@@ -430,13 +376,24 @@ class TwelveDataClientSpec extends Sttp4WordSpec {
     }
   }
 
+  private def hourlyResponse(count: Int): String = io.circe.parser
+    .parse(readJson("twelvedata/eur-usd-hourly-prices.response.json"))
+    .toOption
+    .get
+    .hcursor
+    .downField("values")
+    .withFocus(_.mapArray(_.take(count)))
+    .top
+    .get
+    .noSpaces
+
   private def makeClient(
       backend: WebSocketStreamBackend[IO, Fs2Streams[IO]],
-      clientConfig: TwelveDataConfig = config
+      retryTimer: Temporal[IO] = IO.asyncForIO
   )(using marketClock: Clock[IO]): IO[TwelveDataClient[IO]] =
     for
       // Cache expiry uses real time; the scenario clock controls candle completion.
       cache  <- Cache.make[IO, CacheKey, MarketTimeSeriesData](3.minutes, 15.seconds)(using Temporal[IO], Clock.make[IO])
-      client <- TwelveDataClient.make[IO](clientConfig, backend, cache, 100.millis)
+      client <- TwelveDataClient.make[IO](config, backend, cache, 100.millis)(using retryTimer, summon[Logger[IO]], marketClock)
     yield client
 }

@@ -1,16 +1,10 @@
 package currexx.core.auth.session.db
 
-import cats.effect.IO
-import cats.effect.unsafe.IORuntime
 import cats.syntax.apply.*
 import cats.syntax.option.*
 import currexx.core.MongoSpec
 import currexx.core.fixtures.{Sessions, Users}
 import currexx.domain.session.*
-import mongo4cats.client.MongoClient
-import mongo4cats.database.MongoDatabase
-
-import scala.concurrent.Future
 
 class SessionRepositorySpec extends MongoSpec {
 
@@ -99,12 +93,4 @@ class SessionRepositorySpec extends MongoSpec {
       }
   }
 
-  def withEmbeddedMongoDb[A](test: MongoDatabase[IO] => IO[A]): Future[A] =
-    withRunningEmbeddedMongo {
-      MongoClient
-        .fromConnectionString[IO](s"mongodb://localhost:$mongoPort")
-        .use { client =>
-          client.getDatabase("currexx").flatMap(test)
-        }
-    }.unsafeToFuture()(using IORuntime.global)
 }

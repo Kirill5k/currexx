@@ -9,7 +9,7 @@ import cats.syntax.functor.*
 import currexx.backtest.{DataWindow, MarketMark, TestSettings}
 import currexx.core.common.action.Action
 import currexx.core.market.MarketState
-import currexx.core.settings.{GlobalSettings, StrategyConfiguration, TradeSettings}
+import currexx.core.settings.{GlobalSettings, StrategyConfiguration}
 import currexx.core.trade.TradeOrderPlacement
 import currexx.domain.market.{CurrencyPair, MarketTimeSeriesData, OpenedTradeOrder}
 import currexx.domain.user.UserId
@@ -58,7 +58,6 @@ private[services] object ExecutionInput:
 final class ApplicationState[F[_]](
     val marketStateRef: Ref[F, MarketState],
     val configurationRef: Ref[F, StrategyConfiguration],
-    val tradeSettingsRef: Ref[F, TradeSettings],
     val tradeOrdersRef: Ref[F, ListBuffer[TradeOrderPlacement]],
     val clockRef: Ref[F, Option[Instant]],
     val dataRef: Ref[F, Option[MarketTimeSeriesData]],
@@ -106,7 +105,6 @@ final class ApplicationState[F[_]](
       )
       _ <- configurationRef.update(old => configuration.copy(revision = old.revision + 1))
       _ <- marketStateRef.set(newSettings.marketState)
-      _ <- tradeSettingsRef.set(newSettings.trade)
       _ <- tradeOrdersRef.set(ListBuffer.empty[TradeOrderPlacement])
       _ <- clockRef.set(None)
       _ <- dataRef.set(None)
@@ -133,7 +131,6 @@ object ApplicationState {
       marketMarksRef   <- Ref.of[F, List[MarketMark]](Nil)
       dataWindowRef    <- Ref.of[F, Option[DataWindow]](None)
       marketStateRef   <- Ref.of[F, MarketState](settings.marketState)
-      tradeSettingsRef <- Ref.of[F, TradeSettings](settings.trade)
       tradeOrdersRef   <- Ref.of[F, ListBuffer[TradeOrderPlacement]](ListBuffer.empty)
       userIdRef        <- Ref.of[F, UserId](settings.userId)
       brokerPositions  <- Ref.of[F, Map[CurrencyPair, OpenedTradeOrder]](Map.empty)
@@ -142,7 +139,6 @@ object ApplicationState {
     yield ApplicationState[F](
       marketStateRef = marketStateRef,
       configurationRef = configurationRef,
-      tradeSettingsRef = tradeSettingsRef,
       tradeOrdersRef = tradeOrdersRef,
       clockRef = clockRef,
       dataRef = dataRef,

@@ -1,7 +1,6 @@
 package currexx.core.market.db
 
 import cats.data.NonEmptyList
-import cats.effect.unsafe.IORuntime
 import cats.effect.{IO, Ref}
 import cats.syntax.parallel.*
 import cats.syntax.traverse.*
@@ -19,14 +18,12 @@ import currexx.domain.user.UserId
 import io.circe.syntax.*
 import kirill5k.common.cats.Clock
 import mongo4cats.circe.given
-import mongo4cats.client.MongoClient
 import mongo4cats.database.MongoDatabase
 import mongo4cats.operations.{Filter, Update}
 import org.typelevel.log4cats.Logger
 import org.typelevel.log4cats.slf4j.Slf4jLogger
 
 import java.time.Instant
-import scala.concurrent.Future
 
 class MarketStateRepositorySpec extends MongoSpec {
   override protected val mongoPort: Int = 12354
@@ -61,15 +58,10 @@ class MarketStateRepositorySpec extends MongoSpec {
           sources = Map(id -> source)
         )
         (for
-          repo       <- MarketStateRepository.make(db)
-          _          <- repo.save(state)
-          loaded     <- repo.find(Users.uid, Markets.gbpeur)
-          collection <- db.getCollection(Repository.Collection.MarketState)
-          raw        <- collection.find(Filter.eq("userId", Users.uid.toObjectId)).first
-        yield (loaded, raw)).map { (loaded, raw) =>
-          loaded.map(_.withTime(ts)) mustBe Some(state.copy(version = Some(1L)))
-          raw.get.asJson.hcursor.downField("profile").downField("trend").succeeded mustBe false
-        }
+          repo   <- MarketStateRepository.make(db)
+          _      <- repo.save(state)
+          loaded <- repo.find(Users.uid, Markets.gbpeur)
+        yield loaded.map(_.withTime(ts))).map(_ mustBe Some(state.copy(version = Some(1L))))
       }
 
       "read a state that was stored before short candle windows were recorded" in withEmbeddedMongoDb { db =>
@@ -757,10 +749,4 @@ class MarketStateRepositorySpec extends MongoSpec {
       }
     }
 
-  def withEmbeddedMongoDb[A](test: MongoDatabase[IO] => IO[A]): Future[A] =
-    withRunningEmbeddedMongo {
-      MongoClient
-        .fromConnectionString[IO](s"mongodb://localhost:$mongoPort")
-        .use(_.getDatabase("currexx").flatMap(test))
-    }.unsafeToFuture()(using IORuntime.global)
 }

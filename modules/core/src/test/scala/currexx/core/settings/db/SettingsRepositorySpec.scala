@@ -1,29 +1,22 @@
 package currexx.core.settings.db
 
 import cats.effect.IO
-import cats.effect.unsafe.IORuntime
 import currexx.core.MongoSpec
 import currexx.core.fixtures.{Settings, Users}
 import currexx.core.settings.GlobalSettings
 import currexx.domain.errors.AppError
-import mongo4cats.bson.Document
-import mongo4cats.bson.syntax.*
-import mongo4cats.circe.given
-import mongo4cats.client.MongoClient
-import mongo4cats.database.MongoDatabase
 import mongo4cats.operations.Filter
-
-import scala.concurrent.Future
 
 class SettingsRepositorySpec extends MongoSpec {
   override protected val mongoPort: Int = 12353
 
   "SettingsRepository" when {
     "get" should {
-      "return error settings do not exist" in
+      "return an error when only another user's settings exist" in
         withEmbeddedMongoDb { db =>
           val result = for
             repo <- SettingsRepository.make[IO](db)
+            _    <- repo.createFor(Users.uid2)
             res  <- repo.get(Users.uid)
           yield res
 
@@ -40,7 +33,7 @@ class SettingsRepositorySpec extends MongoSpec {
           _      <- repo.update(Settings.global)
           after  <- repo.get(Users.uid)
         yield (before, after)).map { (before, after) =>
-          before.revision mustBe 0L
+          before mustBe GlobalSettings(Users.uid, None, None, None, revision = 0L)
           after mustBe Settings.global.copy(revision = 1L)
         }
       }
@@ -70,17 +63,6 @@ class SettingsRepositorySpec extends MongoSpec {
     }
 
     "createFor" should {
-      "create an entry in settings collection for a given user-id" in
-        withEmbeddedMongoDb { db =>
-          val result = for
-            repo <- SettingsRepository.make[IO](db)
-            _    <- repo.createFor(Users.uid)
-            res  <- repo.get(Users.uid)
-          yield res
-
-          result.map(_.userId mustBe Users.uid)
-        }
-
       "not create a config if it already exists" in
         withEmbeddedMongoDb { db =>
           val result = for
@@ -95,16 +77,4 @@ class SettingsRepositorySpec extends MongoSpec {
     }
   }
 
-  def withEmbeddedMongoDb[A](test: MongoDatabase[IO] => IO[A]): Future[A] =
-    withRunningEmbeddedMongo {
-      MongoClient
-        .fromConnectionString[IO](s"mongodb://localhost:$mongoPort")
-        .use { client =>
-          for
-            db  <- client.getDatabase("currexx")
-            _   <- db.getCollection("settings").flatMap(_.insertOne(Document("userId" := Users.uid2.toObjectId)))
-            res <- test(db)
-          yield res
-        }
-    }.unsafeToFuture()(using IORuntime.global)
 }

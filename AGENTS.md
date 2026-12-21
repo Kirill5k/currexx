@@ -213,16 +213,16 @@ MongoDB collections (database name: "currexx"):
 - **sessions** - Active user sessions
 - **monitors** - Scheduled market monitoring jobs
 - **signals** - Detected trading signals (events only, not levels)
-- **marketState** - Current semantic market state per currency pair
-- **tradeOrders** - Executed trade orders
-- **orderStatuses** - The broker's answer to every order sent, whether or not it was placed
+- **market-state** - Current semantic market state per currency pair
+- **trade-orders** - Executed trade orders
+- **order-statuses** - The broker's answer to every order sent, whether or not it was placed
 - **settings** - Signal and trade configuration per user
-- **logEvents** - Application logs
+- **log-events** - Application logs
 
 Audit fields, all optional so that older documents still decode, and none returned by an endpoint:
 - A stored signal has an `origin`: the market-data feed, the number of candles in the window and the configuration revision it was read from. `SignalRepository.saveAll` takes it with the signals; it is not part of `Signal`.
 - An order status has a `trigger` when a trading rule made the order: the trade action, the signal candle and the configuration revision. A pending order keeps them, so a retried order has the trigger of the order it retries, and a flip that was reduced to its close is still recorded as the flip. Manual orders, profit-limit closes, their retries and positions found already open at the broker have no trigger.
-- An order status has a `build`: the `VERSION` environment variable, which the health endpoint also reports.
+- An order status has a `build` when the `VERSION` environment variable is set and nonempty. The health endpoint also reports it.
 
 ## Application Startup
 

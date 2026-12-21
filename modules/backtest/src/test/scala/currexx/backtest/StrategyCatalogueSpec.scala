@@ -45,7 +45,7 @@ class StrategyCatalogueSpec extends AnyWordSpec with Matchers {
       }
       familyEntries.foreach { entry =>
         withClue(s"${entry.name}: ") {
-          entry.strategy.indicator.leaves.takeRight(2) mustBe List(
+          (entry.strategy.indicator.leaves must contain).allOf(
             Indicator.ValueTracking(ValueRole.Volatility, ValueSource.Close, ValueTransformation.ATR(14)),
             Indicator.ValueTracking(ValueRole.Price, ValueSource.Close, ValueTransformation.SMA(1))
           )

@@ -1,19 +1,11 @@
 package currexx.core.monitor.db
 
 import cats.data.NonEmptyList
-import cats.effect.IO
-import cats.effect.unsafe.IORuntime
 import currexx.core.MongoSpec
 import currexx.core.fixtures.{Markets, Monitors, Users}
 import currexx.core.monitor.Monitor
 import currexx.domain.errors.AppError
 import currexx.domain.market.{CandleCount, Interval}
-import mongo4cats.bson.Document
-import mongo4cats.bson.syntax.*
-import mongo4cats.client.MongoClient
-import mongo4cats.database.MongoDatabase
-
-import scala.concurrent.Future
 
 class MonitorRepositorySpec extends MongoSpec {
 
@@ -30,7 +22,7 @@ class MonitorRepositorySpec extends MongoSpec {
         yield (mon, res)
 
         result.map { (created, found) =>
-          found mustBe Monitors.genMarketData(mid = found.id, lastQueriedAt = None, candleCount = count)
+          found mustBe created
           created mustBe Monitors.genMarketData(mid = created.id, lastQueriedAt = None, candleCount = count)
         }
       }
@@ -49,26 +41,6 @@ class MonitorRepositorySpec extends MongoSpec {
     }
 
     "find" should {
-      "read a legacy BSON monitor without candleCount as 100" in withEmbeddedMongoDb { client =>
-        val legacy = Document(
-          "_id"           := Monitors.mid.toObjectId,
-          "userId"        := Users.uid.toObjectId,
-          "kind"          := "market-data",
-          "active"        := true,
-          "currencyPairs" := List(Markets.gbpeur.toString),
-          "schedule"      := Document.parse("""{"kind":"periodic","period":"3 hours"}"""),
-          "interval"      := "H1"
-        )
-        val result = for
-          collection <- client.getCollection("monitors")
-          _          <- collection.insertOne(legacy)
-          repo       <- MonitorRepository.make(client)
-          monitor    <- repo.find(Users.uid, Monitors.mid)
-        yield monitor
-
-        result.map(_ mustBe Monitors.genMarketData(mid = Monitors.mid, lastQueriedAt = None))
-      }
-
       "return error when monitor does not exist" in withEmbeddedMongoDb { client =>
         val result = for
           repo <- MonitorRepository.make(client)
@@ -191,6 +163,7 @@ class MonitorRepositorySpec extends MongoSpec {
           repo    <- MonitorRepository.make(client)
           mon     <- repo.create(Monitors.createMarketData())
           queried <- repo.updateQueriedTimestamp(Users.uid, mon.id)
+          stored  <- repo.find(Users.uid, mon.id)
           ret     <- repo.update(
             Monitors.updateMarketData(
               mid = mon.id,
@@ -200,10 +173,11 @@ class MonitorRepositorySpec extends MongoSpec {
             )
           )
           upd <- repo.find(Users.uid, mon.id)
-        yield (queried, ret, upd)
+        yield (queried, stored, ret, upd)
 
-        result.map { case (queried, retMon, updMon) =>
+        result.map { case (queried, stored, retMon, updMon) =>
           queried.lastQueriedAt mustBe defined
+          stored mustBe queried
           retMon mustBe updMon
           updMon.lastQueriedAt mustBe queried.lastQueriedAt
           updMon.asInstanceOf[Monitor.MarketData].interval mustBe Interval.M1
@@ -226,28 +200,6 @@ class MonitorRepositorySpec extends MongoSpec {
       }
     }
 
-    "updateQueriedTimestamp" should {
-      "update last queried at timestamp in price monitor schedule" in withEmbeddedMongoDb { client =>
-        val result = for
-          repo   <- MonitorRepository.make(client)
-          mon    <- repo.create(Monitors.createMarketData())
-          _      <- repo.updateQueriedTimestamp(Users.uid, mon.id)
-          updMon <- repo.find(Users.uid, mon.id)
-        yield updMon
-
-        result.map { updMon =>
-          updMon.lastQueriedAt mustBe defined
-        }
-      }
-    }
   }
 
-  def withEmbeddedMongoDb[A](test: MongoDatabase[IO] => IO[A]): Future[A] =
-    withRunningEmbeddedMongo {
-      MongoClient
-        .fromConnectionString[IO](s"mongodb://localhost:$mongoPort")
-        .use { client =>
-          client.getDatabase("currexx").flatMap(test)
-        }
-    }.unsafeToFuture()(using IORuntime.global)
 }

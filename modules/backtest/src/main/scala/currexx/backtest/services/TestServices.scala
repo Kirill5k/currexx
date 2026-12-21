@@ -11,10 +11,11 @@ import currexx.core.common.http.SearchParams
 import currexx.core.common.logging.Logger
 import currexx.core.market.{MarketService, MarketState}
 import currexx.core.settings.{StrategyConfiguration, StrategyRuntime, TradeSettings}
-import currexx.domain.user.UserId
 import currexx.core.signal.{SignalDetector, SignalService}
 import currexx.core.trade.{RetryResult, TradeOrderPlacement, TradeService}
+import currexx.domain.errors.AppError
 import currexx.domain.market.{CurrencyPair, MarketTimeSeriesData}
+import currexx.domain.user.UserId
 import fs2.Pipe
 
 final class TestServices[F[_]] private (
@@ -95,7 +96,7 @@ final class TestServices[F[_]] private (
 
   def getOrderStats(riskSettings: RiskSettings = RiskSettings()): F[OrderStats] =
     for
-      orders     <- loadAllOrders
+      orders     <- getAllOrders
       marks      <- appState.marketMarksRef.get
       dataWindow <- appState.dataWindowRef.get
       stats      <- F.fromEither(
@@ -108,10 +109,8 @@ final class TestServices[F[_]] private (
       )
     yield stats
 
-  private def loadAllOrders: F[List[TradeOrderPlacement]] =
+  def getAllOrders: F[List[TradeOrderPlacement]] =
     appState.userIdRef.get.flatMap(userId => tradeService.getAllOrders(userId, SearchParams(None, None, None)))
-
-  def getAllOrders: F[List[TradeOrderPlacement]] = loadAllOrders
 
   // What the strategy currently believes about the market, for tests that replay data bar by bar
   private[backtest] def marketState: F[MarketState] = appState.marketStateRef.get
@@ -126,7 +125,8 @@ object TestServices:
 
       runtime = new StrategyRuntime[F]:
         def load(uid: UserId): F[StrategyConfiguration]      = appState.configurationRef.get
-        def loadTradeSettings(uid: UserId): F[TradeSettings] = appState.tradeSettingsRef.get
+        def loadTradeSettings(uid: UserId): F[TradeSettings] =
+          load(uid).flatMap(config => Temporal[F].fromOption(config.trade, AppError.NotSetup("Trade")))
 
       clock = TestClock[F](appState.clockRef)
 
@@ -136,18 +136,19 @@ object TestServices:
         runtime = runtime
       )
 
-      clients = TestClients[F](
-        TestBrokerClient[F](clock, appState.brokerPositionsRef, appState.marketOpenRef, appState.tradeSequenceRef, Some(appState.dataRef)),
-        TestMarketDataClient[F](appState.dataRef)
-      )
-
       trade <- TradeService.make[F](
         orderRepository = new TestTradeOrderRepository[F](appState.tradeOrdersRef),
         orderStatusRepository = new TestOrderStatusRepository[F](),
-        clients.broker,
-        clients.data,
-        dispatcher,
-        runtime
+        brokerClient = TestBrokerClient[F](
+          clock,
+          appState.brokerPositionsRef,
+          appState.marketOpenRef,
+          appState.tradeSequenceRef,
+          Some(appState.dataRef)
+        ),
+        marketDataClient = TestMarketDataClient[F](appState.dataRef),
+        dispatcher = dispatcher,
+        runtime = runtime
       )(using
         Temporal[F],
         clock

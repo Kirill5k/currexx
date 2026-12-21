@@ -81,7 +81,7 @@ final private class LiveTradeService[F[_]](
   private enum CloseOutcome:
     case Closed(placement: TradeOrderPlacement)
     case MarketClosed(tradeIds: List[String])
-    case Unconfirmed(tradeIds: NonEmptyList[String], error: AppError.CloseOutcomeUnknown)
+    case Unconfirmed(error: AppError.CloseOutcomeUnknown)
     case Refused
 
   override def withPairLock[A](uid: UserId, cp: CurrencyPair)(fa: F[A]): F[A] =
@@ -180,9 +180,9 @@ final private class LiveTradeService[F[_]](
     submitClose(broker, exit, PublishMode.Publish(PendingSettlement.Direct)).flatMap {
       case CloseOutcome.Closed(_) | CloseOutcome.Refused => F.unit
       case CloseOutcome.MarketClosed(tradeIds)           => storePendingExit(exit, tradeIds, None)
-      case CloseOutcome.Unconfirmed(tradeIds, error)     =>
+      case CloseOutcome.Unconfirmed(error)               =>
         logger.warn(error)(s"Checking original trades before retrying the close for ${exit.userId}/${exit.order.currencyPair}") >>
-          storePendingExit(exit, tradeIds.toList, None)
+          storePendingExit(exit, error.tradeIds.toList, None)
     }
 
   // The exit is held as a close, or as a flip when an entry is to follow it
@@ -273,9 +273,9 @@ final private class LiveTradeService[F[_]](
             enterAfterFreshClose(broker, placedExit, entry, side)
           case CloseOutcome.MarketClosed(tradeIds) =>
             storePendingExit(exit, tradeIds, Some(entrySignal))
-          case CloseOutcome.Unconfirmed(tradeIds, error) =>
+          case CloseOutcome.Unconfirmed(error) =>
             logger.warn(error)(s"Checking original trades before retrying the close for $uid/$cp") >>
-              storePendingExit(exit, tradeIds.toList, Some(entrySignal))
+              storePendingExit(exit, error.tradeIds.toList, Some(entrySignal))
           case CloseOutcome.Refused => F.unit
         }
     }
@@ -342,10 +342,10 @@ final private class LiveTradeService[F[_]](
       )
       submitClose(settings.broker, exit, PublishMode.Publish(PendingSettlement.Settled(close.requestedAt)), Some(close.exit.tradeIds))
         .flatMap {
-          case CloseOutcome.Closed(_)         => F.pure(RetryResult.Done)
-          case CloseOutcome.MarketClosed(_)   => F.pure(RetryResult.MarketClosed)
-          case CloseOutcome.Refused           => F.pure(RetryResult.Discard)
-          case CloseOutcome.Unconfirmed(_, e) => F.raiseError(e)
+          case CloseOutcome.Closed(_)       => F.pure(RetryResult.Done)
+          case CloseOutcome.MarketClosed(_) => F.pure(RetryResult.MarketClosed)
+          case CloseOutcome.Refused         => F.pure(RetryResult.Discard)
+          case CloseOutcome.Unconfirmed(e)  => F.raiseError(e)
         }
     }
 
@@ -395,7 +395,7 @@ final private class LiveTradeService[F[_]](
             case CloseOutcome.Closed(placedExit) => enterAfterRetriedFlipClose(placedExit, settings, flip)
             case CloseOutcome.MarketClosed(_)    => F.pure(RetryResult.MarketClosed)
             case CloseOutcome.Refused            => F.pure(RetryResult.Discard)
-            case CloseOutcome.Unconfirmed(_, e)  => F.raiseError(e)
+            case CloseOutcome.Unconfirmed(e)     => F.raiseError(e)
           }
         }
     }
@@ -556,7 +556,7 @@ final private class LiveTradeService[F[_]](
       guard: Option[NonEmptyList[String]] = None
   ): F[CloseOutcome] =
     placeWithBroker(broker, exit, mode, guard).attempt.flatMap {
-      case Left(error: AppError.CloseOutcomeUnknown)                  => F.pure(CloseOutcome.Unconfirmed(error.tradeIds, error))
+      case Left(error: AppError.CloseOutcomeUnknown)                  => F.pure(CloseOutcome.Unconfirmed(error))
       case Left(error)                                                => F.raiseError(error)
       case Right((placed, result)) if result.status.canOpenAfterClose => F.pure(CloseOutcome.Closed(placed))
       case Right((_, OrderPlacementResult.MarketClosed(ids)))         => F.pure(CloseOutcome.MarketClosed(ids))

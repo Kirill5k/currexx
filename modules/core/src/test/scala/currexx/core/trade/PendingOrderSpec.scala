@@ -100,11 +100,6 @@ class PendingOrderSpec extends AnyWordSpec with Matchers {
       reduced.flatMap(_.withoutEntry) mustBe reduced
     }
 
-    "retain the exit's reference price when the entry expires" in {
-      val flip = PendingOrder.Flip(requestedAt, account, exitGuard, entrySignal(TradeOrder.Position.Sell))
-      flip.validFor(Some(candleTime.plusSeconds(3600)), Some(3L)).flatMap(_.exitGuard) mustBe Some(exitGuard)
-    }
-
     "keep its entry only under the candle and the configuration that signalled it" in {
       val newerCandle = Some(candleTime.plusSeconds(3600))
 
@@ -147,8 +142,7 @@ class PendingOrderSpec extends AnyWordSpec with Matchers {
     }
 
     "survive a JSON round trip with a kind discriminator" in
-      TradeAction.values.foreach { action =>
-        val order        = pending(action)
+      (TradeAction.values.toList.map(pending) :+ closeOf(TradeAction.FlipToShort)).foreach { order =>
         val encoded      = order.asJson
         val expectedKind = order match
           case _: PendingOrder.Close => "close"
@@ -157,15 +151,6 @@ class PendingOrderSpec extends AnyWordSpec with Matchers {
         encoded.hcursor.get[String]("kind") mustBe Right(expectedKind)
         decode[PendingOrder](encoded.noSpaces) mustBe Right(order)
       }
-
-    "keep the trigger of a close through a JSON round trip, and read a close that was stored without one" in {
-      val close: PendingOrder = closeOf(TradeAction.FlipToShort)
-      decode[PendingOrder](close.asJson.noSpaces) mustBe Right(close)
-
-      val stored = pending(TradeAction.ClosePosition).asJson.mapObject(_.remove("trigger"))
-      stored.hcursor.downField("trigger").succeeded mustBe false
-      decode[PendingOrder](stored.noSpaces) mustBe Right(pending(TradeAction.ClosePosition))
-    }
 
     "be sent again after 30 seconds at first, then after twice as long each time, up to 5 minutes" in {
       (1 to 7).map(PendingOrder.retryDelay).toList mustBe

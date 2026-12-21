@@ -36,8 +36,7 @@ final private class LiveTwelveDataClient[F[_]](
 ) extends TwelveDataClient[F] {
   import TwelveDataClient.*
 
-  override protected val name: String                                   = "twelve-data"
-  override protected val delayBetweenConnectionFailures: FiniteDuration = 5.seconds
+  override protected val name: String = "twelve-data"
 
   override protected def isRateLimited(error: ResponseException[String]): Boolean = error match
     case ResponseException.DeserializationException(body, _, _) => body.matches(".*\"code\":( )?429.*")

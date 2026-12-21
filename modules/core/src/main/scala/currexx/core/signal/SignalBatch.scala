@@ -22,7 +22,7 @@ final case class SignalBatch(
     missingVolume: Set[IndicatorId] = Set.empty
 ):
   /** What happened on this candle, without the levels that every candle restates. */
-  def events: List[Signal] = signals.filterNot(_.condition.isLevel)
+  lazy val events: List[Signal] = signals.filterNot(_.condition.isLevel)
 
   /** All readings withdrawn on this candle, whether due to a short window or zero volume. */
   def allUnavailable: Set[IndicatorId] = unavailable ++ missingVolume

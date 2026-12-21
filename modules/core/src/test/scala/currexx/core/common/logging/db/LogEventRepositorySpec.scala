@@ -1,15 +1,10 @@
 package currexx.core.common.logging.db
 
-import cats.effect.IO
-import cats.effect.unsafe.IORuntime
 import currexx.core.MongoSpec
 import currexx.core.common.logging.{LogEvent, LogLevel}
-import mongo4cats.client.MongoClient
-import mongo4cats.database.MongoDatabase
 
 import java.time.Instant
 import java.time.temporal.ChronoField
-import scala.concurrent.Future
 
 class LogEventRepositorySpec extends MongoSpec {
   override protected val mongoPort: Int = 12352
@@ -30,10 +25,4 @@ class LogEventRepositorySpec extends MongoSpec {
     }
   }
 
-  def withEmbeddedMongoDb[A](test: MongoDatabase[IO] => IO[A]): Future[A] =
-    withRunningEmbeddedMongo {
-      MongoClient
-        .fromConnectionString[IO](s"mongodb://localhost:$mongoPort")
-        .use(_.getDatabase("currexx").flatMap(test))
-    }.unsafeToFuture()(using IORuntime.global)
 }

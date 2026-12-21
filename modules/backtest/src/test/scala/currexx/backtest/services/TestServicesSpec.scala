@@ -78,10 +78,11 @@ class TestServicesSpec extends IOWordSpec {
   "TestServices equity accounting" should {
 
     "preserve output cardinality for empty and priming-only input without recording accounting data" in {
+      val prime  = bar("2026-01-01T00:00:00Z")
       val result = for
         services      <- TestServices.make[IO](settings)
         emptyOutput   <- Stream.empty.covary[IO].through(services.processMarketData(noSignals)).compile.toList
-        primingOutput <- Stream.emit(bar("2026-01-01T00:00:00Z")).covary[IO].through(services.processMarketData(noSignals)).compile.toList
+        primingOutput <- Stream.emit(prime).covary[IO].through(services.processMarketData(SignalDetector.pure)).compile.toList
         stats         <- services.getOrderStats(risk)
       yield (emptyOutput, primingOutput, stats)
 
@@ -91,6 +92,7 @@ class TestServicesSpec extends IOWordSpec {
         stats.dataWindow mustBe None
         stats.equityCurve mustBe empty
         stats.total mustBe 0
+        stats.profitByMonth mustBe empty
       }
     }
 
@@ -246,21 +248,6 @@ class TestServicesSpec extends IOWordSpec {
         original mustBe List("1", "1", "2")
         repeated mustBe original
       }).asserting(identity)
-    }
-
-    "leave accounting empty when there is only a priming candle" in {
-      val result = for
-        services <- TestServices.make[IO](settings)
-        _        <- run(services, List(bar("2026-01-01T00:00:00Z")), SignalDetector.pure)
-        stats    <- services.getOrderStats(risk)
-      yield stats
-
-      result.asserting { stats =>
-        stats.dataWindow mustBe None
-        stats.total mustBe 0
-        stats.equityCurve mustBe empty
-        stats.profitByMonth mustBe empty
-      }
     }
 
     "raise conflicting closes for a repeated candle through the stats effect" in {
@@ -767,9 +754,9 @@ class TestServicesSpec extends IOWordSpec {
     "stage the same execution data whatever the bar goes on to do" in {
       val current = bar("2026-01-02T21:00:00Z", open = 0.8, close = 0.7, interval = Interval.H1)
       val later   = duringBar(current, high = 1.5, low = 0.2, close = 1.3, volume = 7)
+      val staged  = ExecutionInput.from(current)
 
-      ExecutionInput.from(later).data mustBe ExecutionInput.from(current).data
-      ExecutionInput.from(later).copy(mark = ExecutionInput.from(current).mark) mustBe ExecutionInput.from(current)
+      ExecutionInput.from(later).copy(mark = staged.mark) mustBe staged
     }
 
     "have no closure when the execution bar opens as the signal bar ends" in {

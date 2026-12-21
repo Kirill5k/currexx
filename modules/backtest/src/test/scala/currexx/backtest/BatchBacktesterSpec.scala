@@ -48,14 +48,11 @@ class BatchBacktesterSpec extends IOWordSpec {
         line.split("\\s+").take(2).toList mustBe List("s2", "candles=219")
       }
 
-    "end the line with the drawdown of one account trading every pair, after the pooled figures" in
+    "report account drawdown last and match pooled drawdown for a single pair" in
       BatchBacktester.runOne("s2", TestStrategy.s2_optimized, datasets, CandleCount.fromUnsafe(100)).asserting { line =>
         "(\\w+)=".r.findAllMatchIn(line).map(_.group(1)).toList mustBe
           List("candles", "net", "closed", "forced", "win", "exp", "PF", "DD", "Sharpe", "gross", "costs", "acctDD")
-      }
 
-    "report the pooled drawdown as the account's when a single pair was simulated" in
-      BatchBacktester.runOne("s2", TestStrategy.s2_optimized, datasets, CandleCount.fromUnsafe(100)).asserting { line =>
         def figure(name: String) = s"\\b$name=\\s*([\\d.]+)%".r.findFirstMatchIn(line).map(_.group(1))
         figure("acctDD") must not be empty
         figure("acctDD") mustBe figure("DD")
