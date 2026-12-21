@@ -58,6 +58,20 @@ class TradeOrderRepositorySpec extends MongoSpec {
 
         result.map(_ mustBe List(pricedExit, unpricedExit))
       }
+
+      "ignore duplicate saves when retrying a confirmed order write" in withEmbeddedMongoDb { db =>
+        val filled = Trades.order.copy(executions = List(Trades.execution))
+        val result = for
+          repo <- TradeOrderRepository.make(db)
+          _    <- repo.save(filled)
+          _    <- repo.save(filled)
+          _    <- repo.save(Trades.order)
+          _    <- repo.save(Trades.order)
+          res  <- repo.getAll(Users.uid, emptySearchParams)
+        yield res
+
+        result.map(_ mustBe List(filled, Trades.order))
+      }
     }
 
     "getAll" should {
@@ -95,6 +109,23 @@ class TradeOrderRepositorySpec extends MongoSpec {
         yield res
 
         result.map(_ mustBe Some(Trades.order))
+      }
+
+      "keep an open reversal entry ahead of its exit when the exit write completes later" in withEmbeddedMongoDb { db =>
+        val exit  = Trades.order.copy(order = TradeOrder.Exit(Markets.gbpeur, Some(BigDecimal("1.3"))), time = Trades.ts)
+        val entry = Trades.order.copy(
+          order = TradeOrder.Enter(TradeOrder.Position.Sell, Markets.gbpeur, BigDecimal("1.3"), BigDecimal("0.1")),
+          time = Trades.ts.plusMillis(1)
+        )
+        val result = for
+          repo   <- TradeOrderRepository.make(db)
+          _      <- repo.save(entry)
+          before <- repo.findLatestBy(Users.uid, Markets.gbpeur)
+          _      <- repo.save(exit)
+          after  <- repo.findLatestBy(Users.uid, Markets.gbpeur)
+        yield (before, after)
+
+        result.map(_ mustBe (Some(entry), Some(entry)))
       }
 
       "return empty option when there are no orders" in withEmbeddedMongoDb { db =>

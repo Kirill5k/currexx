@@ -5,7 +5,7 @@ import currexx.core.market.MarketState
 import currexx.core.signal.SignalBatch
 import currexx.core.monitor.MonitorId
 import currexx.core.trade.{PendingOrder, PendingSettlement, TradeOrderPlacement}
-import currexx.domain.market.{CandleCount, CurrencyPair, Interval, MarketTimeSeriesData}
+import currexx.domain.market.{CandleCount, CurrencyPair, Interval, MarketTimeSeriesData, OrderPlacementStatus}
 import currexx.domain.monitor.Limits
 import currexx.domain.user.UserId
 
@@ -31,6 +31,8 @@ enum Action:
   // Evaluates applicable close rules after broker recovery restores an open position without replaying expired entry signals.
   case EvaluateExitRules(uid: UserId, currencyPair: CurrencyPair)
   case ProcessTradeOrderPlacement(order: TradeOrderPlacement, settlement: PendingSettlement)
+  case SaveOrderStatus(order: TradeOrderPlacement, status: OrderPlacementStatus)
+  case SaveTradeOrder(order: TradeOrderPlacement)
   case CloseOpenOrders(uid: UserId, currencyPair: CurrencyPair)
   case CloseAllOpenOrders(uid: UserId)
   case StorePendingOrder(uid: UserId, currencyPair: CurrencyPair, order: PendingOrder)
@@ -59,6 +61,8 @@ enum Action:
       case ProcessMarketStateUpdate(uid, cp, _, _, _)  => pair(uid, cp)
       case EvaluateExitRules(uid, cp)                  => pair(uid, cp)
       case ProcessTradeOrderPlacement(top, _)          => pair(top.userId, top.order.currencyPair)
+      case SaveOrderStatus(top, _)                     => pair(top.userId, top.order.currencyPair)
+      case SaveTradeOrder(top)                         => pair(top.userId, top.order.currencyPair)
       case CloseOpenOrders(uid, cp)                    => pair(uid, cp)
       case CloseAllOpenOrders(uid)                     => s"$productPrefix($uid)"
       case StorePendingOrder(uid, cp, _)               => pair(uid, cp)
@@ -69,4 +73,4 @@ enum Action:
       case Retried(action, _)                          => action.logName
 
 object Action:
-  type ExitUpdate = ProcessTradeOrderPlacement | StorePendingOrder
+  type StateUpdate = ProcessTradeOrderPlacement | StorePendingOrder

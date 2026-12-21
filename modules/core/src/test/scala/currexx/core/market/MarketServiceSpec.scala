@@ -6,8 +6,7 @@ import cats.effect.{IO, Ref}
 import cats.syntax.foldable.*
 import currexx.core.MockActionDispatcher
 import currexx.core.common.action.Action
-import currexx.core.fixtures.Processing
-import currexx.core.fixtures.{Markets, Settings, Signals, Trades, Users}
+import currexx.core.fixtures.{InMemoryMarketStateRepository, Markets, Processing, Settings, Signals, Trades, Users}
 import currexx.core.market.db.MarketStateRepository
 import currexx.core.signal.SignalBatch
 import currexx.core.settings.{StrategyConfiguration, StrategyRuntime}
@@ -127,15 +126,12 @@ class MarketServiceSpec extends IOWordSpec {
     }
 
     "processTradeOrderPlacement" should {
-      val openedAt = Markets.ts.minusSeconds(600)
-      val filledAt = Trades.execution.time
-      val longAt   = (price: String, tradeIds: Option[List[String]]) =>
-        Some(PositionState(TradeOrder.Position.Buy, openedAt, Some(BigDecimal(price)), tradeIds))
-      val shortAt = (price: String, tradeIds: Option[List[String]]) =>
-        Some(PositionState(TradeOrder.Position.Sell, openedAt, Some(BigDecimal(price)), tradeIds))
-      val long  = (price: String, tradeIds: List[String]) => Some(BrokerPosition.Open(TradeOrder.Position.Buy, BigDecimal(price), tradeIds))
-      val short =
-        (price: String, tradeIds: List[String]) => Some(BrokerPosition.Open(TradeOrder.Position.Sell, BigDecimal(price), tradeIds))
+      val openedAt  = Markets.ts.minusSeconds(600)
+      val filledAt  = Trades.execution.time
+      val longAt    = (price: String) => Some(PositionState(TradeOrder.Position.Buy, openedAt, Some(BigDecimal(price))))
+      val shortAt   = (price: String) => Some(PositionState(TradeOrder.Position.Sell, openedAt, Some(BigDecimal(price))))
+      val long      = (price: String) => Some(BrokerPosition.Open(TradeOrder.Position.Buy, BigDecimal(price)))
+      val short     = (price: String) => Some(BrokerPosition.Open(TradeOrder.Position.Sell, BigDecimal(price)))
       val execution = List(Trades.execution)
 
       def placeEntry(
@@ -148,7 +144,7 @@ class MarketServiceSpec extends IOWordSpec {
         val placement         = Trades.order.copy(executions = executions, brokerPosition = brokerPosition)
         val state             = Markets.state.copy(currentPosition = current, lastPlacement = lastPlacement)
         when(stateRepo.find(any[UserId], any[CurrencyPair])).thenReturnSome(state)
-        when(stateRepo.save(any[MarketState])).thenReturnIO(true)
+        acceptSaves(stateRepo)
 
         val result = for
           svc <- MarketService.make[IO](stateRepo, disp, Processing.fixed)
@@ -166,15 +162,15 @@ class MarketServiceSpec extends IOWordSpec {
           "open the position at the broker's entry price and the time it filled",
           None,
           execution,
-          long("1.15", List("43")),
-          Some(PositionState(TradeOrder.Position.Buy, filledAt, Some(BigDecimal("1.15")), Some(List("43"))))
+          long("1.15"),
+          Some(PositionState(TradeOrder.Position.Buy, filledAt, Some(BigDecimal("1.15"))))
         ),
         (
           "open a position without an entry price when the broker's position is unknown after the fill",
           None,
           execution,
           Some(BrokerPosition.Unknown),
-          Some(PositionState(TradeOrder.Position.Buy, filledAt, None, Some(List("43"))))
+          Some(PositionState(TradeOrder.Position.Buy, filledAt, None))
         ),
         (
           "open a position without an entry price while its entry is pending",
@@ -185,57 +181,28 @@ class MarketServiceSpec extends IOWordSpec {
         ),
         (
           "take the broker's entry price after adding to a position, keeping when it opened",
-          longAt("1.10", Some(List("40"))),
+          longAt("1.10"),
           execution,
-          long("1.15", List("40", "43")),
-          longAt("1.15", Some(List("40", "43")))
-        ),
-        (
-          "take the broker's entry price after adding to a legacy position without stored trade IDs, keeping when it opened",
-          longAt("1.10", None),
-          execution,
-          long("1.15", List("40", "43")),
-          longAt("1.15", Some(List("40", "43")))
-        ),
-        (
-          "reset openedAt when a same-side entry replaces a legacy position whose broker trade list contains only the new fill",
-          longAt("1.10", None),
-          execution,
-          long("1.15", List("43")),
-          Some(PositionState(TradeOrder.Position.Buy, filledAt, Some(BigDecimal("1.15")), Some(List("43"))))
+          long("1.15"),
+          longAt("1.15")
         ),
         (
           "drop the entry price after adding to a position when the broker's position is unknown",
-          longAt("1.10", Some(List("40"))),
+          longAt("1.10"),
           Nil,
           Some(BrokerPosition.Unknown),
-          Some(PositionState(TradeOrder.Position.Buy, openedAt, None, Some(List("40")), Some(UnconfirmedFill(Trades.ts, Nil))))
-        ),
-        (
-          "keep previous and new trade IDs separate until the broker confirms a same-side fill",
-          longAt("1.10", Some(List("2"))),
-          List(Trades.execution.copy(time = Trades.ts.plusSeconds(20), transactionId = "20", tradeIds = List("20"))),
-          Some(BrokerPosition.Unknown),
-          Some(
-            PositionState(
-              TradeOrder.Position.Buy,
-              openedAt,
-              None,
-              Some(List("2")),
-              Some(UnconfirmedFill(Trades.ts.plusSeconds(20), List("20")))
-            )
-          )
+          Some(PositionState(TradeOrder.Position.Buy, openedAt, None))
         ),
         (
           "replace a position on the opposite side",
-          shortAt("1.10", Some(List("40"))),
+          shortAt("1.10"),
           execution,
-          long("1.15", List("43")),
-          Some(PositionState(TradeOrder.Position.Buy, filledAt, Some(BigDecimal("1.15")), Some(List("43"))))
+          long("1.15"),
+          Some(PositionState(TradeOrder.Position.Buy, filledAt, Some(BigDecimal("1.15"))))
         ),
         (
           "clear a position that the entry closed at the broker",
-          shortAt("1.10", Some(List("40"))),
+          shortAt("1.10"),
           execution,
           Some(BrokerPosition.Flat),
           None
@@ -248,14 +215,14 @@ class MarketServiceSpec extends IOWordSpec {
       }
 
       List[(String, Option[PositionState], List[OrderExecution], Option[BrokerPosition])](
-        ("a replayed fill", longAt("1.15", Some(List("43"))), execution, long("1.15", List("43"))),
+        ("a replayed fill", longAt("1.15"), execution, long("1.15")),
         (
           "an entry that only reduces the opposite side at the broker",
-          shortAt("1.10", Some(List("40"))),
+          shortAt("1.10"),
           execution,
-          short("1.10", List("40"))
+          short("1.10")
         ),
-        ("an entry on the same side that is pending", longAt("1.10", Some(List("40"))), Nil, None)
+        ("an entry on the same side that is pending", longAt("1.10"), Nil, None)
       ).foreach { case (description, current, executions, brokerPosition) =>
         val mark = PlacementMark.from(Trades.order.copy(executions = executions, brokerPosition = brokerPosition))
         s"leave the position unchanged by $description" in placeEntry(current, executions, brokerPosition, Some(mark)).asserting {
@@ -271,7 +238,7 @@ class MarketServiceSpec extends IOWordSpec {
       "clear the position and record the placement mark on exit" in {
         val (stateRepo, disp) = mocks
         when(stateRepo.find(any[UserId], any[CurrencyPair])).thenReturnSome(Markets.state)
-        when(stateRepo.save(any[MarketState])).thenReturnIO(true)
+        acceptSaves(stateRepo)
 
         val result = for
           svc <- MarketService.make[IO](stateRepo, disp, Processing.fixed)
@@ -290,16 +257,16 @@ class MarketServiceSpec extends IOWordSpec {
         val closed            = flat.copy(lastPlacement = Some(exitMark))
         val delayedEntry      = Trades.order.copy(
           time = exit.time.minusSeconds(5),
-          executions = List(Trades.execution.copy(time = exit.time.minusSeconds(4), transactionId = "41", tradeIds = List("41"))),
-          brokerPosition = long("1.15", List("41"))
+          executions = List(Trades.execution.copy(time = exit.time.minusSeconds(4), transactionId = "41")),
+          brokerPosition = long("1.15")
         )
         val laterEntry = Trades.order.copy(
           time = exit.time.plusSeconds(5),
-          executions = List(Trades.execution.copy(time = exit.time.plusSeconds(6), transactionId = "45", tradeIds = List("45"))),
-          brokerPosition = long("1.16", List("45"))
+          executions = List(Trades.execution.copy(time = exit.time.plusSeconds(6), transactionId = "45")),
+          brokerPosition = long("1.16")
         )
         when(stateRepo.find(any[UserId], any[CurrencyPair])).thenReturn(IO.pure(Some(flat)), IO.pure(Some(closed)), IO.pure(Some(closed)))
-        when(stateRepo.save(any[MarketState])).thenReturnIO(true)
+        acceptSaves(stateRepo)
 
         val result = for
           svc <- MarketService.make[IO](stateRepo, disp, Processing.fixed)
@@ -312,8 +279,7 @@ class MarketServiceSpec extends IOWordSpec {
           verify(stateRepo).save(closed)
           verify(stateRepo).save(
             closed.copy(
-              currentPosition =
-                Some(PositionState(TradeOrder.Position.Buy, exit.time.plusSeconds(6), Some(BigDecimal("1.16")), Some(List("45")))),
+              currentPosition = Some(PositionState(TradeOrder.Position.Buy, exit.time.plusSeconds(6), Some(BigDecimal("1.16")))),
               lastPlacement = Some(PlacementMark.from(laterEntry))
             )
           )
@@ -322,126 +288,68 @@ class MarketServiceSpec extends IOWordSpec {
         }
       }
 
-      "record a normal exit on an absent state so a delayed earlier entry cannot restore a closed position" in {
-        val (stateRepo, disp) = mocks
-        val t                 = Trades.ts
-        val normalExit        = exit.copy(
-          time = t.plusSeconds(10),
-          executions = List(Trades.execution.copy(time = t.plusSeconds(10), transactionId = "11", tradeIds = List("10")))
-        )
-        val delayedEntry = Trades.order.copy(
-          time = t.plusSeconds(5),
-          executions = List(Trades.execution.copy(time = t.plusSeconds(5), transactionId = "10", tradeIds = List("10"))),
-          brokerPosition = long("1.10", List("10"))
-        )
-        val stored = scala.collection.mutable.Map.empty[CurrencyPair, MarketState]
-        when(stateRepo.find(Users.uid, Markets.gbpeur)).thenAnswer(_ => IO.pure(stored.get(Markets.gbpeur)))
-        when(stateRepo.save(any[MarketState])).thenAnswer { inv =>
-          val saved = inv.getArgument[MarketState](0)
-          stored.update(saved.currencyPair, saved)
-          IO.pure(true)
-        }
-
-        val result = for
-          svc <- MarketService.make[IO](stateRepo, disp, Processing.fixed)
-          _   <- svc.processTradeOrderPlacement(normalExit, PendingSettlement.Direct)
-          _   <- svc.processTradeOrderPlacement(delayedEntry, PendingSettlement.Direct)
-        yield stored.get(Markets.gbpeur)
-
-        result.asserting { finalState =>
-          finalState.flatMap(_.currentPosition) mustBe None
-          finalState.flatMap(_.lastPlacement) mustBe Some(PlacementMark.from(normalExit))
-        }
-      }
-
       List(
-        ("a confirmed reopening", long("1.12", List("12")), List("12"), 20L),
-        ("a reopening confirmed later", Some(BrokerPosition.Unknown), List("12"), 20L),
-        ("an increase confirmed later", Some(BrokerPosition.Unknown), List("10", "12"), 0L)
-      ).foreach { (description, firstRead, confirmedIds, openingSecond) =>
-        s"track the correct position age for $description" in {
-          val (stateRepo, disp) = mocks
-          val t                 = Trades.ts
-          val firstBuy          = Trades.order.copy(
-            time = t,
-            executions = List(Trades.execution.copy(time = t, transactionId = "10", tradeIds = List("10"))),
-            brokerPosition = long("1.10", List("10"))
+        (
+          "transaction ID",
+          exit.copy(
+            time = Trades.ts.plusSeconds(10),
+            executions = List(Trades.execution.copy(time = Trades.ts.plusSeconds(10), transactionId = "11"))
+          ),
+          Trades.order.copy(
+            time = Trades.ts.plusSeconds(15),
+            executions = List(Trades.execution.copy(time = Trades.ts.plusSeconds(15), transactionId = "10")),
+            brokerPosition = long("1.10")
           )
-          val delayedExit = exit.copy(
-            time = t.plusSeconds(11),
-            executions = List(Trades.execution.copy(time = t.plusSeconds(11), transactionId = "11", tradeIds = List("10")))
-          )
-          val secondBuy = Trades.order.copy(
-            time = t.plusSeconds(20),
-            executions = List(Trades.execution.copy(time = t.plusSeconds(20), transactionId = "12", tradeIds = List("12"))),
-            brokerPosition = firstRead
-          )
-          val stored = scala.collection.mutable.Map[CurrencyPair, MarketState](Markets.gbpeur -> Markets.state.copy(currentPosition = None))
-          when(stateRepo.find(Users.uid, Markets.gbpeur)).thenAnswer(_ => IO.pure(stored.get(Markets.gbpeur)))
-          when(stateRepo.save(any[MarketState])).thenAnswer { inv =>
-            val saved = inv.getArgument[MarketState](0)
-            stored.update(saved.currencyPair, saved)
-            IO.pure(true)
-          }
-
+        ),
+        (
+          "timestamp",
+          exit.copy(time = Trades.ts.plusSeconds(10), executions = Nil),
+          Trades.order.copy(time = Trades.ts.plusSeconds(5), executions = Nil, brokerPosition = long("1.10"))
+        )
+      ).foreach { case (ordering, normalExit, delayedEntry) =>
+        s"create a flat state on a missing-state exit and ignore an earlier entry ordered by $ordering" in {
+          val disp   = MockActionDispatcher[IO]
           val result = for
-            svc       <- MarketService.make[IO](stateRepo, disp, Processing.fixed)
-            _         <- svc.processTradeOrderPlacement(firstBuy, PendingSettlement.Direct)
-            _         <- svc.processTradeOrderPlacement(secondBuy, PendingSettlement.Direct)
-            _         <- IO.whenA(openingSecond > 0)(svc.processTradeOrderPlacement(delayedExit, PendingSettlement.Direct))
-            confirmed <- svc.reconcileEntryPrice(
-              stored(Markets.gbpeur),
-              BrokerPosition.Open(TradeOrder.Position.Buy, BigDecimal("1.12"), confirmedIds)
-            )
-          yield confirmed
+            (store, repo) <- InMemoryMarketStateRepository.make()
+            svc           <- MarketService.make[IO](repo, disp, Processing.fixed)
+            _             <- svc.processTradeOrderPlacement(normalExit, PendingSettlement.Direct)
+            _             <- svc.processTradeOrderPlacement(delayedEntry, PendingSettlement.Direct)
+            finalState    <- store.get.map(_.get((Users.uid, Markets.gbpeur)))
+          yield finalState
 
           result.asserting { finalState =>
-            finalState.currentPosition mustBe Some(
-              PositionState(TradeOrder.Position.Buy, t.plusSeconds(openingSecond), Some(BigDecimal("1.12")), Some(confirmedIds))
-            )
-            finalState.lastPlacement mustBe Some(PlacementMark(t.plusSeconds(20), Some(12L)))
-            val ageCheck = currexx.core.trade.Rule.findTriggeredAction(
-              List(currexx.core.trade.Rule(TradeAction.ClosePosition, currexx.core.trade.Rule.Condition.PositionOpenFor(15.seconds))),
-              finalState.copy(lastUpdatedAt = t.plusSeconds(21)),
-              MarketProfile()
-            )
-            ageCheck mustBe Option.when(openingSecond == 0)(TradeAction.ClosePosition)
+            finalState.flatMap(_.currentPosition) mustBe None
+            finalState.flatMap(_.lastPlacement) mustBe Some(PlacementMark.from(normalExit))
+            disp.submittedActions mustBe empty
           }
         }
       }
 
       "keep a reversal position when a delayed earlier entry placement arrives" in {
-        val (stateRepo, disp) = mocks
-        val t                 = Trades.ts
-        val reversalSell      = Trades.order.copy(
+        val disp         = MockActionDispatcher[IO]
+        val t            = Trades.ts
+        val reversalSell = Trades.order.copy(
           order = TradeOrder.Enter(TradeOrder.Position.Sell, Markets.gbpeur, BigDecimal("1.20"), BigDecimal("0.1")),
           time = t.plusSeconds(20),
-          executions = List(Trades.execution.copy(time = t.plusSeconds(20), transactionId = "20", tradeIds = List("20"))),
-          brokerPosition = short("1.20", List("20"))
+          executions = List(Trades.execution.copy(time = t.plusSeconds(20), transactionId = "20")),
+          brokerPosition = short("1.20")
         )
         val delayedBuy = Trades.order.copy(
           time = t.plusSeconds(2),
-          executions = List(Trades.execution.copy(time = t.plusSeconds(2), transactionId = "2", tradeIds = List("2"))),
-          brokerPosition = long("1.10", List("2"))
+          executions = List(Trades.execution.copy(time = t.plusSeconds(2), transactionId = "2")),
+          brokerPosition = long("1.10")
         )
-        val stored = scala.collection.mutable.Map[CurrencyPair, MarketState](Markets.gbpeur -> Markets.state.copy(currentPosition = None))
-        when(stateRepo.find(Users.uid, Markets.gbpeur)).thenAnswer(_ => IO.pure(stored.get(Markets.gbpeur)))
-        when(stateRepo.save(any[MarketState])).thenAnswer { inv =>
-          val saved = inv.getArgument[MarketState](0)
-          stored.update(saved.currencyPair, saved)
-          IO.pure(true)
-        }
 
         val result = for
-          svc <- MarketService.make[IO](stateRepo, disp, Processing.fixed)
-          _   <- svc.processTradeOrderPlacement(reversalSell, PendingSettlement.Direct)
-          _   <- svc.processTradeOrderPlacement(delayedBuy, PendingSettlement.Direct)
-        yield stored(Markets.gbpeur)
+          (store, repo) <- InMemoryMarketStateRepository.make(Markets.state.copy(currentPosition = None))
+          svc           <- MarketService.make[IO](repo, disp, Processing.fixed)
+          _             <- svc.processTradeOrderPlacement(reversalSell, PendingSettlement.Direct)
+          _             <- svc.processTradeOrderPlacement(delayedBuy, PendingSettlement.Direct)
+          finalState    <- store.get.map(_((Users.uid, Markets.gbpeur)))
+        yield finalState
 
         result.asserting { finalState =>
-          finalState.currentPosition mustBe Some(
-            PositionState(TradeOrder.Position.Sell, t.plusSeconds(20), Some(BigDecimal("1.20")), Some(List("20")))
-          )
+          finalState.currentPosition mustBe Some(PositionState(TradeOrder.Position.Sell, t.plusSeconds(20), Some(BigDecimal("1.20"))))
           finalState.lastPlacement mustBe Some(PlacementMark(t.plusSeconds(20), Some(20L)))
         }
       }
@@ -458,7 +366,7 @@ class MarketServiceSpec extends IOWordSpec {
           lastPlacement = Some(PlacementMark(fridayEntry, Some(43L)))
         )
         when(stateRepo.find(Users.uid, Markets.gbpeur)).thenReturnSome(shiftedState)
-        when(stateRepo.save(any[MarketState])).thenReturnIO(true)
+        acceptSaves(stateRepo)
 
         val result = for
           svc <- MarketService.make[IO](stateRepo, disp, Processing.fixed)
@@ -468,23 +376,6 @@ class MarketServiceSpec extends IOWordSpec {
         result.asserting { _ =>
           verify(stateRepo).save(shiftedState.copy(currentPosition = None, lastPlacement = Some(PlacementMark.from(mondayExit))))
           succeed
-        }
-      }
-
-      "create a flat market state when a close placement arrives for a missing state" in {
-        val (stateRepo, disp) = mocks
-        when(stateRepo.find(Users.uid, Markets.gbpeur)).thenReturnNone
-        when(stateRepo.save(any[MarketState])).thenReturnIO(true)
-
-        val result = for
-          svc <- MarketService.make[IO](stateRepo, disp, Processing.fixed)
-          _   <- svc.processTradeOrderPlacement(exit, PendingSettlement.Direct)
-        yield ()
-
-        result.asserting { _ =>
-          verify(stateRepo).find(Users.uid, Markets.gbpeur)
-          verify(stateRepo).save(MarketState.initial(Users.uid, Markets.gbpeur, Markets.ts).copy(lastPlacement = Some(exitMark)))
-          disp.submittedActions mustBe empty
         }
       }
 
@@ -505,28 +396,28 @@ class MarketServiceSpec extends IOWordSpec {
         }
       }
 
-      val filled     = Trades.order.copy(executions = execution, brokerPosition = long("1.15", List("43")))
+      val filled     = Trades.order.copy(executions = execution, brokerPosition = long("1.15"))
       val filledMark = PlacementMark.from(filled)
-      val bought     = Some(PositionState(TradeOrder.Position.Buy, filledAt, Some(BigDecimal("1.15")), Some(List("43"))))
+      val bought     = Some(PositionState(TradeOrder.Position.Buy, filledAt, Some(BigDecimal("1.15"))))
 
       List[(String, TradeOrderPlacement, Option[PositionState], TradeAction, Option[PositionState], PlacementMark)](
-        ("an entry that changes the position", filled, shortAt("1.10", Some(List("40"))), TradeAction.FlipToLong, bought, filledMark),
+        ("an entry that changes the position", filled, shortAt("1.10"), TradeAction.FlipToLong, bought, filledMark),
         (
           "an entry that leaves the position as it was",
           filled,
-          longAt("1.15", Some(List("43"))),
+          longAt("1.15"),
           TradeAction.FlipToLong,
-          longAt("1.15", Some(List("43"))),
+          longAt("1.15"),
           filledMark
         ),
-        ("an exit that clears the position", exit, longAt("1.15", Some(List("43"))), TradeAction.ClosePosition, None, exitMark),
+        ("an exit that clears the position", exit, longAt("1.15"), TradeAction.ClosePosition, None, exitMark),
         ("an exit that finds the position already cleared", exit, None, TradeAction.ClosePosition, None, exitMark)
       ).foreach { case (description, placement, current, action, expected, mark) =>
         s"settle the pending order in the write that applies $description made for it" in {
           val (stateRepo, disp) = mocks
           val state             = Markets.state.copy(currentPosition = current, pendingOrder = Some(pending(action)))
           when(stateRepo.find(any[UserId], any[CurrencyPair])).thenReturnSome(state)
-          when(stateRepo.save(any[MarketState])).thenReturnIO(true)
+          acceptSaves(stateRepo)
 
           val result = for
             svc <- MarketService.make[IO](stateRepo, disp, Processing.fixed)
@@ -563,9 +454,9 @@ class MarketServiceSpec extends IOWordSpec {
         s"keep the pending order when applying $description" in {
           val (stateRepo, disp) = mocks
           val state             =
-            Markets.state.copy(currentPosition = shortAt("1.10", Some(List("40"))), pendingOrder = Some(pending(TradeAction.ClosePosition)))
+            Markets.state.copy(currentPosition = shortAt("1.10"), pendingOrder = Some(pending(TradeAction.ClosePosition)))
           when(stateRepo.find(any[UserId], any[CurrencyPair])).thenReturnSome(state)
-          when(stateRepo.save(any[MarketState])).thenReturnIO(true)
+          acceptSaves(stateRepo)
 
           val result = for
             svc <- MarketService.make[IO](stateRepo, disp, Processing.fixed)
@@ -584,8 +475,9 @@ class MarketServiceSpec extends IOWordSpec {
         val (stateRepo, disp) = mocks
         val read              = Markets.state.copy(version = Some(1))
         val latest            = Markets.state.copy(version = Some(2), pendingOrder = Some(pending(TradeAction.ClosePosition)))
+        val updated           = latest.copy(currentPosition = None, lastPlacement = Some(exitMark))
         when(stateRepo.find(any[UserId], any[CurrencyPair])).thenReturn(IO.pure(Some(read)), IO.pure(Some(latest)))
-        when(stateRepo.save(any[MarketState])).thenReturn(IO.pure(false), IO.pure(true))
+        when(stateRepo.save(any[MarketState])).thenReturn(IO.pure(None), IO.pure(Some(updated)))
 
         val result = for
           svc <- MarketService.make[IO](stateRepo, disp, Processing.fixed)
@@ -604,7 +496,7 @@ class MarketServiceSpec extends IOWordSpec {
       "store the order on the state and start its retries" in {
         val (stateRepo, disp) = mocks
         when(stateRepo.find(any[UserId], any[CurrencyPair])).thenReturnSome(Markets.state)
-        when(stateRepo.save(any[MarketState])).thenReturnIO(true)
+        acceptSaves(stateRepo)
 
         val result = for
           svc <- MarketService.make[IO](stateRepo, disp, Processing.fixed)
@@ -620,7 +512,7 @@ class MarketServiceSpec extends IOWordSpec {
       "create the state for a pair that has none yet" in {
         val (stateRepo, disp) = mocks
         when(stateRepo.find(any[UserId], any[CurrencyPair])).thenReturnNone
-        when(stateRepo.save(any[MarketState])).thenReturnIO(true)
+        acceptSaves(stateRepo)
 
         val result = for
           svc <- MarketService.make[IO](stateRepo, disp, Processing.fixed)
@@ -639,7 +531,7 @@ class MarketServiceSpec extends IOWordSpec {
         val precise           = pending(TradeAction.ClosePosition).at(requestedAt.plusNanos(123456789))
         val stored            = precise.at(requestedAt.plusMillis(123))
         when(stateRepo.find(any[UserId], any[CurrencyPair])).thenReturnSome(Markets.state)
-        when(stateRepo.save(any[MarketState])).thenReturnIO(true)
+        acceptSaves(stateRepo)
 
         val result = for
           svc <- MarketService.make[IO](stateRepo, disp, Processing.fixed)
@@ -722,7 +614,7 @@ class MarketServiceSpec extends IOWordSpec {
           val held              = signalling.copy(pendingOrder = Some(heldOrder))
           val replacement       = requested.at(requestedAt.plusSeconds(300))
           when(stateRepo.find(any[UserId], any[CurrencyPair])).thenReturnSome(held)
-          when(stateRepo.save(any[MarketState])).thenReturnIO(true)
+          acceptSaves(stateRepo)
 
           val result = for
             svc <- MarketService.make[IO](stateRepo, disp, Processing.fixed)
@@ -740,7 +632,7 @@ class MarketServiceSpec extends IOWordSpec {
         s"store ${action.print} while the state has the candle and the configuration that signalled it" in {
           val (stateRepo, disp) = mocks
           when(stateRepo.find(any[UserId], any[CurrencyPair])).thenReturnSome(signalling)
-          when(stateRepo.save(any[MarketState])).thenReturnIO(true)
+          acceptSaves(stateRepo)
 
           val result = for
             svc <- MarketService.make[IO](stateRepo, disp, Processing.fixed)
@@ -779,7 +671,7 @@ class MarketServiceSpec extends IOWordSpec {
         s"store only the exit of a flip when the state $description" in {
           val (stateRepo, disp) = mocks
           when(stateRepo.find(any[UserId], any[CurrencyPair])).thenReturnSome(current)
-          when(stateRepo.save(any[MarketState])).thenReturnIO(true)
+          acceptSaves(stateRepo)
 
           val result = for
             svc <- MarketService.make[IO](stateRepo, disp, Processing.fixed)
@@ -799,7 +691,7 @@ class MarketServiceSpec extends IOWordSpec {
         val (stateRepo, disp) = mocks
         val held              = Markets.state.copy(pendingOrder = Some(pending(TradeAction.OpenLong)))
         when(stateRepo.find(any[UserId], any[CurrencyPair])).thenReturnSome(held)
-        when(stateRepo.save(any[MarketState])).thenReturnIO(true)
+        acceptSaves(stateRepo)
 
         val result = for
           svc <- MarketService.make[IO](stateRepo, disp, Processing.fixed)
@@ -840,7 +732,7 @@ class MarketServiceSpec extends IOWordSpec {
         val entry             = pending(TradeAction.OpenLong)
         val held              = Markets.state.copy(pendingOrder = Some(entry))
         when(stateRepo.find(Users.uid, Markets.gbpeur)).thenReturnSome(held)
-        when(stateRepo.save(any[MarketState])).thenReturnIO(true)
+        acceptSaves(stateRepo)
 
         val result = for
           svc <- MarketService.make[IO](stateRepo, disp, Processing.fixed)
@@ -876,7 +768,7 @@ class MarketServiceSpec extends IOWordSpec {
         val (stateRepo, disp) = mocks
         val flipping          = Markets.state.copy(pendingOrder = Some(pending(TradeAction.FlipToShort)))
         when(stateRepo.find(any[UserId], any[CurrencyPair])).thenReturnSome(flipping)
-        when(stateRepo.save(any[MarketState])).thenReturnIO(true)
+        acceptSaves(stateRepo)
 
         val result = for
           svc <- MarketService.make[IO](stateRepo, disp, Processing.fixed)
@@ -893,7 +785,7 @@ class MarketServiceSpec extends IOWordSpec {
         val (stateRepo, disp) = mocks
         val entering          = Markets.state.copy(pendingOrder = Some(pending(TradeAction.OpenLong)))
         when(stateRepo.find(any[UserId], any[CurrencyPair])).thenReturnSome(entering)
-        when(stateRepo.save(any[MarketState])).thenReturnIO(true)
+        acceptSaves(stateRepo)
 
         val result = for
           svc <- MarketService.make[IO](stateRepo, disp, Processing.fixed)
@@ -953,12 +845,13 @@ class MarketServiceSpec extends IOWordSpec {
         configRevision = Some(0L),
         sources = Processing.sources
       )
-      val price    = BigDecimal("1.1002")
-      val repaired = unpriced.copy(currentPosition = Some(PositionState(TradeOrder.Position.Buy, Markets.ts, Some(price))))
+      val price     = BigDecimal("1.1002")
+      val repaired  = unpriced.copy(currentPosition = Some(PositionState(TradeOrder.Position.Buy, Markets.ts, Some(price))))
+      val persisted = repaired.copy(lastUpdatedAt = Markets.ts.plusSeconds(5), version = Some(2L))
 
       "save the broker's entry price against the state read before the broker" in {
         val (stateRepo, disp) = mocks
-        when(stateRepo.save(any[MarketState])).thenReturnIO(true)
+        when(stateRepo.save(any[MarketState])).thenReturnSome(persisted)
 
         val result = for
           svc   <- MarketService.make[IO](stateRepo, disp, Processing.fixed)
@@ -969,42 +862,19 @@ class MarketServiceSpec extends IOWordSpec {
           verify(stateRepo).save(repaired)
           verifyNoMoreInteractions(stateRepo)
           disp.submittedActions mustBe empty
-          res mustBe repaired
-        }
-      }
-
-      "replace incomplete execution trade IDs with the complete broker trade list while preserving openedAt" in {
-        val (stateRepo, disp) = mocks
-        val openedAt          = Markets.ts.minusSeconds(18)
-        val incomplete        = unpriced.copy(
-          currentPosition = Some(PositionState(TradeOrder.Position.Buy, openedAt, None, Some(List("20"))))
-        )
-        val expected = incomplete.copy(
-          currentPosition = Some(PositionState(TradeOrder.Position.Buy, openedAt, Some(price), Some(List("2", "20"))))
-        )
-        when(stateRepo.save(any[MarketState])).thenReturnIO(true)
-
-        val result = for
-          svc   <- MarketService.make[IO](stateRepo, disp, Processing.fixed)
-          state <- svc.reconcileEntryPrice(incomplete, BrokerPosition.Open(TradeOrder.Position.Buy, price, List("2", "20")))
-        yield state
-
-        result.asserting { res =>
-          verify(stateRepo).save(expected)
-          verifyNoMoreInteractions(stateRepo)
-          res mustBe expected
+          res mustBe persisted
         }
       }
 
       "repair a missing price without loading or validating strategy configuration" in {
         val (stateRepo, disp) = mocks
-        when(stateRepo.save(any[MarketState])).thenReturnIO(true)
+        when(stateRepo.save(any[MarketState])).thenReturnSome(persisted)
         val invalid = Processing.runtime(_ => IO.raiseError(new IllegalStateException("invalid strategy")))
         (for
           service <- MarketService.make[IO](stateRepo, disp, invalid)
           result  <- service.reconcileEntryPrice(unpriced, BrokerPosition.Open(TradeOrder.Position.Buy, price))
         yield result).asserting { result =>
-          result mustBe repaired
+          result mustBe persisted
           verify(stateRepo).save(repaired)
           verifyNoMoreInteractions(stateRepo)
           disp.submittedActions mustBe empty
@@ -1047,7 +917,7 @@ class MarketServiceSpec extends IOWordSpec {
       ).foreach { case (description, latest) =>
         s"discard the broker's price when the position was $description while it was being read" in {
           val (stateRepo, disp) = mocks
-          when(stateRepo.save(any[MarketState])).thenReturnIO(false)
+          when(stateRepo.save(any[MarketState])).thenReturnNone
           when(stateRepo.find(any[UserId], any[CurrencyPair])).thenReturnSome(latest)
 
           val result = for
@@ -1095,7 +965,7 @@ class MarketServiceSpec extends IOWordSpec {
           Processing.fixed.load(Users.uid),
           Processing.fixed.load(Users.uid).map(_.copy(revision = 1L))
         )
-        when(states.save(any[MarketState])).thenReturnIO(false)
+        when(states.save(any[MarketState])).thenReturnNone
         val dispatcher = MockActionDispatcher[IO]
         (for
           service <- MarketService.make[IO](states, dispatcher, runtime)
@@ -1108,44 +978,46 @@ class MarketServiceSpec extends IOWordSpec {
         }
       }
 
-      "save the updated state and evaluate rules when the profile changes" in {
+      "save the updated state and return it for evaluation when the profile changes" in {
         val signal            = Signals.trend(Direction.Downward)
         val (stateRepo, disp) = mocks
+        val expected          = configuredState.copy(
+          profile = MarketProfileUpdater.update(configuredState.profile, signal),
+          previousProfile = Some(configuredState.profile),
+          lastCandleTime = Some(signal.time),
+          lastTimeStateCandle = Some(signal.time)
+        )
+        val persisted = expected.copy(lastUpdatedAt = Markets.ts.plusSeconds(7), version = Some(4L))
         when(stateRepo.find(any[UserId], any[CurrencyPair])).thenReturnSome(configuredState)
-        when(stateRepo.save(any[MarketState])).thenReturnIO(true)
+        when(stateRepo.save(any[MarketState])).thenReturnSome(persisted)
 
         val result = for
-          svc <- MarketService.make[IO](stateRepo, disp, Processing.fixed)
-          _   <- svc.processSignals(Users.uid, Markets.gbpeur, Processing.batch(List(signal)))
-        yield ()
+          svc   <- MarketService.make[IO](stateRepo, disp, Processing.fixed)
+          state <- svc.processSignals(Users.uid, Markets.gbpeur, Processing.batch(List(signal)))
+        yield state
 
-        result.asserting { _ =>
+        result.asserting { state =>
           verify(stateRepo).find(Users.uid, Markets.gbpeur)
-          verify(stateRepo).save(
-            configuredState.copy(
-              profile = MarketProfileUpdater.update(configuredState.profile, signal),
-              previousProfile = Some(configuredState.profile),
-              lastCandleTime = Some(signal.time),
-              lastTimeStateCandle = Some(signal.time)
-            )
-          )
-          disp.submittedActions mustBe List(Action.ProcessMarketStateUpdate(Users.uid, Markets.gbpeur, Some(signal.time), Some(0L)))
+          verify(stateRepo).save(expected)
+          state mustBe Some(persisted)
+          disp.submittedActions mustBe empty
         }
       }
 
-      "save the candle watermark without evaluating rules when the profile is unchanged" in {
+      "save the candle watermark without returning a state when the profile is unchanged" in {
         val signal            = Signals.trend(Direction.Upward)
         val (stateRepo, disp) = mocks
         when(stateRepo.find(any[UserId], any[CurrencyPair])).thenReturnSome(configuredState)
-        when(stateRepo.save(any[MarketState])).thenReturnIO(true)
+        acceptSaves(stateRepo)
 
         val result = for
-          svc <- MarketService.make[IO](stateRepo, disp, Processing.fixed)
-          _   <- svc.processSignals(Users.uid, Markets.gbpeur, Processing.batch(List(signal)))
-        yield ()
+          svc   <- MarketService.make[IO](stateRepo, disp, Processing.fixed)
+          state <- svc.processSignals(Users.uid, Markets.gbpeur, Processing.batch(List(signal)))
+        yield state
 
-        result.asserting { _ =>
+        result.asserting { state =>
           verify(stateRepo).save(configuredState.copy(lastCandleTime = Some(signal.time), lastTimeStateCandle = Some(signal.time)))
+          state mustBe None
           disp.submittedActions mustBe empty
         }
       }
@@ -1157,17 +1029,19 @@ class MarketServiceSpec extends IOWordSpec {
 
         val result = for
           svc <- MarketService.make[IO](stateRepo, disp, Processing.fixed)
-          _   <- svc.processSignals(
+          r1  <- svc.processSignals(
             Users.uid,
             Markets.gbpeur,
             Processing.batch(List(Signals.trend(Direction.Downward, time = candleTime.minus(1.hour))))
           )
-          _ <- svc.processSignals(Users.uid, Markets.gbpeur, Processing.batch(List(Signals.trend(Direction.Downward, time = candleTime))))
-        yield ()
+          r2 <- svc.processSignals(Users.uid, Markets.gbpeur, Processing.batch(List(Signals.trend(Direction.Downward, time = candleTime))))
+        yield (r1, r2)
 
-        result.asserting { _ =>
+        result.asserting { (r1, r2) =>
           verify(stateRepo, times(2)).find(Users.uid, Markets.gbpeur)
           verifyNoMoreInteractions(stateRepo)
+          r1 mustBe None
+          r2 mustBe None
           disp.submittedActions mustBe empty
         }
       }
@@ -1175,29 +1049,30 @@ class MarketServiceSpec extends IOWordSpec {
       "create the state when it does not exist yet" in {
         val signal            = Signals.trend(Direction.Downward)
         val (stateRepo, disp) = mocks
+        val expected          = MarketState
+          .initial(Users.uid, Markets.gbpeur, Markets.ts)
+          .copy(
+            profile = MarketProfileUpdater.update(MarketProfile(), signal),
+            previousProfile = Some(MarketProfile()),
+            configRevision = Some(0L),
+            sources = Processing.sources,
+            interval = Some(Interval.H1),
+            lastCandleTime = Some(signal.time),
+            lastTimeStateCandle = Some(signal.time)
+          )
+        val persisted = expected.copy(lastUpdatedAt = Markets.ts.plusSeconds(3), version = Some(1L))
         when(stateRepo.find(any[UserId], any[CurrencyPair])).thenReturnNone
-        when(stateRepo.save(any[MarketState])).thenReturnIO(true)
+        when(stateRepo.save(any[MarketState])).thenReturnSome(persisted)
 
         val result = for
-          svc <- MarketService.make[IO](stateRepo, disp, Processing.fixed)
-          _   <- svc.processSignals(Users.uid, Markets.gbpeur, Processing.batch(List(signal)))
-        yield ()
+          svc   <- MarketService.make[IO](stateRepo, disp, Processing.fixed)
+          state <- svc.processSignals(Users.uid, Markets.gbpeur, Processing.batch(List(signal)))
+        yield state
 
-        result.asserting { _ =>
-          verify(stateRepo).save(
-            MarketState
-              .initial(Users.uid, Markets.gbpeur, Markets.ts)
-              .copy(
-                profile = MarketProfileUpdater.update(MarketProfile(), signal),
-                previousProfile = Some(MarketProfile()),
-                configRevision = Some(0L),
-                sources = Processing.sources,
-                interval = Some(Interval.H1),
-                lastCandleTime = Some(signal.time),
-                lastTimeStateCandle = Some(signal.time)
-              )
-          )
-          disp.submittedActions mustBe List(Action.ProcessMarketStateUpdate(Users.uid, Markets.gbpeur, Some(signal.time), Some(0L)))
+        result.asserting { state =>
+          verify(stateRepo).save(expected)
+          state mustBe Some(persisted)
+          disp.submittedActions mustBe empty
         }
       }
 
@@ -1209,17 +1084,24 @@ class MarketServiceSpec extends IOWordSpec {
             profile = MarketProfileUpdater.update(configuredState.profile, Signals.trend(Direction.Downward, time = olderTime)),
             version = Some(1)
           )
-        val signal = Signals.make(Users.uid, candleTime, Markets.gbpeur, Condition.ValueUpdated(ValueRole.Price, BigDecimal("1.25")))
+        val signal   = Signals.make(Users.uid, candleTime, Markets.gbpeur, Condition.ValueUpdated(ValueRole.Price, BigDecimal("1.25")))
+        val expected = committed.copy(
+          profile = MarketProfileUpdater.update(committed.profile, signal),
+          previousProfile = Some(committed.profile),
+          lastCandleTime = Some(candleTime),
+          lastTimeStateCandle = Some(candleTime)
+        )
+        val persisted         = expected.copy(lastUpdatedAt = Markets.ts.plusSeconds(9), version = Some(2L))
         val (stateRepo, disp) = mocks
         when(stateRepo.find(any[UserId], any[CurrencyPair])).thenReturn(IO.pure(Some(configuredState)), IO.pure(Some(committed)))
-        when(stateRepo.save(any[MarketState])).thenReturn(IO.pure(false), IO.pure(true))
+        when(stateRepo.save(any[MarketState])).thenReturn(IO.pure(None), IO.pure(Some(persisted)))
 
         val result = for
-          svc <- MarketService.make[IO](stateRepo, disp, Processing.fixed)
-          _   <- svc.processSignals(Users.uid, Markets.gbpeur, Processing.batch(List(signal)))
-        yield ()
+          svc   <- MarketService.make[IO](stateRepo, disp, Processing.fixed)
+          state <- svc.processSignals(Users.uid, Markets.gbpeur, Processing.batch(List(signal)))
+        yield state
 
-        result.asserting { _ =>
+        result.asserting { state =>
           verify(stateRepo).save(
             configuredState.copy(
               profile = MarketProfileUpdater.update(configuredState.profile, signal),
@@ -1228,22 +1110,16 @@ class MarketServiceSpec extends IOWordSpec {
               lastTimeStateCandle = Some(candleTime)
             )
           )
-          verify(stateRepo).save(
-            committed.copy(
-              profile = MarketProfileUpdater.update(committed.profile, signal),
-              previousProfile = Some(committed.profile),
-              lastCandleTime = Some(candleTime),
-              lastTimeStateCandle = Some(candleTime)
-            )
-          )
-          disp.submittedActions mustBe List(Action.ProcessMarketStateUpdate(Users.uid, Markets.gbpeur, Some(candleTime), Some(0L)))
+          verify(stateRepo).save(expected)
+          state mustBe Some(persisted)
+          disp.submittedActions mustBe empty
         }
       }
 
       "stop after a bounded number of conflicting attempts" in {
         val (stateRepo, disp) = mocks
         when(stateRepo.find(any[UserId], any[CurrencyPair])).thenReturnSome(configuredState)
-        when(stateRepo.save(any[MarketState])).thenReturnIO(false)
+        when(stateRepo.save(any[MarketState])).thenReturnNone
 
         val result = for
           svc <- MarketService.make[IO](stateRepo, disp, Processing.fixed)
@@ -1287,24 +1163,20 @@ class MarketServiceSpec extends IOWordSpec {
       }
 
       "warn once with the true reason when readings are withdrawn for zero volume vs a short candle window" in {
-        val underlying        = summon[Logger[IO]]
-        val (stateRepo, disp) = mocks
-        val regime            = Indicator.VolatilityRegimeDetection(13, ValueTransformation.SMA(30))
-        val cmf               = Indicator.ValueTracking(ValueRole.Momentum, ValueSource.Close, ValueTransformation.CMF(20))
-        val regimeId          = regime.resolvedId.get
-        val cmfId             = cmf.resolvedId.get
-        val composite         = Indicator.compositeAllOf(regime, cmf)
-        val sources           = Map(regimeId -> regime, cmfId -> cmf)
-        val runtime           = Processing.signals(_ => IO.pure(currexx.core.settings.SignalSettings(List(composite))))
-        val initial           = Markets.state.copy(configRevision = Some(0L), interval = Some(Interval.H1), sources = sources)
+        val underlying = summon[Logger[IO]]
+        val disp       = MockActionDispatcher[IO]
+        val regime     = Indicator.VolatilityRegimeDetection(13, ValueTransformation.SMA(30))
+        val cmf        = Indicator.ValueTracking(ValueRole.Momentum, ValueSource.Close, ValueTransformation.CMF(20))
+        val regimeId   = regime.resolvedId.get
+        val cmfId      = cmf.resolvedId.get
+        val composite  = Indicator.compositeAllOf(regime, cmf)
+        val sources    = Map(regimeId -> regime, cmfId -> cmf)
+        val runtime    = Processing.signals(_ => IO.pure(currexx.core.settings.SignalSettings(List(composite))))
+        val initial    = Markets.state.copy(configRevision = Some(0L), interval = Some(Interval.H1), sources = sources)
 
         (for
-          stateRef <- Ref.of[IO, MarketState](initial)
-          warnings <- Ref.of[IO, List[String]](Nil)
-          _ = when(stateRepo.find(Users.uid, Markets.gbpeur)).thenAnswer(_ => stateRef.get.map(Some(_)))
-          _ = when(stateRepo.save(any[MarketState])).thenAnswer { call =>
-            stateRef.set(call.getArgument[MarketState](0)).as(true)
-          }
+          (_, stateRepo) <- InMemoryMarketStateRepository.make(initial)
+          warnings       <- Ref.of[IO, List[String]](Nil)
           logger = new Logger[IO]:
             export underlying.{debug, error, info, trace}
             def warn(message: => String): IO[Unit]               = warnings.update(_ :+ message)
@@ -1372,7 +1244,7 @@ class MarketServiceSpec extends IOWordSpec {
       "advance only the time cursor for empty batches without evaluating rules" in {
         val (stateRepo, disp) = mocks
         when(stateRepo.find(any[UserId], any[CurrencyPair])).thenReturnSome(configuredState)
-        when(stateRepo.save(any[MarketState])).thenReturnIO(true)
+        acceptSaves(stateRepo)
         val result = for
           svc <- MarketService.make[IO](stateRepo, disp, Processing.fixed)
           _   <- svc.processSignals(Users.uid, Markets.gbpeur, Processing.batch(Nil))
@@ -1389,7 +1261,7 @@ class MarketServiceSpec extends IOWordSpec {
         ("a pending close", pending(TradeAction.ClosePosition)),
         ("a pending flip", pending(TradeAction.FlipToShort))
       ).foreach { case (description, blockingOrder) =>
-        s"suppress rule evaluation dispatch while $description blocks evaluation" in {
+        s"suppress rule evaluation while $description blocks evaluation" in {
           val (stateRepo, disp) = mocks
           val blocked           = configuredState.copy(
             lastCandleTime = Some(candleTime),
@@ -1397,15 +1269,16 @@ class MarketServiceSpec extends IOWordSpec {
             pendingOrder = Some(blockingOrder)
           )
           when(stateRepo.find(any[UserId], any[CurrencyPair])).thenReturnSome(blocked)
-          when(stateRepo.save(any[MarketState])).thenReturnIO(true)
+          acceptSaves(stateRepo)
 
           val result = for
-            svc <- MarketService.make[IO](stateRepo, disp, Processing.fixed)
-            _   <- svc.processSignals(Users.uid, Markets.gbpeur, Processing.batch(List(Signals.trend(Direction.Downward))))
-          yield ()
+            svc   <- MarketService.make[IO](stateRepo, disp, Processing.fixed)
+            state <- svc.processSignals(Users.uid, Markets.gbpeur, Processing.batch(List(Signals.trend(Direction.Downward))))
+          yield state
 
-          result.asserting { _ =>
+          result.asserting { state =>
             verify(stateRepo).save(any[MarketState])
+            state mustBe None
             disp.submittedActions mustBe empty
           }
         }
@@ -1419,7 +1292,7 @@ class MarketServiceSpec extends IOWordSpec {
       "shift the state when the gap between the latest two candles is greater than two intervals" in {
         val (stateRepo, disp) = mocks
         when(stateRepo.find(any[UserId], any[CurrencyPair])).thenReturnSome(configuredState)
-        when(stateRepo.save(any[MarketState])).thenReturnIO(true)
+        acceptSaves(stateRepo)
 
         val result = for
           svc <- MarketService.make[IO](stateRepo, disp, Processing.fixed)
@@ -1445,7 +1318,7 @@ class MarketServiceSpec extends IOWordSpec {
       "only record the candle when there is no significant gap" in {
         val (stateRepo, disp) = mocks
         when(stateRepo.find(any[UserId], any[CurrencyPair])).thenReturnSome(configuredState)
-        when(stateRepo.save(any[MarketState])).thenReturnIO(true)
+        acceptSaves(stateRepo)
 
         val result = for
           svc <- MarketService.make[IO](stateRepo, disp, Processing.fixed)
@@ -1505,4 +1378,9 @@ class MarketServiceSpec extends IOWordSpec {
 
   def mocks: (MarketStateRepository[IO], MockActionDispatcher[IO]) =
     (mock[MarketStateRepository[IO]], MockActionDispatcher[IO])
+
+  private def acceptSaves(repo: MarketStateRepository[IO]): Unit =
+    val _ = when(repo.save(any[MarketState])).thenAnswer { call =>
+      IO.pure(Some(call.getArgument[MarketState](0)))
+    }
 }

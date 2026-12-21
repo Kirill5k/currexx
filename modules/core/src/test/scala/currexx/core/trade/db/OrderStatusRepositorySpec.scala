@@ -63,6 +63,20 @@ class OrderStatusRepositorySpec extends MongoSpec {
 
         result.map(_ mustBe (List(Some(BigDecimal("1.3")), None), 2))
       }
+
+      "ignore duplicate saves when retrying an order status write" in withEmbeddedMongoDb { db =>
+        val filled = Trades.order.copy(executions = List(Trades.execution))
+        val result = for
+          repo  <- OrderStatusRepository.make(db)
+          _     <- repo.save(filled, OrderPlacementStatus.Success)
+          _     <- repo.save(filled, OrderPlacementStatus.Success)
+          _     <- repo.save(Trades.order, OrderPlacementStatus.Success)
+          _     <- repo.save(Trades.order, OrderPlacementStatus.Success)
+          stats <- repo.getStatistics(Users.uid, emptySearchParams)
+        yield stats.totalOrders
+
+        result.map(_ mustBe 2)
+      }
     }
 
     "getStatistics" should {

@@ -1,7 +1,7 @@
 package currexx.core.trade
 
 import currexx.core.fixtures.Markets.*
-import currexx.core.market.{MarketProfile, MarketState, MomentumZone, PositionState, Reading, UnconfirmedFill}
+import currexx.core.market.{MarketProfile, MarketState, MomentumZone, PositionState, Reading}
 import currexx.core.trade.Rule.Condition
 import currexx.domain.market.TradeOrder
 import currexx.domain.signal.{Boundary, Direction, IndicatorId, ValueRole, VolatilityRegime}
@@ -55,19 +55,6 @@ class TradeStrategySpec extends AnyWordSpec with Matchers {
       Rule
         .findTriggeredAction(List(Rule(TradeAction.ClosePosition, condition)), current, current.previousProfile.getOrElse(MarketProfile()))
         .nonEmpty
-
-    "defer only time conditions that depend on whether the position reopened" in {
-      val current = positionOpenForState.copy(
-        currentPosition =
-          positionOpenForState.currentPosition.map(_.copy(unconfirmedFill = Some(UnconfirmedFill(ts.minusSeconds(5), List("12"))))),
-        lastUpdatedAt = ts
-      )
-      val age = Condition.PositionOpenFor(60.seconds)
-      firesReady(age, current) mustBe false
-      firesReady(Condition.Not(age), current) mustBe false
-      firesReady(Condition.anyOf(age, Condition.positionIsBuy), current) mustBe true
-      firesReady(Condition.PositionOpenFor(5.seconds), current) mustBe true
-    }
 
     "keep a negated zone unknown without disabling an independent price stop" in {
       val price   = IndicatorId.forValue(ValueRole.Price)

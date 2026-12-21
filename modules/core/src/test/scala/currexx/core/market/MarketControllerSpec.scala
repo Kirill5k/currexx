@@ -66,11 +66,8 @@ class MarketControllerSpec extends HttpRoutesWordSpec {
         val svc         = mock[MarketService[IO]]
         val requestedAt = Markets.ts.plusSeconds(30)
         val pending     = PendingOrder.Close(requestedAt, Trades.account, ExitGuard(NonEmptyList.one("43"), Some(BigDecimal("1.23"))))
-        val gbpeur      = Markets.state.copy(
-          currentPosition = Markets.state.currentPosition.map(_.copy(tradeIds = Some(List("43")))),
-          pendingOrder = Some(pending)
-        )
-        val gbpusd = MarketState.initial(Users.uid, Markets.gbpusd, Markets.ts)
+        val gbpeur      = Markets.state.copy(pendingOrder = Some(pending))
+        val gbpusd      = MarketState.initial(Users.uid, Markets.gbpusd, Markets.ts)
         when(svc.getState(any[UserId])).thenReturn(IO.pure(List(gbpeur, gbpusd)))
 
         val req = Request[IO](Method.GET, uri"/market/state").withAuthHeader()

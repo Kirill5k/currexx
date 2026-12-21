@@ -22,7 +22,6 @@ import scala.concurrent.duration.*
 
 trait ActionProcessor[F[_]]:
   def run: Stream[F, Unit]
-  def startup: F[Unit]
 
 final private class LiveActionProcessor[F[_]](
     private val dispatcher: ActionDispatcher[F],
@@ -89,11 +88,12 @@ final private class LiveActionProcessor[F[_]](
     case (_, _: AppError)                                                                                  => false
     case _                                                                                                 => true
 
-  // Actions whose loss would stall a pending order or permanently drop a monitor schedule are repeated until they succeed.
+  // Actions whose loss would stall a pending order, drop a monitor schedule, or lose confirmed order history are repeated until they succeed.
   private def isPersistent(action: Action): Boolean = action match
     case _: Action.StorePendingOrder | _: Action.DiscardPendingOrder => true
     case _: Action.ResumePendingOrder | Action.ResumePendingOrders   => true
     case Action.ProcessTradeOrderPlacement(_, settlement)            => settlement.keepsPendingOrder
+    case _: Action.SaveTradeOrder | _: Action.SaveOrderStatus        => true
     case _: Action.TriggerMonitor | Action.RescheduleAllMonitors     => true
     case _                                                           => false
 
@@ -120,8 +120,13 @@ final private class LiveActionProcessor[F[_]](
     case Action.ProcessSignals(uid, cp, batch) =>
       // Levels come with every candle, so only what happened on this one is worth a line
       F.whenA(batch.events.nonEmpty)(logger.info(s"processing ${batch.events.size} signals for $uid/$cp")) *>
-        // Wait outside the pair lock: the startup scan needs that lock to mark pre-existing orders.
-        prepared.get *> tradeService.withPairLock(uid, cp)(marketService.processSignals(uid, cp, batch))
+        // Wait outside the pair lock: startup preparation needs that lock to mark pre-existing orders.
+        prepared.get *>
+        tradeService.withPairLock(uid, cp) {
+          marketService
+            .processSignals(uid, cp, batch)
+            .flatMap(_.traverse_(evaluateSignalState))
+        }
     case Action.AssertProfit(uid, cps, limits) =>
       logger.info(s"verifying current position for $uid/$cps") *>
         tradeService.closeOrderIfProfitIsOutsideRange(uid, cps, limits)
@@ -141,6 +146,10 @@ final private class LiveActionProcessor[F[_]](
         tradeService.withPairLock(order.userId, order.order.currencyPair) {
           marketService.processTradeOrderPlacement(order, settlement)
         }
+    case Action.SaveOrderStatus(order, status) =>
+      tradeService.saveOrderStatus(order, status)
+    case Action.SaveTradeOrder(order) =>
+      tradeService.saveTradeOrder(order)
     case Action.StorePendingOrder(uid, cp, order) =>
       logger.info(s"storing pending ${order.action.print} for $uid/$cp") *>
         tradeService.withPairLock(uid, cp)(marketService.storePendingOrder(uid, cp, order))
@@ -159,7 +168,11 @@ final private class LiveActionProcessor[F[_]](
               logger.warn(error)(s"unknown entry outcome for $uid/$cp; checking the broker without resubmitting") *>
                 marketService
                   .markForReconciliation(uid, cp, requestedAt)
-                  .handleErrorWith(e => logger.warn(e)(s"failed to persist reconciliation marker for $uid/$cp")) *>
+                  .handleErrorWith(e =>
+                    logger.error(e)(
+                      s"failed to persist reconciliation marker for $uid/$cp; verify the broker position manually if recovery cannot settle it"
+                    )
+                  ) *>
                 dispatcher.dispatch(Action.ResumePendingOrder(uid, cp, requestedAt))
             case Left(error @ (_: AppError.ClientFailure | _: AppError.OrderPlacementBlocked)) =>
               logger.warn(error)(s"stopping retries of the pending order for $uid/$cp") *>
@@ -179,15 +192,6 @@ final private class LiveActionProcessor[F[_]](
         settingsService.createFor(uid)
     case _: Action.Retried => F.unit
 
-  override def startup: F[Unit] =
-    // Mark stored entries as reconcile-only before scheduling monitors so a new candle cannot expire a filled pending entry
-    // while per-pair broker reconciliation runs asynchronously without blocking unrelated monitors.
-    (preparePendingOrders *> dispatcher.dispatch(Action.RescheduleAllMonitors))
-      .handleErrorWith { error =>
-        logger.warn(error)("failed to prepare pending orders on startup; deferring monitor scheduling until recovery is prepared") *>
-          dispatcher.dispatch(Action.ResumePendingOrders)
-      }
-
   private def preparePendingOrders: F[Unit] =
     marketService.findPendingOrders.flatMap { states =>
       val orders = states.flatMap(found => found.pendingOrder.map(order => (found.userId, found.currencyPair, order)))
@@ -206,22 +210,39 @@ final private class LiveActionProcessor[F[_]](
         current.currentPosition.exists(_.position == pos.position)
       }
 
+  // Evaluate immediately under the signal lock; retain the original candle context only when a failed evaluation needs a delayed retry.
+  private def evaluateSignalState(state: MarketState): F[Unit] =
+    withEntryPrice(state)
+      .flatMap(tradeService.processMarketStateUpdate)
+      .flatMap(commitStateUpdate)
+      .handleErrorWith { error =>
+        val retry = Action.ProcessMarketStateUpdate(
+          state.userId,
+          state.currencyPair,
+          state.lastTimeStateCandle,
+          state.configRevision,
+          Option.when(state.currentPosition.nonEmpty)(state)
+        )
+        handleFailure(retry, 0, error)
+      }
+
   // Each candle owns its exits. A later price change can hide a reversal or introduce a different one.
   private def evaluateUpdate(update: Action.ProcessMarketStateUpdate, state: MarketState): F[Unit] =
     val currentCandle = update.signalCandle.forall(state.lastTimeStateCandle.contains)
     if !update.configRevision.forall(state.configRevision.contains) || state.pendingOrder.exists(_.blocksRuleEvaluation) then F.unit
     else if !currentCandle && update.exitSnapshot.isEmpty then F.unit
+    else if !update.exitSnapshot.forall(samePosition(_, state)) then F.unit
     else
       withEntryPrice(state).flatMap { current =>
         update.exitSnapshot match
           case Some(original) if !samePosition(original, current) => F.unit
           case Some(original) if !currentCandle                   =>
-            tradeService.evaluateExitRules(original.copy(currentPosition = current.currentPosition)).flatMap(commitExit)
-          case _ => tradeService.processMarketStateUpdate(current).flatMap(commitExit)
+            tradeService.evaluateExitRules(original.copy(currentPosition = current.currentPosition)).flatMap(commitStateUpdate)
+          case _ => tradeService.processMarketStateUpdate(current).flatMap(commitStateUpdate)
       }
 
   // Already under the pair lock. A failed state write retries only the write, never the broker request.
-  private def commitExit(update: Option[Action.ExitUpdate]): F[Unit] =
+  private def commitStateUpdate(update: Option[Action.StateUpdate]): F[Unit] =
     update.traverse_ { action =>
       val save = action match
         case Action.ProcessTradeOrderPlacement(order, settlement) => marketService.processTradeOrderPlacement(order, settlement)
@@ -230,7 +251,7 @@ final private class LiveActionProcessor[F[_]](
     }
 
   private def evaluateExit(state: MarketState): F[Unit] =
-    F.whenA(state.currentPosition.nonEmpty)(withEntryPrice(state).flatMap(tradeService.evaluateExitRules).flatMap(commitExit))
+    F.whenA(state.currentPosition.nonEmpty)(withEntryPrice(state).flatMap(tradeService.evaluateExitRules).flatMap(commitStateUpdate))
 
   // Isolate discard failures from RetryPendingOrder so a transient DB error never resubmits a rejected order.
   private def discardPendingOrder(uid: UserId, cp: CurrencyPair, requestedAt: Instant): F[Unit] =
@@ -272,7 +293,7 @@ final private class LiveActionProcessor[F[_]](
 
   // No other path revisits a held position, so one whose entry price is unknown is read from the broker on every evaluation
   private def withEntryPrice(state: MarketState): F[MarketState] =
-    if state.currentPosition.exists(_.needsConfirmation) then
+    if state.currentPosition.exists(_.openPrice.isEmpty) then
       tradeService
         .findBrokerPosition(state.userId, state.currencyPair)
         .flatMap(marketService.reconcileEntryPrice(state, _))

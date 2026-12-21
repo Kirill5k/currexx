@@ -116,10 +116,11 @@ final private class LiveMonitorService[F[_]](
       .flatMap(_.traverse_(gen => clock.now.flatMap(now => dispatchSchedule(mon, mon.delayAfterRun(now), gen))))
 
   private def scheduleMonitor(mon: Monitor): F[Unit] =
-    clock.now.flatMap(scheduleMonitorAt(_)(mon))
-
-  private def scheduleMonitorAt(now: Instant)(mon: Monitor): F[Unit] =
-    bumpGeneration(mon.id).flatMap(dispatchSchedule(mon, mon.durationBetweenNextQuery(now), _))
+    for
+      now <- clock.now
+      gen <- bumpGeneration(mon.id)
+      _   <- dispatchSchedule(mon, mon.durationBetweenNextQuery(now), gen)
+    yield ()
 
   private def dispatchSchedule(mon: Monitor, delay: FiniteDuration, generation: Long): F[Unit] =
     actionDispatcher.dispatch(Action.ScheduleMonitor(mon.userId, mon.id, delay, generation))

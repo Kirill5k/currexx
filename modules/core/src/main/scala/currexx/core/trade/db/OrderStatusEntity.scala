@@ -5,13 +5,16 @@ import currexx.core.trade.{OrderTrigger, TradeOrderPlacement}
 import currexx.domain.market.{CurrencyPair, OrderExecution, OrderPlacementStatus, TradeOrder}
 import io.circe.Codec
 import io.circe.generic.semiauto.deriveCodec
+import io.circe.syntax.*
 import mongo4cats.bson.ObjectId
 import mongo4cats.circe.MongoJsonCodecs
 import mongo4cats.codecs.MongoCodecProvider
 
 import java.time.Instant
+import java.time.temporal.ChronoUnit
 
 final case class OrderStatusEntity(
+    _id: ObjectId,
     userId: ObjectId,
     currencyPair: CurrencyPair,
     orderKind: String,
@@ -49,6 +52,7 @@ object OrderStatusEntity extends MongoJsonCodecs:
       case _: TradeOrder.Exit      => (None, None)
 
     OrderStatusEntity(
+      _id = deterministicId(top, status),
       userId = top.userId.toObjectId,
       currencyPair = top.order.currencyPair,
       orderKind = top.order.kind,
@@ -62,3 +66,13 @@ object OrderStatusEntity extends MongoJsonCodecs:
       trigger = top.trigger,
       build = build
     )
+
+  private def deterministicId(top: TradeOrderPlacement, status: OrderPlacementStatus): ObjectId =
+    val key =
+      if top.executions.nonEmpty then
+        s"status|${top.userId.value}|${top.broker.broker}|${top.broker.id}|${top.broker.demo}|" +
+          s"${top.order.currencyPair}|${top.order.kind}|${status.asJson.noSpaces}|${top.executions.map(_.transactionId).sorted.mkString(",")}"
+      else
+        s"status|${top.userId.value}|${top.broker.broker}|${top.broker.id}|${top.broker.demo}|" +
+          s"${top.order.asJson.noSpaces}|${status.asJson.noSpaces}|${top.time.truncatedTo(ChronoUnit.MILLIS)}"
+    TradeOrderEntity.objectIdFromKey(key)

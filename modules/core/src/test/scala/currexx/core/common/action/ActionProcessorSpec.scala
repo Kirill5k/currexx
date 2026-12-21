@@ -7,12 +7,12 @@ import cats.syntax.foldable.*
 import currexx.clients.broker.BrokerClient
 import currexx.clients.data.MarketDataClient
 import currexx.core.MockActionDispatcher
-import currexx.core.fixtures.{Markets, Processing, Settings, Signals, Trades, Users}
+import currexx.core.fixtures.{InMemoryMarketStateRepository, Markets, Processing, Settings, Signals, Trades, Users}
 import currexx.core.market.{MarketService, MarketState, PositionState}
 import currexx.core.market.db.MarketStateRepository
 import currexx.core.monitor.MonitorService
 import currexx.core.settings.SettingsService
-import currexx.core.signal.{SignalBatch, SignalService}
+import currexx.core.signal.SignalService
 import currexx.core.trade.db.{OrderStatusRepository, TradeOrderRepository}
 import currexx.core.trade.{
   BrokerPosition,
@@ -63,10 +63,11 @@ class ActionProcessorSpec extends IOWordSpec {
   private val recoveredFill = Trades.order.copy(
     time = requestedAt.plusSeconds(1),
     executions = List(Trades.execution.copy(time = requestedAt.plusSeconds(1))),
-    brokerPosition = Some(BrokerPosition.Open(TradeOrder.Position.Buy, BigDecimal("1.15"), List("43")))
+    brokerPosition = Some(BrokerPosition.Open(TradeOrder.Position.Buy, BigDecimal("1.15")))
   )
-  private val reconcileOrder = pendingEntry.toReconcile
-  private val nextCandle     = Action.ProcessSignals(
+  private val recoveredPosition = PositionState(TradeOrder.Position.Buy, requestedAt.plusSeconds(1), Some(BigDecimal("1.15")))
+  private val reconcileOrder    = pendingEntry.toReconcile
+  private val nextCandle        = Action.ProcessSignals(
     Users.uid,
     Markets.gbpeur,
     Processing.batch(List(Signals.trend(Direction.Downward, time = newerCandle)))
@@ -94,26 +95,35 @@ class ActionProcessorSpec extends IOWordSpec {
       }
     }
 
-    "process detected signal batches" in {
+    "process detected signals and evaluate rules under one pair lock" in {
       val (monsvc, sigsvc, marksvc, tradesvc, settvc) = mocks
+      val updated                                     = openStateForExit
+      val close                                       = Trades.order.copy(order = TradeOrder.Exit(Markets.gbpeur, None))
+      val placement: Action.StateUpdate               = Action.ProcessTradeOrderPlacement(close, PendingSettlement.Direct)
+      val signal                                      = Signals.trend(Direction.Upward)
+      val batch                                       = Processing.batch(List(signal))
 
       when(marksvc.findPendingOrders).thenReturnIO(Nil)
       when(monsvc.rescheduleAll).thenReturnUnit
-      when(marksvc.processSignals(any[UserId], any[CurrencyPair], any[SignalBatch])).thenReturn(IO.unit)
+      when(marksvc.processSignals(Users.uid, Markets.gbpeur, batch)).thenReturnSome(updated)
+      when(tradesvc.processMarketStateUpdate(updated)).thenReturnSome(placement)
+      when(marksvc.processTradeOrderPlacement(close, PendingSettlement.Direct)).thenReturnUnit
 
-      val signal     = Signals.trend(Direction.Upward)
-      val dispatcher = MockActionDispatcher[IO]
-      val result     = for
+      val result = for
+        queue <- Ref.of[IO, List[Action]](List(Action.ResumePendingOrders))
+        dispatcher = drainingDispatcher(queue)
         processor <- makeProcessor(dispatcher, monsvc, sigsvc, marksvc, tradesvc, settvc)
-        _         <- processor.startup
-        _         <- dispatcher.dispatch(Action.ProcessSignals(Users.uid, Markets.gbpeur, Processing.batch(List(signal))))
-        res       <- processor.run.compile.drain
-      yield res
+        _         <- drainAll(processor, queue)
+        _         <- dispatcher.dispatch(Action.ProcessSignals(Users.uid, Markets.gbpeur, batch))
+        _         <- processor.run.compile.drain
+      yield ()
 
-      result.asserting { r =>
-        verify(marksvc).processSignals(Users.uid, Markets.gbpeur, Processing.batch(List(signal)))
+      result.asserting { _ =>
+        verify(marksvc).processSignals(Users.uid, Markets.gbpeur, batch)
+        verify(tradesvc).processMarketStateUpdate(updated)
+        verify(marksvc).processTradeOrderPlacement(close, PendingSettlement.Direct)
         verifyPairLock(tradesvc)
-        r mustBe ()
+        succeed
       }
     }
 
@@ -155,7 +165,7 @@ class ActionProcessorSpec extends IOWordSpec {
       val state                                       = openStateForExit
       val dispatcher                                  = MockActionDispatcher[IO]
       val close                                       = Trades.order.copy(order = TradeOrder.Exit(Markets.gbpeur, None))
-      val placement: Action.ExitUpdate                = Action.ProcessTradeOrderPlacement(close, PendingSettlement.Direct)
+      val placement: Action.StateUpdate               = Action.ProcessTradeOrderPlacement(close, PendingSettlement.Direct)
       val evaluate                                    = Action.ProcessMarketStateUpdate(Users.uid, Markets.gbpeur)
       when(marksvc.getState(Users.uid, Markets.gbpeur)).thenReturnIO(state)
       when(tradesvc.processMarketStateUpdate(state)).thenReturnSome(placement)
@@ -239,8 +249,7 @@ class ActionProcessorSpec extends IOWordSpec {
         queue <- Ref.of[IO, List[Action]](List(Action.ResumePendingOrders))
         dispatcher = drainingDispatcher(queue)
         processor <- makeProcessor(dispatcher, monsvc, sigsvc, marksvc, tradesvc, settvc)
-        _         <- processor.run.compile.drain
-        _         <- processor.run.compile.drain
+        _         <- drainAll(processor, queue)
       yield ()).asserting { _ =>
         verify(marksvc).findPendingOrders
         verify(marksvc).resumePendingOrder(Users.uid, Markets.gbpeur, requestedAt)
@@ -286,13 +295,15 @@ class ActionProcessorSpec extends IOWordSpec {
       when(marksvc.findPendingOrders).thenReturnIO(List(entryState, otherState))
       when(marksvc.markForReconciliation(Users.uid, Markets.gbpeur, requestedAt)).thenReturnUnit
       (for
+        _         <- dispatcher.dispatch(Action.ResumePendingOrders)
         processor <- makeProcessor(dispatcher, monsvc, sigsvc, marksvc, tradesvc, settvc)
-        _         <- processor.startup
+        _         <- processor.run.compile.drain
       yield ()).asserting { _ =>
         verify(marksvc).markForReconciliation(Users.uid, Markets.gbpeur, requestedAt)
         verify(marksvc, never).markForReconciliation(Users.uid, Markets.gbpusd, otherOrder.requestedAt)
         verifyPairLock(tradesvc)
         dispatcher.submittedActions.toList mustBe List(
+          Action.ResumePendingOrders,
           Action.ResumePendingOrder(Users.uid, Markets.gbpeur, requestedAt),
           Action.ResumePendingOrder(Users.uid, Markets.gbpusd, otherOrder.requestedAt),
           Action.RescheduleAllMonitors
@@ -300,124 +311,85 @@ class ActionProcessorSpec extends IOWordSpec {
       }
     }
 
-    "recover a filled pending entry after a failed startup lookup and evaluate exit rules after restoring the position" in {
-      val (monsvc, sigsvc, _, tradesvc, settvc) = mocks
-      given Clock[IO]                           = Clock.mock[IO](initialTime)
-      when(tradesvc.recoverPendingEntry(any[MarketState], eqTo(reconcileOrder)))
-        .thenReturn(IO.raiseError(AppError.BrokerUnavailable("503")), IO.pure(Some(recoveredFill)))
-      when(tradesvc.evaluateExitRules(any[MarketState])).thenReturnNone
-      when(monsvc.rescheduleAll).thenReturnUnit
-
+    "recover a filled pending entry after a failed startup lookup and evaluate exit rules after restoring the position" in
       (for
-        queue <- Ref.of[IO, List[Action]](Nil)
-        dispatcher = drainingDispatcher(queue)
-        store     <- Ref.of[IO, Map[(UserId, CurrencyPair), MarketState]](Map((Users.uid, Markets.gbpeur) -> initialState))
-        marksvc   <- MarketService.make[IO](inMemoryRepo(store), dispatcher, Processing.fixed)
-        events    <- Ref.of[IO, List[String]](Nil)
-        processor <- makeProcessor(dispatcher, monsvc, sigsvc, marksvc, tradesvc, settvc)(using
-          recordingSleeps(events),
-          summon[Logger[IO]]
-        )
+        f <- recoveryFixture(initialState)
+        _ = when(f.trades.recoverPendingEntry(any[MarketState], eqTo(reconcileOrder)))
+          .thenReturn(IO.raiseError(AppError.BrokerUnavailable("503")), IO.pure(Some(recoveredFill)))
         // Startup marks the entry for reconciliation and queues ResumePendingOrder + RescheduleAllMonitors.
-        _ <- processor.startup
+        _ <- f.startup
         // Round 1: ResumePendingOrder fails with 503 and queues Action.Retried; RescheduleAllMonitors succeeds.
-        _           <- processor.run.compile.drain
-        queuedRetry <- queue.getAndSet(Nil)
-        // A newer candle arrives before the retry runs — it must NOT erase the reconciliation obligation or queue ProcessMarketStateUpdate.
-        _                <- dispatcher.dispatch(nextCandle)
-        _                <- processor.run.compile.drain
-        afterNewCandle   <- marksvc.getState(Users.uid, Markets.gbpeur)
-        afterCandleQueue <- queue.get
+        _           <- f.round
+        queuedRetry <- f.queue.getAndSet(Nil)
+        // A newer candle arrives before the retry runs — it must NOT erase the reconciliation obligation or evaluate rules.
+        _                <- f.dispatch(nextCandle) *> f.round
+        afterNewCandle   <- f.state
+        afterCandleQueue <- f.queue.get
         // Round 2: drain the queued recovery retry; exit evaluation runs directly under the same pair lock after committing the fill.
-        _          <- queue.update(_ ++ queuedRetry)
-        _          <- processor.run.compile.drain
-        finalState <- marksvc.getState(Users.uid, Markets.gbpeur)
-        remaining  <- queue.get
-      yield (afterNewCandle, afterCandleQueue, finalState, remaining)).asserting {
-        (afterNewCandle, afterCandleQueue, finalState, remaining) =>
+        _          <- f.queue.update(_ ++ queuedRetry) *> f.round
+        finalState <- f.state
+        remaining  <- f.queue.get
+      yield (f, afterNewCandle, afterCandleQueue, finalState, remaining)).asserting {
+        (f, afterNewCandle, afterCandleQueue, finalState, remaining) =>
           afterNewCandle.pendingOrder mustBe Some(reconcileOrder)
           afterCandleQueue mustBe Nil
           remaining mustBe Nil
           finalState.pendingOrder mustBe None
-          finalState.currentPosition mustBe Some(
-            PositionState(TradeOrder.Position.Buy, requestedAt.plusSeconds(1), Some(BigDecimal("1.15")), Some(List("43")))
-          )
-          verify(tradesvc, times(2)).recoverPendingEntry(any[MarketState], eqTo(reconcileOrder))
-          verify(tradesvc).evaluateExitRules(finalState)
-          verify(tradesvc, never).processMarketStateUpdate(any[MarketState])
+          finalState.currentPosition mustBe Some(recoveredPosition)
+          verify(f.trades, times(2)).recoverPendingEntry(any[MarketState], eqTo(reconcileOrder))
+          verify(f.trades).evaluateExitRules(finalState)
+          verify(f.trades, never).processMarketStateUpdate(any[MarketState])
           succeed
       }
-    }
 
-    "preserve a pending entry when a newer candle arrives while startup lookup is still in flight" in {
-      val (monsvc, sigsvc, _, tradesvc, settvc) = mocks
-      given Clock[IO]                           = Clock.mock[IO](initialTime)
-      when(tradesvc.recoverPendingEntry(any[MarketState], eqTo(reconcileOrder))).thenReturnSome(recoveredFill)
-      when(tradesvc.evaluateExitRules(any[MarketState])).thenReturnNone
-      when(monsvc.rescheduleAll).thenReturnUnit
-
+    "preserve a pending entry when a newer candle arrives while startup lookup is still in flight" in
       (for
-        queue <- Ref.of[IO, List[Action]](Nil)
-        dispatcher = drainingDispatcher(queue)
-        store        <- Ref.of[IO, Map[(UserId, CurrencyPair), MarketState]](Map((Users.uid, Markets.gbpeur) -> initialState))
         lookupPaused <- Deferred[IO, Unit]
         allowLookup  <- Deferred[IO, Unit]
-        repo = suspendedFindPendingRepo(inMemoryRepo(store), lookupPaused, allowLookup)
-        marksvc   <- MarketService.make[IO](repo, dispatcher, Processing.fixed)
-        events    <- Ref.of[IO, List[String]](Nil)
-        processor <- makeProcessor(dispatcher, monsvc, sigsvc, marksvc, tradesvc, settvc)(using
-          recordingSleeps(events),
-          summon[Logger[IO]]
-        )
+        f            <- recoveryFixture(initialState, InMemoryMarketStateRepository.suspendedFindPending(_, lookupPaused, allowLookup))
+        _ = when(f.trades.recoverPendingEntry(any[MarketState], eqTo(reconcileOrder))).thenReturnSome(recoveredFill)
         // Start startup in the background and wait until its initial pending-order lookup is suspended.
-        startupFiber <- processor.startup.start
+        _            <- f.dispatch(Action.ResumePendingOrders)
+        startupFiber <- f.round.start
         _            <- lookupPaused.get
         // No candle can run until the snapshot has been prepared, including on manually triggered monitors.
-        _             <- dispatcher.dispatch(nextCandle)
-        candle        <- processor.run.compile.drain.start
-        _             <- queue.get.iterateUntil(_.isEmpty)
-        duringStartup <- marksvc.getState(Users.uid, Markets.gbpeur)
+        _             <- f.dispatch(nextCandle)
+        candle        <- f.round.start
+        _             <- f.queue.get.iterateUntil(_.isEmpty)
+        duringStartup <- f.state
         // Resume startup lookup and drain all queued actions without removing any.
         _          <- allowLookup.complete(())
         _          <- startupFiber.joinWithNever
         _          <- candle.joinWithNever
-        _          <- drainAll(processor, queue)
-        finalState <- marksvc.getState(Users.uid, Markets.gbpeur)
-      yield (duringStartup, finalState)).asserting { (duringStartup, finalState) =>
+        _          <- f.drain
+        finalState <- f.state
+      yield (f, duringStartup, finalState)).asserting { (f, duringStartup, finalState) =>
         duringStartup mustBe initialState
         finalState.pendingOrder mustBe None
-        finalState.currentPosition mustBe Some(
-          PositionState(TradeOrder.Position.Buy, requestedAt.plusSeconds(1), Some(BigDecimal("1.15")), Some(List("43")))
-        )
-        verify(tradesvc, times(1)).recoverPendingEntry(any[MarketState], eqTo(reconcileOrder))
-        verify(tradesvc, times(1)).evaluateExitRules(finalState)
-        verify(tradesvc, never).processMarketStateUpdate(any[MarketState])
-        verify(monsvc).rescheduleAll
+        finalState.currentPosition mustBe Some(recoveredPosition)
+        verify(f.trades, times(1)).recoverPendingEntry(any[MarketState], eqTo(reconcileOrder))
+        verify(f.trades, times(1)).evaluateExitRules(finalState)
+        verify(f.trades, never).processMarketStateUpdate(any[MarketState])
+        verify(f.monitors).rescheduleAll
         succeed
       }
-    }
 
     "leave an entry created after the startup snapshot on its own retry path" in {
-      val (monitors, signals, _, trades, settings) = mocks
-      given Clock[IO]                              = Clock.mock[IO](initialTime)
-      val flat                                     = initialState.copy(pendingOrder = None)
+      val flat  = initialState.copy(pendingOrder = None)
       val entry = PendingOrder.Open(requestedAt, Trades.account, EntrySignal(TradeOrder.Position.Buy, Some(initialTime), Some(0L)))
       (for
-        queue <- Ref.of[IO, List[Action]](Nil)
-        dispatcher = drainingDispatcher(queue)
-        store     <- Ref.of[IO, Map[(UserId, CurrencyPair), MarketState]](Map((Users.uid, Markets.gbpeur) -> flat))
-        paused    <- Deferred[IO, Unit]
-        release   <- Deferred[IO, Unit]
-        market    <- MarketService.make[IO](suspendedFindPendingRepo(inMemoryRepo(store), paused, release), dispatcher, Processing.fixed)
-        processor <- makeProcessor(dispatcher, monitors, signals, market, trades, settings)
-        startup   <- processor.startup.start
-        _         <- paused.get
-        _         <- market.storePendingOrder(Users.uid, Markets.gbpeur, entry)
-        retries   <- queue.getAndSet(List(Action.ProcessSignals(Users.uid, Markets.gbpeur, Processing.batch(Nil))))
-        poll      <- processor.run.compile.drain.start
-        _         <- queue.get.iterateUntil(_.isEmpty)
-        _         <- release.complete(()) *> startup.joinWithNever *> poll.joinWithNever
-        state     <- market.getState(Users.uid, Markets.gbpeur)
+        paused  <- Deferred[IO, Unit]
+        release <- Deferred[IO, Unit]
+        f       <- recoveryFixture(flat, InMemoryMarketStateRepository.suspendedFindPending(_, paused, release))
+        _       <- f.dispatch(Action.ResumePendingOrders)
+        startup <- f.round.start
+        _       <- paused.get
+        _       <- f.market.storePendingOrder(Users.uid, Markets.gbpeur, entry)
+        retries <- f.queue.getAndSet(List(Action.ProcessSignals(Users.uid, Markets.gbpeur, Processing.batch(Nil))))
+        poll    <- f.round.start
+        _       <- f.queue.get.iterateUntil(_.isEmpty)
+        _       <- release.complete(()) *> startup.joinWithNever *> poll.joinWithNever
+        state   <- f.state
       yield (state, retries)).asserting { (state, retries) =>
         state.pendingOrder mustBe Some(entry)
         retries mustBe List(Action.RetryPendingOrder(Users.uid, Markets.gbpeur, requestedAt, 1))
@@ -426,12 +398,12 @@ class ActionProcessorSpec extends IOWordSpec {
 
     "submit a post-recovery exit only once without overlapping a queued normal evaluation" in
       (for
-        f <- exitFixture(Rule.Condition.TrendChangedTo(Direction.Downward), initialState)
+        f <- tradingFixture(exitStrategy(Rule.Condition.TrendChangedTo(Direction.Downward)), initialState)
         _ = when(f.broker.find(Trades.broker, NonEmptyList.one(Markets.gbpeur)))
           .thenReturn(IO.raiseError(AppError.BrokerUnavailable("503")), IO.pure(List(Trades.openedOrder)))
         _ = when(f.orders.findLatestBy(Users.uid, Markets.gbpeur)).thenReturnNone
         _ = when(f.broker.findEntryExecutions(Trades.broker, Markets.gbpeur, TradeOrder.Position.Buy)).thenReturnIO(List(Trades.execution))
-        _          <- f.processor.startup *> f.round
+        _          <- f.startup *> f.round
         retry      <- f.queue.getAndSet(Nil)
         _          <- f.candle(newerCandle, Direction.Downward, 1)
         _          <- f.queue.update(_ ++ retry) *> f.drain
@@ -455,22 +427,33 @@ class ActionProcessorSpec extends IOWordSpec {
         val exitSignal     = if levelExit then Rule.Condition.trendIsDownward else Rule.Condition.TrendChangedTo(Direction.Downward)
         val condition      = Rule.Condition.allOf(exitSignal, Rule.Condition.PositionOpenFor(1.hour))
         val expectedCandle = if firstDirection == Direction.Downward then first else second
+        val fill           = OrderPlacementResult.filled(Trades.execution.copy(transactionId = "45"))
         (for
-          f       <- exitFixture(condition)
-          _       <- f.processor.startup *> f.drain
+          brokerDown <- Ref.of[IO, Boolean](true)
+          submitted  <- Ref.of[IO, Int](0)
+          f          <- tradingFixture(exitStrategy(condition))
+          // Keep the broker unavailable while both candles arrive so retries overlap after it recovers.
+          _ = when(f.broker.submit(eqTo(Trades.broker), any[TradeOrder])).thenAnswer { _ =>
+            brokerDown.get.flatMap { down =>
+              if down then IO.raiseError(AppError.BrokerUnavailable("503"))
+              else submitted.update(_ + 1).as(fill)
+            }
+          }
+          _       <- f.startup *> f.drain
           _       <- f.candle(first, firstDirection, 1)
           delayed <- f.queue.getAndSet(Nil)
           _       <- f.candle(second, Direction.Downward, if priceChanges then 2 else 1)
           later   <- f.queue.get
-          // Process the original action before the later one, with no placement round between them.
+          // Broker recovers; process the earlier delayed retry before any retry from the second candle.
+          _     <- brokerDown.set(false)
           _     <- f.queue.set(delayed) *> f.round
           _     <- f.queue.update(_ ++ later) *> f.drain
           state <- f.state
-        yield (f, state, delayed, later)).asserting { (f, state, delayed, later) =>
-          delayed must have size 1
-          later.size mustBe (if priceChanges then 1 else 0)
-          verify(f.broker, times(1)).submit(eqTo(Trades.broker), any[TradeOrder])
-          verify(f.orders).save(argThat[TradeOrderPlacement](o => o.trigger.flatMap(_.signalCandle).contains(expectedCandle)))
+          count <- submitted.get
+        yield (f, state, count)).asserting { (f, state, count) =>
+          count mustBe 1
+          verify(f.orders, times(1)).save(argThat[TradeOrderPlacement](o => o.trigger.flatMap(_.signalCandle).contains(expectedCandle)))
+          verify(f.orders, times(1)).save(any[TradeOrderPlacement])
           state.currentPosition mustBe None
         }
       }
@@ -478,114 +461,212 @@ class ActionProcessorSpec extends IOWordSpec {
 
     "store one guarded close when overlapping exit evaluations find the market closed" in
       (for
-        f <- exitFixture(Rule.Condition.trendIsDownward)
+        f <- tradingFixture(exitStrategy(Rule.Condition.trendIsDownward))
         _ = when(f.broker.submit(eqTo(Trades.broker), any[TradeOrder])).thenReturnIO(OrderPlacementResult.MarketClosed(List("10")))
-        _       <- f.processor.startup *> f.drain
+        _       <- f.startup *> f.drain
         _       <- f.candle(newerCandle, Direction.Downward, 1)
-        first   <- f.queue.getAndSet(Nil)
+        retries <- f.queue.getAndSet(Nil)
         _       <- f.candle(newerCandle.plusSeconds(3600), Direction.Downward, 2)
-        _       <- f.queue.update(first ++ _) *> f.round
+        later   <- f.queue.get
         state   <- f.state
-        retries <- f.queue.get
-      yield (f, state, retries)).asserting { (f, state, retries) =>
+      yield (f, state, retries, later)).asserting { (f, state, retries, later) =>
         verify(f.broker, times(1)).submit(eqTo(Trades.broker), any[TradeOrder])
         state.pendingOrder.map(_.action) mustBe Some(TradeAction.ClosePosition)
         retries mustBe List(Action.RetryPendingOrder(Users.uid, Markets.gbpeur, state.pendingOrder.get.requestedAt, 1))
+        later mustBe Nil
       }
 
-    "preserve a pending entry across a failed startup marker write until recovery marks and reconciles it" in {
-      val (monsvc, sigsvc, _, tradesvc, settvc) = mocks
-      given Clock[IO]                           = Clock.mock[IO](initialTime)
-      when(tradesvc.recoverPendingEntry(any[MarketState], eqTo(reconcileOrder))).thenReturnSome(recoveredFill)
-      when(tradesvc.evaluateExitRules(any[MarketState])).thenReturnNone
-      when(monsvc.rescheduleAll).thenReturnUnit
-
+    "keep a confirmed reversal position tracked and retry only the failed writes when order and status persistence fail" in {
+      val sellSide   = TradeOrder.Position.Sell
+      val strategy   = TradeStrategy(List(Rule(TradeAction.OpenShort, Rule.Condition.trendIsDownward)), Nil)
+      val exitOrder  = TradeOrder.Exit(Markets.gbpeur, Some(BigDecimal(Markets.priceRange.close)))
+      val openOrder  = Settings.trade.trading.toOrder(sellSide, Markets.gbpeur, Markets.priceRange.close)
+      val sellOpened = Trades.openedOrder.copy(position = sellSide, openPrice = BigDecimal("1.21"), volume = Settings.trade.trading.volume)
+      val exitFill   = OrderPlacementResult.filled(Trades.execution.copy(transactionId = "44"))
+      val sellFill   = OrderPlacementResult.filled(Trades.execution.copy(time = newerCandle.plusSeconds(5), transactionId = "45"))
       (for
-        queue <- Ref.of[IO, List[Action]](Nil)
-        dispatcher = drainingDispatcher(queue)
-        store     <- Ref.of[IO, Map[(UserId, CurrencyPair), MarketState]](Map((Users.uid, Markets.gbpeur) -> initialState))
-        failSaves <- Ref.of[IO, Boolean](true)
-        marksvc   <- MarketService.make[IO](failingSaveRepo(inMemoryRepo(store), failSaves), dispatcher, Processing.fixed)
-        events    <- Ref.of[IO, List[String]](Nil)
-        processor <- makeProcessor(dispatcher, monsvc, sigsvc, marksvc, tradesvc, settvc)(using
-          recordingSleeps(events),
-          summon[Logger[IO]]
-        )
-        // Startup cannot write the reconciliation marker while MongoDB is down: monitors are NOT scheduled yet.
-        _             <- processor.startup
-        queuedAtStart <- queue.getAndSet(Nil)
-        // Even if ProcessSignals runs before ResumePendingOrders recovers, it must NOT drop the unmarked entry.
-        _           <- failSaves.set(false)
-        _           <- dispatcher.dispatch(nextCandle)
-        _           <- queue.update(_ ++ queuedAtStart)
-        _           <- processor.run.compile.drain
-        afterCandle <- marksvc.getState(Users.uid, Markets.gbpeur)
-        _           <- drainAll(processor, queue)
-        finalState  <- marksvc.getState(Users.uid, Markets.gbpeur)
-      yield (queuedAtStart, afterCandle, finalState)).asserting { (queuedAtStart, afterCandle, finalState) =>
-        queuedAtStart mustBe List(Action.ResumePendingOrders)
-        afterCandle.pendingOrder mustBe Some(reconcileOrder)
+        f <- tradingFixture(strategy)
+        _ = when(f.broker.find(Trades.broker, NonEmptyList.one(Markets.gbpeur)))
+          .thenReturn(IO.pure(List(Trades.openedOrder)), IO.pure(List(sellOpened)))
+        _ = when(f.broker.submit(Trades.broker, exitOrder)).thenReturnIO(exitFill)
+        _ = when(f.broker.submit(Trades.broker, openOrder)).thenReturnIO(sellFill)
+        // Confirming the Sell fill encounters DB failures on both status and order writes, then succeeds on retry.
+        _ = when(f.statuses.save(argThat[TradeOrderPlacement](_.order == openOrder), eqTo(OrderPlacementStatus.Success)))
+          .thenReturn(IO.raiseError(new RuntimeException("status db offline")), IO.unit)
+        _ = when(f.orders.save(argThat[TradeOrderPlacement](_.order == openOrder)))
+          .thenReturn(IO.raiseError(new RuntimeException("order db offline")), IO.unit)
+        _          <- f.startup *> f.drain
+        _          <- f.candle(newerCandle, Direction.Downward, 1)
+        afterFlip  <- f.state
+        queued     <- f.queue.get
+        _          <- f.drain
+        finalState <- f.state
+      yield (f, afterFlip, queued, finalState)).asserting { (f, afterFlip, queued, finalState) =>
+        val expectedPosition = Some(PositionState(sellSide, newerCandle.plusSeconds(5), Some(BigDecimal("1.21"))))
+        afterFlip.currentPosition mustBe expectedPosition
+        finalState.currentPosition mustBe expectedPosition
         finalState.pendingOrder mustBe None
-        finalState.currentPosition mustBe Some(
-          PositionState(TradeOrder.Position.Buy, requestedAt.plusSeconds(1), Some(BigDecimal("1.15")), Some(List("43")))
+        (queued.map(_.logName) must contain).allOf(
+          s"SaveOrderStatus(${Users.uid}/${Markets.gbpeur})",
+          s"SaveTradeOrder(${Users.uid}/${Markets.gbpeur})"
         )
-        verify(monsvc).rescheduleAll
-        verify(tradesvc).evaluateExitRules(finalState)
-        verify(tradesvc, never).processMarketStateUpdate(any[MarketState])
+        verify(f.broker, times(1)).submit(Trades.broker, exitOrder)
+        verify(f.broker, times(1)).submit(Trades.broker, openOrder)
+        verify(f.broker, times(2)).submit(eqTo(Trades.broker), any[TradeOrder])
+        verify(f.orders, times(2)).save(argThat[TradeOrderPlacement](_.order == openOrder))
+        verify(f.statuses, times(2)).save(argThat[TradeOrderPlacement](_.order == openOrder), eqTo(OrderPlacementStatus.Success))
         succeed
       }
     }
 
-    "recover an uncertain entry across a newer candle without resubmitting" in {
-      val (monsvc, sigsvc, _, tradesvc, settvc) = mocks
-      given Clock[IO]                           = Clock.mock[IO](initialTime)
-      when(tradesvc.retryPendingOrder(initialState, requestedAt))
-        .thenReturn(IO.raiseError(AppError.OrderOutcomeUnknown("no confirmation")))
-      when(tradesvc.recoverPendingEntry(any[MarketState], eqTo(reconcileOrder)))
-        .thenReturn(IO.raiseError(AppError.BrokerUnavailable("503")), IO.pure(Some(recoveredFill)))
-      when(tradesvc.evaluateExitRules(any[MarketState])).thenReturnNone
-      when(monsvc.rescheduleAll).thenReturnUnit
-
+    "retry only the market state write when saving a confirmed reversal position fails transiently" in {
+      val sellSide   = TradeOrder.Position.Sell
+      val strategy   = TradeStrategy(List(Rule(TradeAction.OpenShort, Rule.Condition.trendIsDownward)), Nil)
+      val exitOrder  = TradeOrder.Exit(Markets.gbpeur, Some(BigDecimal(Markets.priceRange.close)))
+      val openOrder  = Settings.trade.trading.toOrder(sellSide, Markets.gbpeur, Markets.priceRange.close)
+      val sellOpened = Trades.openedOrder.copy(position = sellSide, openPrice = BigDecimal("1.21"), volume = Settings.trade.trading.volume)
+      val exitFill   = OrderPlacementResult.filled(Trades.execution.copy(transactionId = "44"))
+      val sellFill   = OrderPlacementResult.filled(Trades.execution.copy(time = newerCandle.plusSeconds(5), transactionId = "45"))
       (for
-        queue <- Ref.of[IO, List[Action]](Nil)
-        dispatcher = drainingDispatcher(queue)
-        store     <- Ref.of[IO, Map[(UserId, CurrencyPair), MarketState]](Map.empty)
-        marksvc   <- MarketService.make[IO](inMemoryRepo(store), dispatcher, Processing.fixed)
-        events    <- Ref.of[IO, List[String]](Nil)
-        processor <- makeProcessor(dispatcher, monsvc, sigsvc, marksvc, tradesvc, settvc)(using
-          recordingSleeps(events),
-          summon[Logger[IO]]
-        )
+        failSaves <- Ref.of[IO, Boolean](false)
+        f         <- tradingFixture(strategy, repoWrapper = InMemoryMarketStateRepository.failingSave(_, failSaves))
+        _ = when(f.broker.find(Trades.broker, NonEmptyList.one(Markets.gbpeur)))
+          .thenReturn(IO.pure(List(Trades.openedOrder)), IO.pure(List(sellOpened)))
+        _ = when(f.broker.submit(Trades.broker, exitOrder)).thenReturnIO(exitFill)
+        // Flip the DB failure flag right as the Sell order fills so ProcessSignals succeeds but committing the Sell placement fails once.
+        _ = when(f.broker.submit(Trades.broker, openOrder)).thenReturn(failSaves.set(true).as(sellFill))
+        _          <- f.startup *> f.drain
+        _          <- f.candle(newerCandle, Direction.Downward, 1)
+        queued     <- f.queue.get
+        _          <- failSaves.set(false) *> f.drain
+        finalState <- f.state
+      yield (f, queued, finalState)).asserting { (f, queued, finalState) =>
+        queued.map(_.logName) mustBe List(s"ProcessTradeOrderPlacement(${Users.uid}/${Markets.gbpeur})")
+        finalState.currentPosition mustBe Some(PositionState(sellSide, newerCandle.plusSeconds(5), Some(BigDecimal("1.21"))))
+        finalState.pendingOrder mustBe None
+        verify(f.broker, times(1)).submit(Trades.broker, exitOrder)
+        verify(f.broker, times(1)).submit(Trades.broker, openOrder)
+        verify(f.broker, times(2)).submit(eqTo(Trades.broker), any[TradeOrder])
+        succeed
+      }
+    }
+
+    List(
+      "without close rules"          -> Nil,
+      "with an unrelated close rule" -> List(Rule(TradeAction.ClosePosition, Rule.Condition.trendIsUpward))
+    ).foreach { case (description, closeRules) =>
+      s"leave the pair flat on a rate-limited fresh reversal entry $description" in {
+        val sellSide  = TradeOrder.Position.Sell
+        val strategy  = TradeStrategy(List(Rule(TradeAction.OpenShort, Rule.Condition.trendIsDownward)), closeRules)
+        val exitOrder = TradeOrder.Exit(Markets.gbpeur, Some(BigDecimal(Markets.priceRange.close)))
+        val openOrder = Settings.trade.trading.toOrder(sellSide, Markets.gbpeur, Markets.priceRange.close)
+        val exitFill  = OrderPlacementResult.filled(Trades.execution.copy(transactionId = "44"))
+        (for
+          f <- tradingFixture(strategy)
+          _ = when(f.broker.find(Trades.broker, NonEmptyList.one(Markets.gbpeur))).thenReturnIO(List(Trades.openedOrder))
+          _ = when(f.broker.submit(Trades.broker, exitOrder)).thenReturnIO(exitFill)
+          _ = when(f.broker.submit(Trades.broker, openOrder)).thenReturn(IO.raiseError(AppError.BrokerUnavailable("HTTP 429")))
+          _          <- f.startup *> f.drain
+          _          <- f.candle(newerCandle, Direction.Downward, 1)
+          _          <- f.drain
+          finalState <- f.state
+        yield (f, finalState)).asserting { (f, finalState) =>
+          finalState.currentPosition mustBe None
+          finalState.pendingOrder mustBe None
+          verify(f.broker, times(1)).submit(Trades.broker, exitOrder)
+          verify(f.broker, times(1)).submit(Trades.broker, openOrder)
+          verify(f.broker, times(2)).submit(eqTo(Trades.broker), any[TradeOrder])
+          succeed
+        }
+      }
+    }
+
+    "preserve a pending entry across a failed startup marker write until recovery marks and reconciles it" in
+      (for
+        failSaves <- Ref.of[IO, Boolean](true)
+        f         <- recoveryFixture(initialState, InMemoryMarketStateRepository.failingSave(_, failSaves))
+        _ = when(f.trades.recoverPendingEntry(any[MarketState], eqTo(reconcileOrder))).thenReturnSome(recoveredFill)
+        // Startup cannot write the reconciliation marker while MongoDB is down: monitors are NOT scheduled yet.
+        _             <- f.startup
+        queuedAtStart <- f.queue.getAndSet(Nil)
+        // Even if ProcessSignals runs before ResumePendingOrders recovers, it must NOT drop the unmarked entry.
+        _           <- failSaves.set(false)
+        _           <- f.dispatch(nextCandle)
+        _           <- f.queue.update(_ ++ queuedAtStart)
+        _           <- f.round
+        afterCandle <- f.state
+        _           <- f.drain
+        finalState  <- f.state
+      yield (f, queuedAtStart, afterCandle, finalState)).asserting { (f, queuedAtStart, afterCandle, finalState) =>
+        queuedAtStart mustBe List(Action.Retried(Action.ResumePendingOrders, 1))
+        afterCandle.pendingOrder mustBe Some(reconcileOrder)
+        finalState.pendingOrder mustBe None
+        finalState.currentPosition mustBe Some(recoveredPosition)
+        verify(f.monitors).rescheduleAll
+        verify(f.trades).evaluateExitRules(finalState)
+        verify(f.trades, never).processMarketStateUpdate(any[MarketState])
+        succeed
+      }
+
+    "recover an uncertain entry across a newer candle without resubmitting" in
+      (for
+        f <- recoveryFixture(initialState.copy(pendingOrder = None))
+        _ = when(f.trades.retryPendingOrder(initialState, requestedAt))
+          .thenReturn(IO.raiseError(AppError.OrderOutcomeUnknown("no confirmation")))
+        _ = when(f.trades.recoverPendingEntry(any[MarketState], eqTo(reconcileOrder)))
+          .thenReturn(IO.raiseError(AppError.BrokerUnavailable("503")), IO.pure(Some(recoveredFill)))
         // This order was created after startup, so only live recovery can protect it.
-        _              <- processor.startup
-        _              <- drainAll(processor, queue)
-        _              <- store.set(Map((Users.uid, Markets.gbpeur) -> initialState))
-        _              <- dispatcher.dispatch(Action.RetryPendingOrder(Users.uid, Markets.gbpeur, requestedAt, 1))
-        _              <- processor.run.compile.drain
-        afterOutage    <- marksvc.getState(Users.uid, Markets.gbpeur)
-        queuedRecovery <- queue.getAndSet(Nil)
+        _              <- f.startup *> f.drain
+        _              <- f.store.set(Map((Users.uid, Markets.gbpeur) -> initialState))
+        _              <- f.dispatch(Action.RetryPendingOrder(Users.uid, Markets.gbpeur, requestedAt, 1)) *> f.round
+        afterOutage    <- f.state
+        queuedRecovery <- f.queue.getAndSet(Nil)
         // The next candle must not expire the marked entry before ResumePendingOrder recovers it.
-        _              <- dispatcher.dispatch(nextCandle)
-        _              <- processor.run.compile.drain
-        afterNewCandle <- marksvc.getState(Users.uid, Markets.gbpeur)
+        _              <- f.dispatch(nextCandle) *> f.round
+        afterNewCandle <- f.state
         // Run the queued ResumePendingOrder -> fails once with 503, then restores the filled Buy position without resubmitting.
-        _          <- queue.update(_ ++ queuedRecovery)
-        _          <- drainAll(processor, queue)
-        finalState <- marksvc.getState(Users.uid, Markets.gbpeur)
-      yield (afterOutage, queuedRecovery, afterNewCandle, finalState)).asserting {
-        (afterOutage, queuedRecovery, afterNewCandle, finalState) =>
+        _          <- f.queue.update(_ ++ queuedRecovery) *> f.drain
+        finalState <- f.state
+      yield (f, afterOutage, queuedRecovery, afterNewCandle, finalState)).asserting {
+        (f, afterOutage, queuedRecovery, afterNewCandle, finalState) =>
           afterOutage.pendingOrder mustBe Some(reconcileOrder)
           queuedRecovery mustBe List(Action.ResumePendingOrder(Users.uid, Markets.gbpeur, requestedAt))
           afterNewCandle.pendingOrder mustBe Some(reconcileOrder)
           finalState.pendingOrder mustBe None
-          finalState.currentPosition mustBe Some(
-            PositionState(TradeOrder.Position.Buy, requestedAt.plusSeconds(1), Some(BigDecimal("1.15")), Some(List("43")))
-          )
-          verify(tradesvc, times(1)).retryPendingOrder(any[MarketState], any[Instant])
-          verify(tradesvc, times(2)).recoverPendingEntry(any[MarketState], eqTo(reconcileOrder))
-          verify(tradesvc, times(1)).evaluateExitRules(finalState)
-          verify(tradesvc, never).processMarketStateUpdate(any[MarketState])
+          finalState.currentPosition mustBe Some(recoveredPosition)
+          verify(f.trades, times(1)).retryPendingOrder(any[MarketState], any[Instant])
+          verify(f.trades, times(2)).recoverPendingEntry(any[MarketState], eqTo(reconcileOrder))
+          verify(f.trades, times(1)).evaluateExitRules(finalState)
+          verify(f.trades, never).processMarketStateUpdate(any[MarketState])
           succeed
+      }
+
+    "log an error and still dispatch recovery when persisting the reconciliation marker fails on an uncertain entry" in {
+      val (monsvc, sigsvc, marksvc, tradesvc, settvc) = mocks
+      val dispatcher                                  = MockActionDispatcher[IO]
+      val underlying                                  = summon[Logger[IO]]
+      val state                                       = pendingState.copy(currentPosition = None, pendingOrder = Some(pendingEntry))
+      val retry                                       = Action.RetryPendingOrder(Users.uid, Markets.gbpeur, requestedAt, 1)
+      when(marksvc.getState(Users.uid, Markets.gbpeur)).thenReturnIO(state)
+      when(tradesvc.retryPendingOrder(state, requestedAt)).thenReturn(IO.raiseError(AppError.OrderOutcomeUnknown("no confirmation")))
+      when(marksvc.markForReconciliation(Users.uid, Markets.gbpeur, requestedAt))
+        .thenReturn(IO.raiseError(new RuntimeException("database is unreachable")))
+      (for
+        events <- Ref.of[IO, List[String]](Nil)
+        errors <- Ref.of[IO, List[String]](Nil)
+        logger = new Logger[IO]:
+          export underlying.{debug, info, trace, warn}
+          def error(message: => String): IO[Unit]               = errors.update(_ :+ message)
+          def error(t: Throwable)(message: => String): IO[Unit] = error(message)
+        _         <- dispatcher.dispatch(retry)
+        processor <- makeProcessor(dispatcher, monsvc, sigsvc, marksvc, tradesvc, settvc)(using recordingSleeps(events), logger)
+        _         <- processor.run.compile.drain
+        logged    <- errors.get
+      yield logged).asserting { logged =>
+        logged must have size 1
+        logged.head must include("failed to persist reconciliation marker")
+        logged.head must include("verify the broker position manually")
+        dispatcher.submittedActions.toList mustBe List(retry, Action.ResumePendingOrder(Users.uid, Markets.gbpeur, requestedAt))
       }
     }
 
@@ -619,16 +700,18 @@ class ActionProcessorSpec extends IOWordSpec {
       }
     }
 
-    "defer monitor scheduling and fall back to persistent pending-order recovery when startup lookup fails" in {
+    "defer monitor scheduling and retry pending-order recovery persistently when startup lookup fails" in {
       val (monsvc, sigsvc, marksvc, tradesvc, settvc) = mocks
       val dispatcher                                  = MockActionDispatcher[IO]
       when(marksvc.findPendingOrders).thenReturn(IO.raiseError(new RuntimeException("database is unreachable")))
       (for
+        _         <- dispatcher.dispatch(Action.ResumePendingOrders)
         processor <- makeProcessor(dispatcher, monsvc, sigsvc, marksvc, tradesvc, settvc)
-        _         <- processor.startup
+        _         <- processor.run.compile.drain
       yield ()).asserting { _ =>
         dispatcher.submittedActions.toList mustBe List(
-          Action.ResumePendingOrders
+          Action.ResumePendingOrders,
+          Action.Retried(Action.ResumePendingOrders, 1)
         )
       }
     }
@@ -691,13 +774,24 @@ class ActionProcessorSpec extends IOWordSpec {
         val settled                                     = PendingSettlement.Settled(requestedAt)
         val settle                                      = Action.ProcessTradeOrderPlacement(Trades.order, settled)
         val resume                                      = Action.ResumePendingOrder(Users.uid, Markets.gbpeur, requestedAt)
+        val saveOrder                                   = Action.SaveTradeOrder(Trades.order)
+        val saveStatus                                  = Action.SaveOrderStatus(Trades.order, OrderPlacementStatus.Success)
         // Past the five attempts that any other action is given, and past the point where the delay stops growing
-        val failing = List(store, Action.Retried(settle, 5), Action.Retried(resume, 40), Action.ResumePendingOrders)
+        val failing = List(
+          store,
+          Action.Retried(settle, 5),
+          Action.Retried(resume, 40),
+          Action.Retried(saveOrder, 5),
+          Action.Retried(saveStatus, 40),
+          Action.ResumePendingOrders
+        )
         when(marksvc.storePendingOrder(Users.uid, Markets.gbpeur, pendingClose)).thenReturn(IO.raiseError(error))
         when(marksvc.processTradeOrderPlacement(Trades.order, settled)).thenReturn(IO.raiseError(error))
         when(marksvc.getState(Users.uid, Markets.gbpeur)).thenReturnIO(pendingState)
         when(tradesvc.recoverPendingEntry(pendingState, pendingClose)).thenReturnIO(None)
         when(marksvc.resumePendingOrder(Users.uid, Markets.gbpeur, requestedAt)).thenReturn(IO.raiseError(error))
+        when(tradesvc.saveTradeOrder(Trades.order)).thenReturn(IO.raiseError(error))
+        when(tradesvc.saveOrderStatus(Trades.order, OrderPlacementStatus.Success)).thenReturn(IO.raiseError(error))
         when(marksvc.findPendingOrders).thenReturn(IO.raiseError(error))
         (for
           events    <- Ref.of[IO, List[String]](Nil)
@@ -709,11 +803,13 @@ class ActionProcessorSpec extends IOWordSpec {
           _        <- processor.run.compile.drain
           recorded <- events.get
         yield recorded).asserting { recorded =>
-          recorded.sorted mustBe List("sleep 300s", "sleep 32s")
+          recorded.sorted mustBe List("sleep 300s", "sleep 300s", "sleep 32s", "sleep 32s")
           dispatcher.submittedActions.toList must contain theSameElementsAs (failing ++ List(
             Action.Retried(store, 1),
             Action.Retried(settle, 6),
             Action.Retried(resume, 41),
+            Action.Retried(saveOrder, 6),
+            Action.Retried(saveStatus, 41),
             Action.Retried(Action.ResumePendingOrders, 1)
           ))
         }
@@ -937,9 +1033,7 @@ class ActionProcessorSpec extends IOWordSpec {
           recordingSleeps(events),
           summon[Logger[IO]]
         )
-        _        <- processor.run.compile.drain
-        _        <- processor.run.compile.drain
-        _        <- processor.run.compile.drain
+        _        <- drainAll(processor, queue)
         recorded <- events.get
         leftover <- queue.get
       yield (recorded, leftover)).asserting { case (recorded, leftover) =>
@@ -1060,6 +1154,8 @@ class ActionProcessorSpec extends IOWordSpec {
       val placement = Action.ProcessTradeOrderPlacement(Trades.order, PendingSettlement.Direct)
       placement.logName mustBe s"ProcessTradeOrderPlacement($uid/$cp)"
       Action.Retried(placement, 1).logName mustBe placement.logName
+      Action.SaveOrderStatus(Trades.order, OrderPlacementStatus.Success).logName mustBe s"SaveOrderStatus($uid/$cp)"
+      Action.SaveTradeOrder(Trades.order).logName mustBe s"SaveTradeOrder($uid/$cp)"
       Action.CloseOpenOrders(uid, cp).logName mustBe s"CloseOpenOrders($uid/$cp)"
       Action.CloseAllOpenOrders(uid).logName mustBe s"CloseAllOpenOrders($uid)"
       Action.EvaluateExitRules(uid, cp).logName mustBe s"EvaluateExitRules($uid/$cp)"
@@ -1096,16 +1192,50 @@ class ActionProcessorSpec extends IOWordSpec {
 
   }
 
-  private case class ExitFixture(
+  private case class RecoveryFixture(
+      processor: ActionProcessor[IO],
+      queue: Ref[IO, List[Action]],
+      store: Ref[IO, Map[(UserId, CurrencyPair), MarketState]],
+      market: MarketService[IO],
+      trades: TradeService[IO],
+      monitors: MonitorService[IO]
+  ):
+    def dispatch(action: Action): IO[Unit] = queue.update(_ :+ action)
+    def round: IO[Unit]                    = processor.run.compile.drain
+    def drain: IO[Unit]                    = drainAll(processor, queue)
+    def startup: IO[Unit]                  = dispatch(Action.ResumePendingOrders) *> round
+    def state: IO[MarketState]             = market.getState(Users.uid, Markets.gbpeur)
+
+  private def recoveryFixture(
+      initial: MarketState,
+      repoWrapper: MarketStateRepository[IO] => MarketStateRepository[IO] = identity
+  ): IO[RecoveryFixture] =
+    given Clock[IO]                         = Clock.mock[IO](initialTime)
+    val (monitors, signals, _, trades, set) = mocks
+    when(trades.evaluateExitRules(any[MarketState])).thenReturnNone
+    when(monitors.rescheduleAll).thenReturnUnit
+    for
+      queue <- Ref.of[IO, List[Action]](Nil)
+      dispatcher = drainingDispatcher(queue)
+      (store, baseRepo) <- InMemoryMarketStateRepository.make(initial)
+      market            <- MarketService.make[IO](repoWrapper(baseRepo), dispatcher, Processing.fixed)
+      events            <- Ref.of[IO, List[String]](Nil)
+      processor <- makeProcessor(dispatcher, monitors, signals, market, trades, set)(using recordingSleeps(events), summon[Logger[IO]])
+    yield RecoveryFixture(processor, queue, store, market, trades, monitors)
+
+  private case class TradingFixture(
       processor: ActionProcessor[IO],
       queue: Ref[IO, List[Action]],
       market: MarketService[IO],
       broker: BrokerClient[IO],
-      orders: TradeOrderRepository[IO]
+      orders: TradeOrderRepository[IO],
+      statuses: OrderStatusRepository[IO]
   ):
-    def round                                                             = processor.run.compile.drain
-    def drain                                                             = drainAll(processor, queue)
-    def state                                                             = market.getState(Users.uid, Markets.gbpeur)
+    def dispatch(action: Action): IO[Unit]                                = queue.update(_ :+ action)
+    def round: IO[Unit]                                                   = processor.run.compile.drain
+    def drain: IO[Unit]                                                   = drainAll(processor, queue)
+    def startup: IO[Unit]                                                 = dispatch(Action.ResumePendingOrders) *> round
+    def state: IO[MarketState]                                            = market.getState(Users.uid, Markets.gbpeur)
     def candle(time: Instant, direction: Direction, price: Int): IO[Unit] =
       val batch = Processing.batch(
         List(
@@ -1113,12 +1243,18 @@ class ActionProcessorSpec extends IOWordSpec {
           Signals.make(Users.uid, time, Markets.gbpeur, Condition.ValueUpdated(ValueRole.Price, BigDecimal(price)))
         )
       )
-      queue.update(_ :+ Action.ProcessSignals(Users.uid, Markets.gbpeur, batch)) *> round
+      dispatch(Action.ProcessSignals(Users.uid, Markets.gbpeur, batch)) *> round
 
-  private def exitFixture(condition: Rule.Condition, initial: MarketState = openStateForExit): IO[ExitFixture] =
+  private def exitStrategy(condition: Rule.Condition): TradeStrategy =
+    TradeStrategy(List(Rule(TradeAction.OpenShort, condition)), List(Rule(TradeAction.ClosePosition, condition)))
+
+  private def tradingFixture(
+      strategy: TradeStrategy,
+      initial: MarketState = openStateForExit,
+      repoWrapper: MarketStateRepository[IO] => MarketStateRepository[IO] = identity
+  ): IO[TradingFixture] =
     given Clock[IO]                         = Clock.mock[IO](Markets.ts.plusSeconds(7200))
     val (monitors, signals, _, _, settings) = mocks
-    val strategy = TradeStrategy(List(Rule(TradeAction.OpenShort, condition)), List(Rule(TradeAction.ClosePosition, condition)))
     val runtime  = Processing.runtime(uid => Processing.fixed.load(uid).map(_.copy(trade = Some(Settings.trade.copy(strategy = strategy)))))
     val orders   = mock[TradeOrderRepository[IO]]
     val statuses = mock[OrderStatusRepository[IO]]
@@ -1133,16 +1269,16 @@ class ActionProcessorSpec extends IOWordSpec {
     for
       queue <- Ref.of[IO, List[Action]](Nil)
       dispatcher = drainingDispatcher(queue)
-      store     <- Ref.of[IO, Map[(UserId, CurrencyPair), MarketState]](Map((Users.uid, Markets.gbpeur) -> initial))
-      market    <- MarketService.make[IO](inMemoryRepo(store), dispatcher, runtime)
-      trade     <- TradeService.make[IO](orders, statuses, broker, data, dispatcher, runtime)
-      events    <- Ref.of[IO, List[String]](Nil)
-      processor <- ActionProcessor
+      (_, baseRepo) <- InMemoryMarketStateRepository.make(initial)
+      market        <- MarketService.make[IO](repoWrapper(baseRepo), dispatcher, runtime)
+      trade         <- TradeService.make[IO](orders, statuses, broker, data, dispatcher, runtime)
+      events        <- Ref.of[IO, List[String]](Nil)
+      processor     <- ActionProcessor
         .make[IO](dispatcher, monitors, signals, market, trade, settings)(using recordingSleeps(events), summon[Logger[IO]])
-    yield ExitFixture(processor, queue, market, broker, orders)
+    yield TradingFixture(processor, queue, market, broker, orders, statuses)
 
   private def openStateForExit = initialState.copy(
-    currentPosition = Some(PositionState(TradeOrder.Position.Buy, Markets.ts, Some(BigDecimal("1.15")), Some(List("10")))),
+    currentPosition = Some(PositionState(TradeOrder.Position.Buy, Markets.ts, Some(BigDecimal("1.15")))),
     pendingOrder = None
   )
 
@@ -1193,37 +1329,4 @@ class ActionProcessorSpec extends IOWordSpec {
       case _ if maxRounds <= 0 => IO.raiseError(new IllegalStateException("action queue did not drain"))
       case _                   => processor.run.compile.drain *> drainAll(processor, queue, maxRounds - 1)
     }
-
-  private def suspendedFindPendingRepo(
-      delegate: MarketStateRepository[IO],
-      entered: Deferred[IO, Unit],
-      release: Deferred[IO, Unit]
-  ): MarketStateRepository[IO] =
-    new MarketStateRepository[IO]:
-      export delegate.{delete, deleteAll, find, getAll, save}
-      override def findAllWithPendingOrder: IO[List[MarketState]] =
-        delegate.findAllWithPendingOrder.flatTap(_ => entered.complete(()) *> release.get)
-
-  private def failingSaveRepo(delegate: MarketStateRepository[IO], fail: Ref[IO, Boolean]): MarketStateRepository[IO] =
-    new MarketStateRepository[IO]:
-      override def save(state: MarketState): IO[Boolean] =
-        fail.get.flatMap(f => if f then IO.raiseError(new RuntimeException("database is unreachable")) else delegate.save(state))
-      export delegate.{delete, deleteAll, find, findAllWithPendingOrder, getAll}
-
-  private def inMemoryRepo(store: Ref[IO, Map[(UserId, CurrencyPair), MarketState]])(using clock: Clock[IO]): MarketStateRepository[IO] =
-    new MarketStateRepository[IO]:
-      override def save(state: MarketState): IO[Boolean] =
-        clock.now.flatMap { now =>
-          store.modify { map =>
-            val key = (state.userId, state.currencyPair)
-            val ok  = map.get(key).forall(_.version == state.version)
-            if ok then (map.updated(key, state.copy(lastUpdatedAt = now, version = Some(state.version.getOrElse(0L) + 1L))), true)
-            else (map, false)
-          }
-        }
-      override def getAll(uid: UserId): IO[List[MarketState]]      = store.get.map(_.values.filter(_.userId == uid).toList)
-      override def findAllWithPendingOrder: IO[List[MarketState]]  = store.get.map(_.values.filter(_.pendingOrder.isDefined).toList)
-      override def deleteAll(uid: UserId): IO[Unit]                = store.update(_.filterNot(_._1._1 == uid))
-      override def delete(uid: UserId, cp: CurrencyPair): IO[Unit] = store.update(_ - ((uid, cp)))
-      override def find(uid: UserId, cp: CurrencyPair): IO[Option[MarketState]] = store.get.map(_.get((uid, cp)))
 }

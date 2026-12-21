@@ -7,16 +7,7 @@ import cats.syntax.traverse.*
 import currexx.core.common.action.Action
 import currexx.core.common.db.Repository
 import currexx.core.fixtures.{Markets, Processing, Signals, Trades, Users}
-import currexx.core.market.{
-  MarketProfile,
-  MarketService,
-  MarketState,
-  PlacementMark,
-  PositionState,
-  ProfileTransition,
-  Reading,
-  UnconfirmedFill
-}
+import currexx.core.market.{MarketProfile, MarketService, MarketState, PlacementMark, PositionState, ProfileTransition, Reading}
 import currexx.core.signal.SignalBatch
 import currexx.core.trade.{BrokerPosition, EntrySignal, ExitGuard, OrderTrigger, PendingOrder, PendingSettlement, TradeAction}
 import currexx.core.{MockActionDispatcher, MongoSpec}
@@ -58,9 +49,7 @@ class MarketStateRepositorySpec extends MongoSpec {
         val source  = Indicator.Named(id, Indicator.ValueTracking(ValueRole.Momentum, ValueSource.Close, ValueTransformation.CMF(20)))
         val profile = MarketProfile().updated(id, Reading.Value(BigDecimal("0.12345678901234567890123456789")))
         val state   = initial.copy(
-          currentPosition = Some(
-            PositionState(TradeOrder.Position.Buy, ts, None, Some(List("43", "44")), Some(UnconfirmedFill(ts.plusSeconds(10), List("45"))))
-          ),
+          currentPosition = Some(PositionState(TradeOrder.Position.Buy, ts, Some(BigDecimal("1.23456")))),
           profile = profile,
           previousProfile = Some(profile),
           configRevision = Some(3L),
@@ -91,7 +80,7 @@ class MarketStateRepositorySpec extends MongoSpec {
         yield (recorded, legacy, accepted, saved)).map { (recorded, legacy, accepted, saved) =>
           recorded.map(_.unreadable) mustBe Some(Set(IndicatorId.VolatilityRegime))
           legacy.map(_.unreadable) mustBe Some(Set.empty)
-          accepted mustBe true
+          accepted mustBe saved
           saved.map(_.unreadable) mustBe Some(Set(IndicatorId.Trend))
         }
       }
@@ -115,7 +104,7 @@ class MarketStateRepositorySpec extends MongoSpec {
           raw        <- collection.find(filter).first
           loaded     <- repo.find(Users.uid, Markets.gbpeur)
         yield (accepted, raw, loaded)).map { (accepted, raw, loaded) =>
-          accepted mustBe true
+          accepted mustBe loaded
           val document = raw.get.asJson.hcursor
           document.downField("profile").keys.map(_.toSet) mustBe Some(Set("readings"))
           document.downField("previousProfile").keys.map(_.toSet) mustBe Some(Set("readings"))
@@ -140,22 +129,21 @@ class MarketStateRepositorySpec extends MongoSpec {
           _          <- service.processTradeOrderPlacement(Trades.order.copy(time = ts), PendingSettlement.Direct)
           positioned <- service.getState(Users.uid, Markets.gbpeur)
           _          <- service.reconcileEntryPrice(positioned, BrokerPosition.Open(TradeOrder.Position.Buy, BigDecimal("1.25")))
-          _          <- service.processSignals(Users.uid, Markets.gbpeur, Processing.batch(List(signal)))
+          sameResult <- service.processSignals(Users.uid, Markets.gbpeur, Processing.batch(List(signal)))
           sameCandle <- service.getState(Users.uid, Markets.gbpeur)
-          sameActions = dispatcher.submittedActions.toList
-          _          <- service.processSignals(Users.uid, Markets.gbpeur, Processing.batch(List(signal.copy(time = ts.plusSeconds(3600)))))
+          nextResult <- service.processSignals(Users.uid, Markets.gbpeur, Processing.batch(List(signal.copy(time = ts.plusSeconds(3600)))))
           nextCandle <- service.getState(Users.uid, Markets.gbpeur)
-        yield (sameCandle, sameActions, nextCandle)).map { (sameCandle, sameActions, nextCandle) =>
+        yield (sameResult, sameCandle, nextResult, nextCandle)).map { (sameResult, sameCandle, nextResult, nextCandle) =>
           sameCandle.profile mustBe state.profile
           sameCandle.lastCandleTime mustBe Some(ts)
           sameCandle.lastTimeStateCandle mustBe Some(ts)
           sameCandle.currentPosition.flatMap(_.openPrice) mustBe Some(BigDecimal("1.25"))
-          sameActions mustBe empty
+          sameResult mustBe None
           nextCandle.profile.trend() mustBe Some(Reading.Trend(Direction.Downward, ts.plusSeconds(3600)))
           nextCandle.previousProfile mustBe Some(state.profile)
-          dispatcher.submittedActions mustBe List(
-            Action.ProcessMarketStateUpdate(Users.uid, Markets.gbpeur, Some(ts.plusSeconds(3600)), Some(0L))
-          )
+          nextResult.map(_.lastTimeStateCandle) mustBe Some(Some(ts.plusSeconds(3600)))
+          nextResult.map(_.configRevision) mustBe Some(Some(0L))
+          dispatcher.submittedActions mustBe empty
         }
       }
 
@@ -168,7 +156,7 @@ class MarketStateRepositorySpec extends MongoSpec {
         yield (accepted, res)
 
         result.map { case (accepted, res) =>
-          accepted mustBe true
+          accepted mustBe res
           res.map(_.withTime(ts)) mustBe Some(state.copy(version = Some(1)))
         }
       }
@@ -183,7 +171,7 @@ class MarketStateRepositorySpec extends MongoSpec {
         yield (accepted, res)
 
         result.map { case (accepted, res) =>
-          accepted mustBe true
+          accepted mustBe res
           res.map(_.profile) mustBe Some(Markets.profile)
           res.flatMap(_.lastTimeStateCandle) mustBe Some(ts)
           res.flatMap(_.version) mustBe Some(2)
@@ -202,7 +190,7 @@ class MarketStateRepositorySpec extends MongoSpec {
         yield (accepted, current, res)
 
         result.map { case (accepted, current, res) =>
-          accepted mustBe false
+          accepted mustBe None
           res mustBe current
         }
       }
@@ -218,7 +206,7 @@ class MarketStateRepositorySpec extends MongoSpec {
         yield (accepted, res)
 
         result.map { case (accepted, res) =>
-          accepted mustBe false
+          accepted mustBe None
           res.flatMap(_.currentPosition) mustBe Some(Markets.positionState)
           res.map(_.profile) mustBe Some(MarketProfile())
         }
@@ -234,7 +222,7 @@ class MarketStateRepositorySpec extends MongoSpec {
               base     <- repo.find(Users.uid, cp).map(_.getOrElse(initial.copy(currencyPair = cp)))
               accepted <- List.tabulate(8)(i => repo.save(base.copy(lastCandleTime = Some(ts.plusSeconds(i))))).parSequence
               states   <- repo.getAll(Users.uid).map(_.filter(_.currencyPair == cp))
-            yield (accepted.count(identity), states.size)
+            yield (accepted.count(_.isDefined), states.size)
           }
           .map(_ mustBe List((1, 1), (1, 1)))
       }
@@ -249,7 +237,7 @@ class MarketStateRepositorySpec extends MongoSpec {
 
         result.map { case (unversioned, accepted, res) =>
           unversioned.version mustBe Some(0)
-          accepted mustBe true
+          accepted mustBe res
           res.flatMap(_.version) mustBe Some(1)
           res.map(_.profile) mustBe Some(Markets.profile)
         }
@@ -265,7 +253,7 @@ class MarketStateRepositorySpec extends MongoSpec {
         yield (accepted, res)
 
         result.map { case (accepted, res) =>
-          accepted mustBe false
+          accepted mustBe None
           res mustBe None
         }
       }
@@ -284,7 +272,7 @@ class MarketStateRepositorySpec extends MongoSpec {
 
         result.map { case (recreated, accepted, res) =>
           recreated.flatMap(_.version) mustBe Some(1)
-          accepted mustBe false
+          accepted mustBe None
           res mustBe recreated
         }
       }
@@ -300,7 +288,7 @@ class MarketStateRepositorySpec extends MongoSpec {
         yield (accepted, res)
 
         result.map { case (accepted, res) =>
-          accepted mustBe false
+          accepted mustBe None
           res mustBe None
         }
       }
@@ -314,19 +302,20 @@ class MarketStateRepositorySpec extends MongoSpec {
         val result     = for
           repo          <- MarketStateRepository.make(db)
           service       <- MarketService.make[IO](repo, dispatcher, Processing.fixed)
-          _             <- service.processSignals(Users.uid, Markets.gbpeur, Processing.batch(List(newer)))
+          firstResult   <- service.processSignals(Users.uid, Markets.gbpeur, Processing.batch(List(newer)))
           acceptedState <- repo.find(Users.uid, Markets.gbpeur)
-          _             <- service.processSignals(Users.uid, Markets.gbpeur, Processing.batch(List(older)))
-          _             <- service.processSignals(Users.uid, Markets.gbpeur, Processing.batch(List(newer)))
+          olderResult   <- service.processSignals(Users.uid, Markets.gbpeur, Processing.batch(List(older)))
+          repeatResult  <- service.processSignals(Users.uid, Markets.gbpeur, Processing.batch(List(newer)))
           state         <- repo.find(Users.uid, Markets.gbpeur)
-        yield (acceptedState, state)
+        yield (firstResult, olderResult, repeatResult, acceptedState, state)
 
-        result.map { case (acceptedState, state) =>
+        result.map { case (firstResult, olderResult, repeatResult, acceptedState, state) =>
           state mustBe acceptedState
           state.flatMap(_.profile.trend()) mustBe Some(Reading.Trend(Direction.Upward, newer.time))
-          dispatcher.submittedActions.toList mustBe List(
-            Action.ProcessMarketStateUpdate(Users.uid, Markets.gbpeur, Some(newer.time), Some(0L))
-          )
+          firstResult mustBe acceptedState
+          olderResult mustBe None
+          repeatResult mustBe None
+          dispatcher.submittedActions mustBe empty
         }
       }
 
@@ -341,27 +330,24 @@ class MarketStateRepositorySpec extends MongoSpec {
         val result     = for
           repo    <- MarketStateRepository.make(db)
           service <- MarketService.make[IO](repo, dispatcher, Processing.fixed)
-          _       <- service.processSignals(
+          r1      <- service.processSignals(
             Users.uid,
             Markets.gbpeur,
             Processing.batch(List(Signals.trend(Direction.Downward, time = previousCandle)))
           )
-          _          <- service.processSignals(trendSignal.userId, trendSignal.currencyPair, Processing.batch(List(trendSignal)))
+          r2         <- service.processSignals(trendSignal.userId, trendSignal.currencyPair, Processing.batch(List(trendSignal)))
           trendState <- repo.find(Users.uid, Markets.gbpeur)
-          _          <- service.processSignals(Users.uid, Markets.gbpeur, Processing.batch(List(candleSignal)))
+          r3         <- service.processSignals(Users.uid, Markets.gbpeur, Processing.batch(List(candleSignal)))
           state      <- repo.find(Users.uid, Markets.gbpeur)
-        yield (trendState, state)
+        yield (List(r1, r2, r3).flatten.flatMap(_.lastTimeStateCandle), trendState, state)
 
-        result.map { case (trendState, state) =>
+        result.map { case (evaluatedCandles, trendState, state) =>
           trendState.flatMap(_.lastCandleTime) mustBe Some(completedCandle)
           state.flatMap(_.lastCandleTime) mustBe Some(followingCandle)
           state.flatMap(s => s.profile.number(IndicatorId.forValue(ValueRole.Price))) mustBe Some(BigDecimal("1.25"))
           state.flatMap(_.profile.trend()) mustBe Some(Reading.Trend(Direction.Upward, trendSignal.time))
-          dispatcher.submittedActions.toList mustBe List(
-            Action.ProcessMarketStateUpdate(Users.uid, Markets.gbpeur, Some(previousCandle), Some(0L)),
-            Action.ProcessMarketStateUpdate(Users.uid, Markets.gbpeur, Some(completedCandle), Some(0L)),
-            Action.ProcessMarketStateUpdate(Users.uid, Markets.gbpeur, Some(followingCandle), Some(0L))
-          )
+          evaluatedCandles mustBe List(previousCandle, completedCandle, followingCandle)
+          dispatcher.submittedActions mustBe empty
         }
       }
 
@@ -381,17 +367,18 @@ class MarketStateRepositorySpec extends MongoSpec {
               sources = Processing.sources
             )
           )
-          _            <- setPosition(repo, Markets.gbpeur, Some(PositionState(TradeOrder.Position.Buy, ts)))
-          service      <- MarketService.make[IO](repo, dispatcher, Processing.fixed)
-          firstAttempt <- (service.processSignals(
+          _           <- setPosition(repo, Markets.gbpeur, Some(PositionState(TradeOrder.Position.Buy, ts)))
+          service     <- MarketService.make[IO](repo, dispatcher, Processing.fixed)
+          firstResult <- service.processSignals(
             Users.uid,
             data.currencyPair,
             Processing
               .batch(List(Signals.trend(Direction.Downward, time = reopenedAt)))
               .copy(interval = data.interval, candleTime = data.latestTime, closureGap = SignalBatch.closureGap(data))
-          ) *> IO.raiseError[Unit](failure)).attempt
-          firstShift <- repo.find(Users.uid, Markets.gbpeur)
-          _          <- service.processSignals(
+          )
+          firstAttempt  <- IO.raiseError[Unit](failure).attempt
+          firstShift    <- repo.find(Users.uid, Markets.gbpeur)
+          repeatResult1 <- service.processSignals(
             Users.uid,
             data.currencyPair,
             Processing
@@ -399,24 +386,25 @@ class MarketStateRepositorySpec extends MongoSpec {
               .copy(interval = data.interval, candleTime = data.latestTime, closureGap = SignalBatch.closureGap(data))
           )
           repeatedShift <- repo.find(Users.uid, Markets.gbpeur)
-          _             <- service.processSignals(
+          repeatResult2 <- service.processSignals(
             Users.uid,
             Markets.gbpeur,
             Processing.batch(List(Signals.trend(Direction.Downward, time = reopenedAt)))
           )
           state <- repo.find(Users.uid, Markets.gbpeur)
-        yield (firstAttempt, firstShift, repeatedShift, state)
+        yield (firstResult, repeatResult1, repeatResult2, firstAttempt, firstShift, repeatedShift, state)
 
-        result.map { case (firstAttempt, firstShift, repeatedShift, state) =>
+        result.map { case (firstResult, repeatResult1, repeatResult2, firstAttempt, firstShift, repeatedShift, state) =>
           firstAttempt mustBe Left(failure)
           repeatedShift mustBe firstShift
           firstShift.flatMap(_.profile.trend()) mustBe Some(Reading.Trend(Direction.Downward, reopenedAt))
           firstShift.flatMap(_.currentPosition).map(_.openedAt) mustBe Some(shiftedAt)
           state.flatMap(_.lastCandleTime) mustBe Some(reopenedAt)
           state.flatMap(_.profile.trend()) mustBe Some(Reading.Trend(Direction.Downward, reopenedAt))
-          dispatcher.submittedActions.toList mustBe List(
-            Action.ProcessMarketStateUpdate(Users.uid, Markets.gbpeur, Some(reopenedAt), Some(0L))
-          )
+          firstResult.map(_.lastTimeStateCandle) mustBe Some(Some(reopenedAt))
+          repeatResult1 mustBe None
+          repeatResult2 mustBe None
+          dispatcher.submittedActions mustBe empty
         }
       }
 
@@ -599,7 +587,7 @@ class MarketStateRepositorySpec extends MongoSpec {
           val delayedEntry = Trades.order.copy(
             time = ts.plusSeconds(5),
             executions = List(Trades.execution.copy(time = ts.plusSeconds(5), transactionId = "10", tradeIds = List("10"))),
-            brokerPosition = Some(BrokerPosition.Open(TradeOrder.Position.Buy, BigDecimal("1.20"), List("10")))
+            brokerPosition = Some(BrokerPosition.Open(TradeOrder.Position.Buy, BigDecimal("1.20")))
           )
           val result = for
             repo    <- MarketStateRepository.make(db)
@@ -659,7 +647,7 @@ class MarketStateRepositorySpec extends MongoSpec {
         yield (saved, stored, pending)
 
         result.map { (saved, stored, pending) =>
-          saved mustBe true
+          saved mustBe stored
           stored.map(_.pendingOrder) mustBe Some(None)
           pending mustBe Nil
         }
@@ -695,8 +683,8 @@ class MarketStateRepositorySpec extends MongoSpec {
         yield (stored, stale, state)
 
         result.map { (stored, stale, state) =>
-          stored mustBe true
-          stale mustBe false
+          stored mustBe state
+          stale mustBe None
           state.flatMap(_.pendingOrder) mustBe Some(pendingClose)
           state.map(_.profile) mustBe Some(MarketProfile())
         }
@@ -793,7 +781,7 @@ class MarketStateRepositorySpec extends MongoSpec {
   private def interceptFirstSave(delegate: MarketStateRepository[IO])(concurrentWrite: IO[Unit]): IO[MarketStateRepository[IO]] =
     Ref.of[IO, Boolean](false).map { intercepted =>
       new MarketStateRepository[IO] {
-        override def save(state: MarketState): IO[Boolean] =
+        override def save(state: MarketState): IO[Option[MarketState]] =
           intercepted.getAndSet(true).flatMap(done => IO.unlessA(done)(concurrentWrite)) *> delegate.save(state)
         override def getAll(uid: UserId): IO[List[MarketState]]                   = delegate.getAll(uid)
         override def findAllWithPendingOrder: IO[List[MarketState]]               = delegate.findAllWithPendingOrder

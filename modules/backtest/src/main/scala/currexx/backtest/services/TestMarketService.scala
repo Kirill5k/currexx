@@ -15,13 +15,15 @@ final private class TestMarketStateRepository[F[_]: Monad](
 )(using
     clock: Clock[F]
 ) extends MarketStateRepository[F]:
-  override def delete(uid: UserId, cp: CurrencyPair): F[Unit] = Monad[F].unit
-  override def deleteAll(uid: UserId): F[Unit]                = Monad[F].unit
-  override def save(updated: MarketState): F[Boolean]         =
+  override def delete(uid: UserId, cp: CurrencyPair): F[Unit]     = Monad[F].unit
+  override def deleteAll(uid: UserId): F[Unit]                    = Monad[F].unit
+  override def save(updated: MarketState): F[Option[MarketState]] =
     clock.now.flatMap { now =>
       state.modify { s =>
-        if (s.version != updated.version) (s, false)
-        else (updated.copy(lastUpdatedAt = now, version = nextVersion(s)), true)
+        if (s.version != updated.version) (s, None)
+        else
+          val saved = updated.copy(lastUpdatedAt = now, version = nextVersion(s))
+          (saved, Some(saved))
       }
     }
   private def nextVersion(s: MarketState): Option[Long]  = Some(s.version.fold(1L)(_ + 1))

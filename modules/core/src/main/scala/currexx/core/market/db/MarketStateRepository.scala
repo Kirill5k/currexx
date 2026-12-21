@@ -4,7 +4,8 @@ import cats.effect.Async
 import cats.syntax.applicativeError.*
 import cats.syntax.functor.*
 import cats.syntax.flatMap.*
-import com.mongodb.MongoWriteException
+import com.mongodb.{MongoCommandException, MongoWriteException}
+import com.mongodb.client.model.ReturnDocument
 import currexx.domain.market.{CurrencyPair, Interval}
 import currexx.domain.user.UserId
 import currexx.domain.errors.AppError
@@ -16,14 +17,14 @@ import mongo4cats.circe.MongoJsonCodecs
 import mongo4cats.bson.syntax.*
 import mongo4cats.circe.given
 import io.circe.syntax.*
-import mongo4cats.models.collection.{IndexOptions, UpdateOptions}
+import mongo4cats.models.collection.{FindOneAndUpdateOptions, IndexOptions}
 import mongo4cats.collection.MongoCollection
 import mongo4cats.operations.{Filter, Index, Update}
 import mongo4cats.database.MongoDatabase
 
 trait MarketStateRepository[F[_]]:
-  // Returns false when the stored state no longer matches the snapshot. A state without a version is created.
-  def save(state: MarketState): F[Boolean]
+  // Returns None when the stored state no longer matches the snapshot. A state without a version is created.
+  def save(state: MarketState): F[Option[MarketState]]
   def getAll(uid: UserId): F[List[MarketState]]
   def findAllWithPendingOrder: F[List[MarketState]]
   def deleteAll(uid: UserId): F[Unit]
@@ -54,9 +55,9 @@ final private class LiveMarketStateRepository[F[_]](
       case Some(0L)      => Filter.notExists(VersionField) && Filter.eq("createdAt", state.createdAt)
       case Some(version) => Filter.eq(VersionField, version) && Filter.eq("createdAt", state.createdAt)
 
-  override def save(state: MarketState): F[Boolean] =
+  override def save(state: MarketState): F[Option[MarketState]] =
     collection
-      .updateOne(
+      .findOneAndUpdate(
         userIdAndCurrencyPairEq(state.userId, state.currencyPair) && sameSnapshot(state),
         Update
           .set("profile", state.profile)
@@ -76,11 +77,14 @@ final private class LiveMarketStateRepository[F[_]](
           .setOnInsert("userId", state.userId.toObjectId)
           .setOnInsert("currencyPair", state.currencyPair)
           .setOnInsert("createdAt", state.createdAt),
-        UpdateOptions(upsert = state.version.isEmpty)
+        FindOneAndUpdateOptions(upsert = state.version.isEmpty, returnDocument = ReturnDocument.AFTER)
       )
-      .map(res => res.getMatchedCount > 0 || res.getUpsertedId != null)
+      .mapOpt(_.toDomain)
       // A rejected upsert of a new state collides with the unique user/pair index: the state was created concurrently.
-      .recover { case error: MongoWriteException if error.getError.getCode == 11000 => false }
+      .recover {
+        case error: MongoCommandException if error.getErrorCode == 11000   => None
+        case error: MongoWriteException if error.getError.getCode == 11000 => None
+      }
 
   override def getAll(uid: UserId): F[List[MarketState]] =
     collection

@@ -84,21 +84,20 @@ The `Action` enum (modules/core/src/main/scala/currexx/core/common/action/Action
 - `TriggerMonitor` - Run a scheduled monitor if its generation is still current and schedule the next generation; retried persistently on transient failures
 - `FetchMarketData` - Retrieve market data from external APIs
 - `ProcessMarketData` - Process fetched data through signal detection
-- `ProcessSignals` - Handle detected signals and update market state
-- `ProcessMarketStateUpdate` - Evaluate entries only for the current candle. A delayed update can still close the same position using the original candle's readings if the interval and configuration have not changed.
+- `ProcessSignals` - Handle detected signals, update market state, and evaluate trading rules immediately under the same pair lock. If evaluation fails transiently, queue a delayed `ProcessMarketStateUpdate` retry outside the lock.
+- `ProcessMarketStateUpdate` - Delayed retry of rule evaluation. Evaluates entries only for the current candle; a delayed update can still close the same position using the original candle's readings if the interval and configuration have not changed.
 - `ProcessTradeOrderPlacement` - Apply the broker result and clear the matching pending order in one state write.
+- `SaveOrderStatus` / `SaveTradeOrder` - Retry failed order status or trade order persistence persistently on transient errors after a confirmed broker response, deduplicated by deterministic `_id`.
 - `StorePendingOrder` - Store a market-closed order or an unconfirmed automated close with its account, trade IDs, signal candle and configuration revision. An exit also keeps its original reference quote when available.
 - `RetryPendingOrder` - Recheck the account, trade IDs and signal validity before retrying, discarding directly under the pair lock when no longer valid. Pure closes use their original reference quote (if any) without calling market-data feeds; flips fetch a fresh quote only after the close succeeds. A flip whose close went through but whose entry the broker could not take yet (market closed, outage) stays stored: its next retry finds nothing to close and sends the entry again. A fresh flip in the same situation holds nothing and leaves the pair flat.
-- `ResumePendingOrders` - Retry startup preparation after a failure. Mark stored entries for reconciliation before allowing signal processing or scheduling monitors. Broker checks run separately for each pair.
+- `ResumePendingOrders` - Queued once at startup and retried persistently on failure. Mark stored entries for reconciliation before allowing signal processing or scheduling monitors. Broker checks run separately for each pair.
 - `ResumePendingOrder` - Check the broker for a possible entry fill (or an already-recorded flip exit) before expiring the entry and resuming only a guarded exit. Never resubmit an uncertain entry.
 
 The `ActionDispatcher` queues actions and the `ActionProcessor` handles them asynchronously. Services communicate by dispatching actions, not by calling each other directly.
 
 `DELETE /trade/orders` queues `CloseOpenOrders` or `CloseAllOpenOrders`. A 204 confirms queuing, not execution. Log actions with `logName`, not their full payloads.
 
-`TradeService` owns the per-user, per-pair mutex. `ActionProcessor` uses `withPairLock` before reading or updating market state. It applies a rule close or stores its pending retry before releasing the lock. If the write fails, retry the write, not the broker request. Manual orders, direct closes and profit checks lock internally; do not wrap them again.
-
-After a same-side fill, keep the previous trade IDs and the new fill separate until the broker confirms the position. If an original trade remains open, keep the original opening time. If the position reopened, use the new fill time. Until confirmation, `PositionOpenFor` and its negation cannot trigger if the two opening times give different results.
+`TradeService` owns the per-user, per-pair mutex. `ActionProcessor` uses `withPairLock` before reading or updating market state. It applies a confirmed rule placement or stores its pending retry before releasing the lock. If any persistence write fails after a broker confirmation, retry only the write, never the broker request or trading decision. Manual orders, direct closes and profit checks lock internally; do not wrap them again.
 
 Oanda broker reads retry once in the HTTP client. Ordinary broker outages get up to five action retries, with the delay outside the lock. A failed account or position read does not discard a pending exit.
 
@@ -236,8 +235,8 @@ Startup sequence:
 3. Create ActionDispatcher
 4. Initialize clients, services (auth, signals, monitors, markets, trades, settings)
 5. Create HTTP endpoints (Health, Auth, Signals, Monitors, Markets, Trades, Settings)
-6. Start ActionProcessor, LogEventProcessor, the HTTP server and pending-order preparation in parallel. Signal processing waits for preparation outside the pair lock.
-7. Queue recovery for each stored order and dispatch `RescheduleAllMonitors`.
+6. Dispatch `ResumePendingOrders`, then start ActionProcessor, LogEventProcessor and the HTTP server in parallel. Signal processing waits for preparation outside the pair lock.
+7. `ResumePendingOrders` marks stored entries for reconciliation, queues per-pair `ResumePendingOrder` checks, and dispatches `RescheduleAllMonitors`.
 
 ## File Naming Conventions
 

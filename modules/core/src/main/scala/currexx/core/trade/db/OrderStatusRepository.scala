@@ -1,8 +1,10 @@
 package currexx.core.trade.db
 
 import cats.effect.Async
+import cats.syntax.applicativeError.*
 import cats.syntax.flatMap.*
 import cats.syntax.functor.*
+import com.mongodb.MongoWriteException
 import currexx.core.common.db.Repository
 import currexx.core.common.db.Repository.Field
 import currexx.core.common.http.SearchParams
@@ -25,7 +27,10 @@ final private class LiveOrderStatusRepository[F[_]: Async](
 ) extends OrderStatusRepository[F]:
 
   def save(top: TradeOrderPlacement, status: OrderPlacementStatus): F[Unit] =
-    collection.insertOne(OrderStatusEntity.from(top, status, build)).void
+    collection
+      .insertOne(OrderStatusEntity.from(top, status, build))
+      .void
+      .recover { case error: MongoWriteException if error.getError.getCode == 11000 => () }
 
   def getStatistics(uid: UserId, sp: SearchParams): F[OrderStatistics] =
     collection

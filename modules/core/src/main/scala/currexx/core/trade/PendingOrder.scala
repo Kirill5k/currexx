@@ -109,7 +109,7 @@ enum PendingOrder derives ConfiguredCodec:
     case _: PendingOrder.Open      => None
 
   // The order as it may be sent for a market state that has this latest candle and this configuration revision.
-  def validFor(candleTime: Option[Instant], configRevision: Option[Long]): Option[PendingOrder] = this match
+  def validFor(candleTime: Option[Instant], configRevision: Option[Long]): Option[PendingOrder.Submittable] = this match
     case c: PendingOrder.Close                                                  => Some(c)
     case o: PendingOrder.Open if o.entry.isValidFor(candleTime, configRevision) => Some(o)
     case _: PendingOrder.Open                                                   => None
@@ -128,6 +128,8 @@ enum PendingOrder derives ConfiguredCodec:
     case _ => false
 
 object PendingOrder:
+  type Submittable = Close | Open | Flip
+
   given Configuration = Configuration.default.withDiscriminator("kind").withTransformConstructorNames(_.toLowerCase)
 
   private val InitialRetryDelay = 30.seconds

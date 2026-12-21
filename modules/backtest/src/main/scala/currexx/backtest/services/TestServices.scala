@@ -67,17 +67,16 @@ final class TestServices[F[_]] private (
       userId <- appState.userIdRef.get
       _      <- signalService.processMarketData(userId, signalData, signalDetector)
       _      <- collectPendingActions { case Action.ProcessSignals(uid, cp, batch) =>
-        marketService.processSignals(uid, cp, batch)
-      }
-      _ <- collectPendingActions { case Action.ProcessMarketStateUpdate(uid, cp, _, _, _) =>
-        marketService.getState(uid, cp).flatMap(tradeService.processMarketStateUpdate).flatMap(_.traverse_(applyOrder))
+        marketService
+          .processSignals(uid, cp, batch)
+          .flatMap(_.traverse_(state => tradeService.processMarketStateUpdate(state).flatMap(_.traverse_(applyOrder))))
       }
       _ <- applyOrderActions
     yield ()
 
-  private def applyOrderActions: F[Unit] = collectPendingActions { case a: Action.ExitUpdate => applyOrder(a) }
+  private def applyOrderActions: F[Unit] = collectPendingActions { case a: Action.StateUpdate => applyOrder(a) }
 
-  private def applyOrder(action: Action.ExitUpdate): F[Unit] = action match {
+  private def applyOrder(action: Action.StateUpdate): F[Unit] = action match {
     case Action.ProcessTradeOrderPlacement(top, settlement) => marketService.processTradeOrderPlacement(top, settlement)
     case Action.StorePendingOrder(uid, cp, order)           => marketService.storePendingOrder(uid, cp, order)
   }
@@ -103,7 +102,11 @@ final class TestServices[F[_]] private (
       dataWindow <- appState.dataWindowRef.get
       stats      <- F.fromEither(
         OrderStatsCollector.collect(
-          orders.map(order => order.copy(time = appState.accountingTime(order.time))),
+          orders.map { order =>
+            // Use the broker fill timestamp so a reversal entry whose placement time advances by 1ms still accounts at the bar open.
+            val fillTime = order.executions.map(_.time).minOption.getOrElse(order.time)
+            order.copy(time = appState.accountingTime(fillTime))
+          },
           marks.reverse,
           riskSettings,
           dataWindow

@@ -21,16 +21,8 @@ final case class PositionState(
     openedAt: Instant,
     // Entry price of the open position as reported by the broker; used by price-distance stops. Optional for codec
     // backward-compatibility with states persisted before this field existed.
-    openPrice: Option[BigDecimal] = None,
-    // Broker trade IDs currently belonging to this position; distinguishes a genuine position increase from a reopening
-    // on the same side after a delayed exit. Optional for backward-compatibility with older documents.
-    tradeIds: Option[List[String]] = None,
-    // A same-side fill without a broker snapshot can be an increase or a reopening.
-    unconfirmedFill: Option[UnconfirmedFill] = None
-) derives Codec.AsObject:
-  def needsConfirmation: Boolean = openPrice.isEmpty || unconfirmedFill.nonEmpty
-
-final case class UnconfirmedFill(time: Instant, tradeIds: List[String]) derives Codec.AsObject
+    openPrice: Option[BigDecimal] = None
+) derives Codec.AsObject
 
 /** Ordering mark of the latest applied trade placement. Prefers numeric broker transaction IDs when available, falling back to time. */
 final case class PlacementMark(
@@ -76,10 +68,7 @@ final case class MarketState(
   def adjustForMarketClosure(gap: FiniteDuration, reopenedAt: Instant): MarketState =
     copy(
       profile = profile.adjustForMarketClosure(gap, reopenedAt),
-      currentPosition = currentPosition.map { p =>
-        def shift(time: Instant): Instant = if time.isBefore(reopenedAt) then time.plus(gap) else time
-        p.copy(openedAt = shift(p.openedAt), unconfirmedFill = p.unconfirmedFill.map(f => f.copy(time = shift(f.time))))
-      }
+      currentPosition = currentPosition.map(p => if p.openedAt.isBefore(reopenedAt) then p.copy(openedAt = p.openedAt.plus(gap)) else p)
     )
 
 object MarketState:

@@ -5,6 +5,7 @@ import cats.syntax.applicative.*
 import cats.syntax.flatMap.*
 import cats.syntax.foldable.*
 import cats.syntax.functor.*
+import cats.syntax.traverse.*
 import currexx.core.common.action.{Action, ActionDispatcher}
 import currexx.core.market.db.MarketStateRepository
 import currexx.core.settings.StrategyRuntime
@@ -25,7 +26,7 @@ trait MarketService[F[_]]:
   def getState(uid: UserId, cp: CurrencyPair): F[MarketState]
   def clearState(uid: UserId, closePendingOrders: Boolean): F[Unit]
   def clearState(uid: UserId, cp: CurrencyPair, closePendingOrders: Boolean): F[Unit]
-  def processSignals(uid: UserId, cp: CurrencyPair, batch: SignalBatch): F[Unit]
+  def processSignals(uid: UserId, cp: CurrencyPair, batch: SignalBatch): F[Option[MarketState]]
   def processTradeOrderPlacement(top: TradeOrderPlacement, settlement: PendingSettlement): F[Unit]
   def reconcileEntryPrice(state: MarketState, brokerPosition: BrokerPosition): F[MarketState]
   def storePendingOrder(uid: UserId, cp: CurrencyPair, order: PendingOrder): F[Unit]
@@ -102,10 +103,10 @@ final private class LiveMarketService[F[_]](
         case StoreOutcome.Skipped(_)   => state.pendingOrder
       F.pure(Some(state.copy(pendingOrder = pending) -> outcome))
     }.flatMap(_.traverse_ {
-      case StoreOutcome.Stored(held) =>
+      case (_, StoreOutcome.Stored(held)) =>
         logger.warn(s"${held.action.print} on $uid/$cp is pending and will be retried") >>
           dispatcher.dispatch(Action.RetryPendingOrder(uid, cp, held.requestedAt, 1))
-      case StoreOutcome.Skipped(why) => logger.info(s"order on $uid/$cp is not stored: $why")
+      case (_, StoreOutcome.Skipped(why)) => logger.info(s"order on $uid/$cp is not stored: $why")
     })
 
   override def markForReconciliation(uid: UserId, cp: CurrencyPair, requestedAt: Instant): F[Unit] =
@@ -144,53 +145,26 @@ final private class LiveMarketService[F[_]](
     }
 
   // A filled entry takes the broker's position as a whole, so applying the same placement again changes nothing.
-  // Preserve `openedAt` only when the broker confirms a continuation/increase (or replay) of the existing position;
-  // a reopening on the same side after a delayed exit starts fresh at `filledAt`.
+  // An entry that has not filled yet leaves a position on its side as it was, or opens one without a price.
   private def positionAfterEntry(
       current: Option[PositionState],
       enter: TradeOrder.Enter,
       top: TradeOrderPlacement
   ): Option[PositionState] = {
-    def onSide(side: TradeOrder.Position): Option[PositionState] = current.filter(_.position == side)
-    val execTradeIds                                             = top.executions.flatMap(_.tradeIds).distinct
-
-    def filled(
-        side: TradeOrder.Position,
-        openPrice: Option[BigDecimal],
-        brokerTradeIds: List[String]
-    ): PositionState = {
+    def onSide(side: TradeOrder.Position): Option[PositionState]                        = current.filter(_.position == side)
+    def filled(side: TradeOrder.Position, openPrice: Option[BigDecimal]): PositionState =
       val filledAt = top.executions.map(_.time).minOption.getOrElse(top.time)
-      onSide(side) match
-        case Some(prev) =>
-          // Keep the original IDs separate from new fills until the broker can tell us which trades survived.
-          val fill = prev.unconfirmedFill match
-            case Some(first) => first.copy(tradeIds = (first.tradeIds ++ execTradeIds).distinct)
-            case None        => UnconfirmedFill(filledAt, execTradeIds)
-          confirmPosition(prev.copy(openPrice = openPrice, unconfirmedFill = Some(fill)), brokerTradeIds)
-        case None =>
-          val ids = if brokerTradeIds.nonEmpty then brokerTradeIds else execTradeIds
-          PositionState(side, filledAt, openPrice, Option.when(ids.nonEmpty)(ids.distinct))
-    }
+      PositionState(side, onSide(side).fold(filledAt)(_.openedAt), openPrice)
 
     top.brokerPosition match
-      case Some(BrokerPosition.Flat)                        => None
-      case Some(BrokerPosition.Open(side, price, tradeIds)) => Some(filled(side, Some(price), tradeIds))
-      case Some(BrokerPosition.Unknown)                     => Some(filled(enter.position, None, Nil))
-      case None => Some(onSide(enter.position).getOrElse(PositionState(enter.position, top.time)))
+      case Some(BrokerPosition.Flat)              => None
+      case Some(BrokerPosition.Open(side, price)) => Some(filled(side, Some(price)))
+      case Some(BrokerPosition.Unknown)           => Some(filled(enter.position, None))
+      case None                                   => Some(onSide(enter.position).getOrElse(PositionState(enter.position, top.time)))
   }
 
-  private def confirmPosition(pos: PositionState, ids: List[String]): PositionState =
-    if ids.isEmpty then pos
-    else
-      val reopened = pos.unconfirmedFill.filter { fill =>
-        pos.tradeIds match
-          case Some(previous) if previous.nonEmpty => !previous.exists(ids.contains)
-          case _                                   => ids.forall(fill.tradeIds.contains)
-      }
-      pos.copy(openedAt = reopened.fold(pos.openedAt)(_.time), tradeIds = Some(ids.distinct), unconfirmedFill = None)
-
-  // Repair price and position age only against the snapshot used for the broker read.
-  // A flat broker position may still have an entry pending, so it clears nothing.
+  // The broker's position describes the one held when `state` was read, so its price is saved only against that snapshot.
+  // Only a missing price is filled in: a flat broker position may still have an entry pending, so it clears nothing.
   override def reconcileEntryPrice(state: MarketState, brokerPosition: BrokerPosition): F[MarketState] = {
     def warnIfUnpriced(s: MarketState): F[Unit] =
       s.currentPosition.filter(_.openPrice.isEmpty).traverse_ { pos =>
@@ -200,18 +174,16 @@ final private class LiveMarketService[F[_]](
       }
 
     (state.currentPosition, brokerPosition) match
-      case (Some(pos), BrokerPosition.Open(side, price, tradeIds)) if pos.needsConfirmation && pos.position == side =>
-        val repaired = state.copy(currentPosition = Some(confirmPosition(pos.copy(openPrice = Some(price)), tradeIds)))
-        if repaired == state then F.pure(state)
-        else
-          stateRepo.save(repaired).flatMap {
-            case true  => F.pure(repaired)
-            case false => getState(state.userId, state.currencyPair).flatTap(warnIfUnpriced)
-          }
+      case (Some(pos), BrokerPosition.Open(side, price)) if pos.openPrice.isEmpty && pos.position == side =>
+        val repaired = state.copy(currentPosition = Some(pos.copy(openPrice = Some(price))))
+        stateRepo.save(repaired).flatMap {
+          case Some(saved) => F.pure(saved)
+          case None        => getState(state.userId, state.currencyPair).flatTap(warnIfUnpriced)
+        }
       case _ => warnIfUnpriced(state).as(state)
   }
 
-  override def processSignals(uid: UserId, cp: CurrencyPair, batch: SignalBatch): F[Unit] =
+  override def processSignals(uid: UserId, cp: CurrencyPair, batch: SignalBatch): F[Option[MarketState]] =
     modifyStateWithResult(uid, cp) { state =>
       runtime.load(uid).flatMap { config =>
         if config.revision != batch.revision then
@@ -225,28 +197,20 @@ final private class LiveMarketService[F[_]](
           logger.info(s"rejecting signal batch for $uid/$cp at ${batch.candleTime}: indicator definitions changed").as(None)
         else
           val transition = ProfileTransition(state, batch)
-          val hasExits   = config.trade.exists(_.strategy.closeRules.nonEmpty)
-          F.pure(Some(transition.state -> (transition, hasExits)))
+          F.pure(Some(transition.state -> transition))
       }
-    }.flatMap(_.traverse_ { (transition, hasExits) =>
+    }.flatMap(_.flatTraverse { case (saved, transition) =>
       warnOfWithdrawnReadings(uid, cp, batch, transition.withdrawn) >> (transition.outcome match
         case ProfileTransition.Outcome.Changed =>
-          val state = transition.state
-          F.unlessA(state.pendingOrder.exists(_.blocksRuleEvaluation)) {
-            def enqueue(snapshot: Option[MarketState]) =
-              dispatcher.dispatch(Action.ProcessMarketStateUpdate(uid, cp, state.lastTimeStateCandle, state.configRevision, snapshot))
-            // MongoDB stamps lastUpdatedAt on save. The transition still has the previous write's time.
-            if hasExits && state.currentPosition.nonEmpty then clock.now.flatMap(now => enqueue(Some(state.copy(lastUpdatedAt = now))))
-            else enqueue(None)
-          }
-        case ProfileTransition.Outcome.Unchanged => F.unit
+          F.pure(Option.when(!saved.pendingOrder.exists(_.blocksRuleEvaluation))(saved))
+        case ProfileTransition.Outcome.Unchanged => F.pure(None)
         case ProfileTransition.Outcome.Skipped   =>
           // A candle that is polled again restates its levels, which is not worth a line: only skipped events are
           F.whenA(batch.events.nonEmpty)(
             logger.info(
               s"skipping signal application for $uid/$cp at ${batch.candleTime}: candle was already applied or is older than the latest poll"
             )
-          ))
+          ).as(None))
     })
 
   // Logged once, on the first candle where a reading cannot be produced: until it is read again its rules stay silent, which
@@ -276,24 +240,24 @@ final private class LiveMarketService[F[_]](
   // Returns Some(state) whenever `f` returns Some, even if the state is unchanged (skips saving without losing the caller's follow-up,
   // e.g. `resumePendingOrder` still dispatches retries when a pure Close needs no modification). Returns None only when `f` returns None.
   private def modifyState(uid: UserId, cp: CurrencyPair)(f: MarketState => Option[MarketState]): F[Option[MarketState]] =
-    modifyStateWithResult(uid, cp)(s => F.pure(f(s).map(next => next -> next)))
+    modifyStateWithResult(uid, cp)(s => F.pure(f(s).map(next => next -> ()))).map(_.map(_._1))
 
   private def modifyStateWithResult[A](uid: UserId, cp: CurrencyPair)(
       f: MarketState => F[Option[(MarketState, A)]]
-  ): F[Option[A]] =
-    def attempt(n: Int): F[Option[A]] =
+  ): F[Option[(MarketState, A)]] =
+    def attempt(n: Int): F[Option[(MarketState, A)]] =
       for
         stored     <- stateRepo.find(uid, cp)
         current    <- stored.fold(clock.now.map(MarketState.initial(uid, cp, _)))(F.pure)
         transition <- f(current)
         result     <- transition match
           case None                                         => F.pure(None)
-          case Some((updated, value)) if updated == current => F.pure(Some(value))
+          case Some((updated, value)) if updated == current => F.pure(Some(current -> value))
           case Some((updated, value))                       =>
             stateRepo.save(updated).flatMap {
-              case true                         => F.pure(Some(value))
-              case false if n < MaxSaveAttempts => attempt(n + 1)
-              case false => F.raiseError(new IllegalStateException(s"market state for $uid/$cp kept changing after $n attempts"))
+              case Some(saved)                 => F.pure(Some(saved -> value))
+              case None if n < MaxSaveAttempts => attempt(n + 1)
+              case None => F.raiseError(new IllegalStateException(s"market state for $uid/$cp kept changing after $n attempts"))
             }
       yield result
     attempt(1)

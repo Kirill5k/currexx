@@ -4,7 +4,7 @@ import cats.effect.unsafe.IORuntimeConfig
 import cats.effect.{IO, IOApp}
 import currexx.clients.Clients
 import currexx.core.auth.Auth
-import currexx.core.common.action.{ActionDispatcher, ActionProcessor}
+import currexx.core.common.action.{Action, ActionDispatcher, ActionProcessor}
 import currexx.core.common.config.{AppConfig, ServerConfig}
 import currexx.core.common.http.Http
 import currexx.core.common.logging.{LogEventProcessor, Logger}
@@ -54,12 +54,12 @@ object Application extends IOApp.Simple:
               settings.service
             )
             logProcessor <- LogEventProcessor.make[IO](res.mongo, clients.messenger)
+            _            <- dispatcher.dispatch(Action.ResumePendingOrders)
             _            <- logger.info(s"starting http server on port ${config.server.port}")
             _            <- Stream(
               Server.serveEmber[IO](config.server, http.app),
               actionProcessor.run,
-              logProcessor.run,
-              Stream.eval(actionProcessor.startup)
+              logProcessor.run
             ).parJoinUnbounded.compile.drain
           yield ()
         }

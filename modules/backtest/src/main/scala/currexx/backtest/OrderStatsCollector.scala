@@ -438,19 +438,12 @@ object OrderStatsCollector {
         case (Some((_, open)), enter: TO.Enter) if enter.position == open.position =>
           Right(state.copy(invalidOrderCount = state.invalidOrderCount + 1))
 
-        case (Some((placement, open)), _: TO.Enter) =>
+        case (Some((placement, open)), nextOrder) =>
           for
             entryPrice <- fillPrice(placement)
             exitPrice  <- fillPrice(currentOrder)
             trade      <- closeTrade(open, entryPrice, placement.time, exitPrice, currentOrder.time, settings)
-          yield state.copy(trades = trade :: state.trades, openPosition = Some(currentOrder))
-
-        case (Some((placement, open)), _: TO.Exit) =>
-          for
-            entryPrice <- fillPrice(placement)
-            exitPrice  <- fillPrice(currentOrder)
-            trade      <- closeTrade(open, entryPrice, placement.time, exitPrice, currentOrder.time, settings)
-          yield state.copy(trades = trade :: state.trades, openPosition = None)
+          yield state.copy(trades = trade :: state.trades, openPosition = Option.when(nextOrder.isEnter)(currentOrder))
       }
     }
 

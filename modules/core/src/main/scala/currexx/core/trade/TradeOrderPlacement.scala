@@ -51,11 +51,11 @@ object OrderTrigger:
 enum BrokerPosition:
   case Flat
   // openPrice is the broker's volume-weighted average over the position's remaining trades
-  case Open(position: TradeOrder.Position, openPrice: BigDecimal, tradeIds: List[String] = Nil)
+  case Open(position: TradeOrder.Position, openPrice: BigDecimal)
   // The order filled, but the broker's position could not be read
   case Unknown
 
 object BrokerPosition:
   // A missing average price is reported as zero, which must not become a stop anchor
   def from(opened: OpenedTradeOrder): BrokerPosition =
-    if opened.openPrice > 0 then Open(opened.position, opened.openPrice, opened.tradeIds) else Unknown
+    if opened.openPrice > 0 then Open(opened.position, opened.openPrice) else Unknown

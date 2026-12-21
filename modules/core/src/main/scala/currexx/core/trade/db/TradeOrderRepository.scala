@@ -1,8 +1,10 @@
 package currexx.core.trade.db
 
 import cats.effect.Async
+import cats.syntax.applicativeError.*
 import cats.syntax.functor.*
 import cats.syntax.flatMap.*
+import com.mongodb.MongoWriteException
 import currexx.core.trade.TradeOrderPlacement
 import currexx.core.common.db.Repository
 import currexx.core.common.db.Repository.Field
@@ -27,7 +29,10 @@ final private class LiveTradeOrderRepository[F[_]: Async](
 ) extends TradeOrderRepository[F]:
 
   def save(top: TradeOrderPlacement): F[Unit] =
-    collection.insertOne(TradeOrderEntity.from(top)).void
+    collection
+      .insertOne(TradeOrderEntity.from(top))
+      .void
+      .recover { case error: MongoWriteException if error.getError.getCode == 11000 => () }
 
   def getAllTradedCurrencies(uid: UserId): F[List[CurrencyPair]] =
     collection
