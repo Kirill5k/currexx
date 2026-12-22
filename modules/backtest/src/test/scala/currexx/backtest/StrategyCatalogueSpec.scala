@@ -39,20 +39,27 @@ class StrategyCatalogueSpec extends AnyWordSpec with Matchers {
       }
     }
 
-    "use the 14 ATR price stop as an independent exit in the s1 and s5 families" in {
-      val familyEntries = StrategyCatalogue.entries.filter { entry =>
+    "use an ATR price stop as an independent exit in the s1 and s5 families" in {
+      val consolidatedBases = Set("s1_v2_optimized", "s1_v2_optimized_v2", "s5_optimized_v2", "s5_optimized_v3", "s5_optimized_v19")
+      val familyEntries     = StrategyCatalogue.entries.filter { entry =>
         entry.name.startsWith("s1_v2_optimized") || entry.name.startsWith("s5_optimized")
       }
       familyEntries.foreach { entry =>
         withClue(s"${entry.name}: ") {
-          (entry.strategy.indicator.leaves must contain).allOf(
-            Indicator.ValueTracking(ValueRole.Volatility, ValueSource.Close, ValueTransformation.ATR(14)),
-            Indicator.ValueTracking(ValueRole.Price, ValueSource.Close, ValueTransformation.SMA(1))
-          )
+          val leaves = entry.strategy.indicator.leaves
+          leaves must contain(Indicator.ValueTracking(ValueRole.Price, ValueSource.Close, ValueTransformation.SMA(1)))
+          val atrTrackers = leaves.collect {
+            case Indicator.ValueTracking(ValueRole.Volatility, ValueSource.Close, ValueTransformation.ATR(length)) => length
+          }
+          atrTrackers.size mustBe 1
           val stops = entry.strategy.rules.closeRules.collect { case Rule(TradeAction.ClosePosition, Rule.Condition.AnyOf(conditions)) =>
             conditions.collect { case stop: Rule.Condition.PriceMovedAgainstEntry => stop }
           }.flatten
-          stops mustBe List(Rule.Condition.PriceMovedAgainstEntry(nAtr = 14.0))
+          stops.size mustBe 1
+          if (consolidatedBases.contains(entry.name)) {
+            atrTrackers mustBe List(14)
+            stops mustBe List(Rule.Condition.PriceMovedAgainstEntry(nAtr = 14.0))
+          }
         }
       }
     }
@@ -63,6 +70,7 @@ class StrategyCatalogueSpec extends AnyWordSpec with Matchers {
       val candles100 = List(CandleCount.fromUnsafe(100))
       val candles104 = List(CandleCount.fromUnsafe(104))
       val candles150 = List(CandleCount.fromUnsafe(150))
+      val candles250 = List(CandleCount.fromUnsafe(250))
       val expected   = List(
         Entry("s2_optimized", TestStrategy.s2_optimized),
         Entry("s2_optimized_v2", TestStrategy.s2_optimized_v2),
@@ -84,7 +92,46 @@ class StrategyCatalogueSpec extends AnyWordSpec with Matchers {
         Entry("s13", TestStrategy.s13),
         Entry("s13_optimized", TestStrategy.s13_optimized),
         Entry("s12", TestStrategy.s12),
-        Entry("s12_optimized", TestStrategy.s12_optimized)
+        Entry("s12_optimized", TestStrategy.s12_optimized),
+        Entry("s2_optimized_v32", TestStrategy.s2_optimized_v32, batchCandleCounts = candles250),
+        Entry("s2_optimized_v33", TestStrategy.s2_optimized_v33, batchCandleCounts = candles250),
+        Entry("s2_optimized_v34", TestStrategy.s2_optimized_v34, batchCandleCounts = candles250),
+        Entry("s2_optimized_v35", TestStrategy.s2_optimized_v35, batchCandleCounts = candles250),
+        Entry("s10_optimized_v28", TestStrategy.s10_optimized_v28, batchCandleCounts = candles250),
+        Entry("s10_optimized_v29", TestStrategy.s10_optimized_v29, batchCandleCounts = candles250),
+        Entry("s10_optimized_v30", TestStrategy.s10_optimized_v30, batchCandleCounts = candles250),
+        Entry("s10_optimized_v31", TestStrategy.s10_optimized_v31, batchCandleCounts = candles250),
+        Entry("s5_optimized_v26", TestStrategy.s5_optimized_v26, batchCandleCounts = candles250),
+        Entry("s5_optimized_v27", TestStrategy.s5_optimized_v27, batchCandleCounts = candles250),
+        Entry("s5_optimized_v28", TestStrategy.s5_optimized_v28, batchCandleCounts = candles250),
+        Entry("s5_optimized_v29", TestStrategy.s5_optimized_v29, batchCandleCounts = candles250),
+        Entry("s4_optimized_v24", TestStrategy.s4_optimized_v24, batchCandleCounts = candles250),
+        Entry("s4_optimized_v25", TestStrategy.s4_optimized_v25, batchCandleCounts = candles250),
+        Entry("s4_optimized_v26", TestStrategy.s4_optimized_v26, batchCandleCounts = candles250),
+        Entry("s4_optimized_v27", TestStrategy.s4_optimized_v27, batchCandleCounts = candles250),
+        Entry("s6_optimized_v29", TestStrategy.s6_optimized_v29, batchCandleCounts = candles250),
+        Entry("s6_optimized_v30", TestStrategy.s6_optimized_v30, batchCandleCounts = candles250),
+        Entry("s6_optimized_v31", TestStrategy.s6_optimized_v31, batchCandleCounts = candles250),
+        Entry("s6_optimized_v32", TestStrategy.s6_optimized_v32, batchCandleCounts = candles250),
+        Entry("s6_optimized_v33", TestStrategy.s6_optimized_v33, batchCandleCounts = candles250),
+        Entry("s10_v2_optimized_v30", TestStrategy.s10_v2_optimized_v30, batchCandleCounts = candles250),
+        Entry("s10_v2_optimized_v31", TestStrategy.s10_v2_optimized_v31, batchCandleCounts = candles250),
+        Entry("s10_v2_optimized_v32", TestStrategy.s10_v2_optimized_v32, batchCandleCounts = candles250),
+        Entry("s10_v2_optimized_v33", TestStrategy.s10_v2_optimized_v33, batchCandleCounts = candles250),
+        Entry("s13_optimized_v30", TestStrategy.s13_optimized_v30, batchCandleCounts = candles250),
+        Entry("s13_optimized_v31", TestStrategy.s13_optimized_v31, batchCandleCounts = candles250),
+        Entry("s13_optimized_v32", TestStrategy.s13_optimized_v32, batchCandleCounts = candles250),
+        Entry("s13_optimized_v33", TestStrategy.s13_optimized_v33, batchCandleCounts = candles250),
+        Entry("s1_v2_optimized_v31", TestStrategy.s1_v2_optimized_v31, batchCandleCounts = candles250),
+        Entry("s1_v2_optimized_v32", TestStrategy.s1_v2_optimized_v32, batchCandleCounts = candles250),
+        Entry("s1_v2_optimized_v33", TestStrategy.s1_v2_optimized_v33, batchCandleCounts = candles250),
+        Entry("s1_v2_optimized_v34", TestStrategy.s1_v2_optimized_v34, batchCandleCounts = candles250),
+        Entry("s1_v2_optimized_v35", TestStrategy.s1_v2_optimized_v35, batchCandleCounts = candles250),
+        Entry("s12_optimized_v14", TestStrategy.s12_optimized_v14, batchCandleCounts = candles250),
+        Entry("s12_optimized_v15", TestStrategy.s12_optimized_v15, batchCandleCounts = candles250),
+        Entry("s12_optimized_v16", TestStrategy.s12_optimized_v16, batchCandleCounts = candles250),
+        Entry("s12_optimized_v17", TestStrategy.s12_optimized_v17, batchCandleCounts = candles250),
+        Entry("s12_optimized_v18", TestStrategy.s12_optimized_v18, batchCandleCounts = candles250)
       )
 
       StrategyCatalogue.batch mustBe expected

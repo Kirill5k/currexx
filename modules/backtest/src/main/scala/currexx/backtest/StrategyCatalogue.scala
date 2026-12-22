@@ -12,6 +12,7 @@ object StrategyCatalogue {
   )
 
   private val optimisationCandleCounts      = List(CandleCount.fromUnsafe(150))
+  private val optimisation250CandleCounts   = List(CandleCount.fromUnsafe(250))
   private val oandaOptimisationCandleCounts = List(CandleCount.fromUnsafe(100))
   // ATR(22) under SMA(81) needs 103 candles: 102 for the current regime and one more to compare it with the previous candle's.
   private val s4OptimizedV20CandleCounts = List(CandleCount.fromUnsafe(104))
@@ -37,7 +38,47 @@ object StrategyCatalogue {
     Entry("s13", TestStrategy.s13),
     Entry("s13_optimized", TestStrategy.s13_optimized),
     Entry("s12", TestStrategy.s12),
-    Entry("s12_optimized", TestStrategy.s12_optimized)
+    Entry("s12_optimized", TestStrategy.s12_optimized),
+    // 2026-12-21..22 Oanda 250-candle GA/SCGA candidates
+    Entry("s2_optimized_v32", TestStrategy.s2_optimized_v32, batchCandleCounts = optimisation250CandleCounts),
+    Entry("s2_optimized_v33", TestStrategy.s2_optimized_v33, batchCandleCounts = optimisation250CandleCounts),
+    Entry("s2_optimized_v34", TestStrategy.s2_optimized_v34, batchCandleCounts = optimisation250CandleCounts),
+    Entry("s2_optimized_v35", TestStrategy.s2_optimized_v35, batchCandleCounts = optimisation250CandleCounts),
+    Entry("s10_optimized_v28", TestStrategy.s10_optimized_v28, batchCandleCounts = optimisation250CandleCounts),
+    Entry("s10_optimized_v29", TestStrategy.s10_optimized_v29, batchCandleCounts = optimisation250CandleCounts),
+    Entry("s10_optimized_v30", TestStrategy.s10_optimized_v30, batchCandleCounts = optimisation250CandleCounts),
+    Entry("s10_optimized_v31", TestStrategy.s10_optimized_v31, batchCandleCounts = optimisation250CandleCounts),
+    Entry("s5_optimized_v26", TestStrategy.s5_optimized_v26, batchCandleCounts = optimisation250CandleCounts),
+    Entry("s5_optimized_v27", TestStrategy.s5_optimized_v27, batchCandleCounts = optimisation250CandleCounts),
+    Entry("s5_optimized_v28", TestStrategy.s5_optimized_v28, batchCandleCounts = optimisation250CandleCounts),
+    Entry("s5_optimized_v29", TestStrategy.s5_optimized_v29, batchCandleCounts = optimisation250CandleCounts),
+    Entry("s4_optimized_v24", TestStrategy.s4_optimized_v24, batchCandleCounts = optimisation250CandleCounts),
+    Entry("s4_optimized_v25", TestStrategy.s4_optimized_v25, batchCandleCounts = optimisation250CandleCounts),
+    Entry("s4_optimized_v26", TestStrategy.s4_optimized_v26, batchCandleCounts = optimisation250CandleCounts),
+    Entry("s4_optimized_v27", TestStrategy.s4_optimized_v27, batchCandleCounts = optimisation250CandleCounts),
+    Entry("s6_optimized_v29", TestStrategy.s6_optimized_v29, batchCandleCounts = optimisation250CandleCounts),
+    Entry("s6_optimized_v30", TestStrategy.s6_optimized_v30, batchCandleCounts = optimisation250CandleCounts),
+    Entry("s6_optimized_v31", TestStrategy.s6_optimized_v31, batchCandleCounts = optimisation250CandleCounts),
+    Entry("s6_optimized_v32", TestStrategy.s6_optimized_v32, batchCandleCounts = optimisation250CandleCounts),
+    Entry("s6_optimized_v33", TestStrategy.s6_optimized_v33, batchCandleCounts = optimisation250CandleCounts),
+    Entry("s10_v2_optimized_v30", TestStrategy.s10_v2_optimized_v30, batchCandleCounts = optimisation250CandleCounts),
+    Entry("s10_v2_optimized_v31", TestStrategy.s10_v2_optimized_v31, batchCandleCounts = optimisation250CandleCounts),
+    Entry("s10_v2_optimized_v32", TestStrategy.s10_v2_optimized_v32, batchCandleCounts = optimisation250CandleCounts),
+    Entry("s10_v2_optimized_v33", TestStrategy.s10_v2_optimized_v33, batchCandleCounts = optimisation250CandleCounts),
+    Entry("s13_optimized_v30", TestStrategy.s13_optimized_v30, batchCandleCounts = optimisation250CandleCounts),
+    Entry("s13_optimized_v31", TestStrategy.s13_optimized_v31, batchCandleCounts = optimisation250CandleCounts),
+    Entry("s13_optimized_v32", TestStrategy.s13_optimized_v32, batchCandleCounts = optimisation250CandleCounts),
+    Entry("s13_optimized_v33", TestStrategy.s13_optimized_v33, batchCandleCounts = optimisation250CandleCounts),
+    Entry("s1_v2_optimized_v31", TestStrategy.s1_v2_optimized_v31, batchCandleCounts = optimisation250CandleCounts),
+    Entry("s1_v2_optimized_v32", TestStrategy.s1_v2_optimized_v32, batchCandleCounts = optimisation250CandleCounts),
+    Entry("s1_v2_optimized_v33", TestStrategy.s1_v2_optimized_v33, batchCandleCounts = optimisation250CandleCounts),
+    Entry("s1_v2_optimized_v34", TestStrategy.s1_v2_optimized_v34, batchCandleCounts = optimisation250CandleCounts),
+    Entry("s1_v2_optimized_v35", TestStrategy.s1_v2_optimized_v35, batchCandleCounts = optimisation250CandleCounts),
+    Entry("s12_optimized_v14", TestStrategy.s12_optimized_v14, batchCandleCounts = optimisation250CandleCounts),
+    Entry("s12_optimized_v15", TestStrategy.s12_optimized_v15, batchCandleCounts = optimisation250CandleCounts),
+    Entry("s12_optimized_v16", TestStrategy.s12_optimized_v16, batchCandleCounts = optimisation250CandleCounts),
+    Entry("s12_optimized_v17", TestStrategy.s12_optimized_v17, batchCandleCounts = optimisation250CandleCounts),
+    Entry("s12_optimized_v18", TestStrategy.s12_optimized_v18, batchCandleCounts = optimisation250CandleCounts)
   )
 
   val batch: List[Entry] = entries.filter(_.includeInBatch)
