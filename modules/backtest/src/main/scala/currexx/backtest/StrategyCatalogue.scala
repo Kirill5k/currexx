@@ -2,12 +2,11 @@ package currexx.backtest
 
 import currexx.domain.market.CandleCount
 
-/** Named strategy definitions in batch evaluation order, with optional exclusions and per-strategy candle counts. */
+/** Named strategy definitions in batch evaluation order, with per-strategy candle counts. */
 object StrategyCatalogue {
   final case class Entry(
       name: String,
       strategy: TestStrategy,
-      includeInBatch: Boolean = true,
       batchCandleCounts: List[CandleCount] = List(CandleCount.Default)
   )
 
@@ -42,6 +41,4 @@ object StrategyCatalogue {
     Entry("s12", TestStrategy.s12),
     Entry("s12_optimized", TestStrategy.s12_optimized)
   )
-
-  val batch: List[Entry] = entries.filter(_.includeInBatch)
 }

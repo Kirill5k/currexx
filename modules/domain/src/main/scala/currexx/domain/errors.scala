@@ -21,7 +21,6 @@ object errors {
     sealed trait BadReq        extends AppError
     sealed trait Forbidden     extends AppError
     sealed trait Unprocessable extends AppError
-    sealed trait BadData       extends AppError
 
     final case class ClientFailure(client: String, error: String) extends AppError:
       override val message: String = s"Error sending a request to $client: $error"
@@ -38,8 +37,6 @@ object errors {
 
     // The close may have filled. Only the remaining trades from this position may be closed on a retry.
     final case class CloseOutcomeUnknown(tradeIds: NonEmptyList[String], message: String) extends AppError
-
-    final case class FailedCalculation(message: String) extends BadData
 
     final case class JsonParsingFailure(original: String, error: String) extends AppError:
       override val message: String = s"Failed to parse json response: $error\n$original"
@@ -107,9 +104,6 @@ object errors {
     final case class InvalidJwtToken(message: String) extends Forbidden
 
     final case class FailedValidation(message: String) extends Unprocessable
-
-    final case class NotScheduled(scheduleKind: String) extends AppError:
-      override val message = s"Missing schedule configuration for $scheduleKind"
 
     case object InvalidDateRange extends Unprocessable:
       override val message: String = "Date 'from' must be before date 'to'"

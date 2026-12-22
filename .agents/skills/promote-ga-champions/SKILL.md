@@ -15,7 +15,7 @@ continuous performance within the requested promotion scope.
 |---|---|
 | Reports | `optimisation-results/*.md` |
 | Strategy definitions and lineage | `modules/backtest/src/main/scala/currexx/backtest/TestStrategy.scala` |
-| Named registry and batch membership | `modules/backtest/src/main/scala/currexx/backtest/StrategyCatalogue.scala` |
+| Named registry and batch order | `modules/backtest/src/main/scala/currexx/backtest/StrategyCatalogue.scala` |
 | Batch runner and corpus labels | `modules/backtest/src/main/scala/currexx/backtest/BatchBacktester.scala` |
 | Round definitions and named seeds | `modules/backtest/src/main/scala/currexx/backtest/optimizer/indicator/OptimisationRounds.scala` |
 | Corpora / folds | `modules/backtest/src/main/scala/currexx/backtest/MarketDataProvider.scala` |
@@ -266,18 +266,16 @@ measurements are not comparable to current accounting.
 Append new candidates to `StrategyCatalogue.entries`, preserving the existing relative order:
 
 ```scala
-Entry("<new_name>", TestStrategy.<new_name>, includeInBatch = true)
+Entry("<new_name>", TestStrategy.<new_name>)
 ```
 
-The key must equal the val name. Every public `TestStrategy` definition belongs in the registry;
-lineage-only entries use `includeInBatch = false`. New candidates being measured use `true`.
-`BatchBacktester.strategies` already delegates to `StrategyCatalogue.batch`; do not recreate a
-second registration list in the runner.
+The key must equal the val name. Every public `TestStrategy` definition belongs in the registry.
+`BatchBacktester` runs every entry of `StrategyCatalogue.entries`; do not recreate a second
+registration list in the runner.
 
-Update the explicit batch-order expectations in `StrategyCatalogueSpec` for deliberate
-membership changes. Its completeness check discovers public strategy definitions and catches
-forgotten registrations. If the task later renames, deletes, or moves a candidate to lineage,
-keep the registry, tests, round/seed references, and strategy documentation consistent.
+The completeness check in `StrategyCatalogueSpec` discovers public strategy definitions and
+catches forgotten registrations. If the task later renames or deletes a candidate, keep the
+registry, tests, round/seed references, and strategy documentation consistent.
 
 ## Step 7 — Format and verify registration
 

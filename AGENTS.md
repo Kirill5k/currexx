@@ -49,7 +49,7 @@ The project follows a modular architecture with clear separation of concerns:
     - Volume indicators (Chaikin Money Flow)
 
 4. **clients** - External API integrations
-    - HTTP clients for market data providers (Oanda, XTB, TwelveData)
+    - HTTP clients for market data providers (Oanda, TwelveData)
     - Uses sttp4 for HTTP communication
     - Implements broker interfaces for trade execution
 
@@ -89,7 +89,7 @@ The `Action` enum (modules/core/src/main/scala/currexx/core/common/action/Action
 - `ProcessTradeOrderPlacement` - Apply the broker result and clear the matching pending order in one state write.
 - `SaveOrderStatus` / `SaveTradeOrder` - Retry failed order status or trade order persistence persistently on transient errors after a confirmed broker response, deduplicated by deterministic `_id`.
 - `StorePendingOrder` - Store a market-closed order or an unconfirmed automated close with its account, trade IDs, signal candle and configuration revision. An exit also keeps its original reference quote when available.
-- `RetryPendingOrder` - Recheck the account, trade IDs and signal validity before retrying, discarding directly under the pair lock when no longer valid. Pure closes use their original reference quote (if any) without calling market-data feeds; flips fetch a fresh quote only after the close succeeds. A flip whose close went through but whose entry the broker could not take yet (market closed, outage) stays stored: its next retry finds nothing to close and sends the entry again. A fresh flip in the same situation holds nothing and leaves the pair flat.
+- `RetryPendingOrder` - Recheck the account, trade IDs and signal validity before retrying, discarding directly under the pair lock when no longer valid. Pure closes use their original reference quote (if any) without calling market-data feeds; flips fetch a fresh quote only after the close succeeds. A settled retry is applied to the market state before the pair lock is released. Once the close of a flip succeeds, fresh or retried, an entry that is not placed leaves the pair flat and is not sent again. If the outcome of a retried entry is unknown, the flip stays stored for reconciliation.
 - `ResumePendingOrders` - Queued once at startup and retried persistently on failure. Mark stored entries for reconciliation before allowing signal processing or scheduling monitors. Broker checks run separately for each pair.
 - `ResumePendingOrder` - Check the broker for a possible entry fill (or an already-recorded flip exit) before expiring the entry and resuming only a guarded exit. Never resubmit an uncertain entry.
 

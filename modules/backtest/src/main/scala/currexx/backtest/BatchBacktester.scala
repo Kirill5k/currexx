@@ -61,7 +61,7 @@ object BatchBacktester extends IOApp.Simple {
     "2023-07..2025-06 (24 months, both search periods as one run per pair)" -> dataSource.majors1hSearched,
     "2025-12..2026-06 (7 months, reused for s10_v2 development)"            -> dataSource.majors1h_202512_202606
   ).traverse { case (label, datasets) =>
-    StrategyCatalogue.batch
+    StrategyCatalogue.entries
       .flatTraverse { entry =>
         entry.batchCandleCounts.traverse(count => runOne(entry.name, entry.strategy, datasets, count))
       }

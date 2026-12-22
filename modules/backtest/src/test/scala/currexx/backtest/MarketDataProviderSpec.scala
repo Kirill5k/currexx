@@ -259,9 +259,6 @@ class MarketDataProviderSpec extends IOWordSpec {
       oandaPeriods.map(d => (d.currencyPair, d.range)) mustBe dukascopyPeriods.map(d => (d.currencyPair, d.range))
       dukascopyPeriods.forall(_.filePaths.head.startsWith("dukascopy-historic-data/")) mustBe true
       oandaPeriods.forall(_.filePaths.head.startsWith("oanda-historic-data/")) mustBe true
-      dukascopy.majors1h_202607_202611 mustBe None
-      oanda.majors1h_202607_202611.map(_.map(_.currencyPair)) mustBe Some(dukascopy.majors1h_202307_202406.map(_.currencyPair))
-      oanda.majors1h_202607_202611.exists(_.forall(_.filePaths.head.endsWith("-2026-07-2026-11.csv"))) mustBe true
     }
 
     "join the two search years into one series per pair" in {

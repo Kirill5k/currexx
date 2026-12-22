@@ -99,10 +99,10 @@ class OptimisationReportSpec extends IOWordSpec {
       )
       val otherRules = TradeStrategy(List(Rule(TradeAction.OpenLong, Rule.Condition.NoPosition)), Nil)
       val catalogue  = List(
-        StrategyCatalogue.Entry("exact", indicator(30), true),
-        StrategyCatalogue.Entry("restored", indicator(30, 40), true),
-        StrategyCatalogue.Entry("different rules", indicator(30).copy(rules = otherRules), true),
-        StrategyCatalogue.Entry("unreplayed finalist", indicator(50), false)
+        StrategyCatalogue.Entry("exact", indicator(30)),
+        StrategyCatalogue.Entry("restored", indicator(30, 40)),
+        StrategyCatalogue.Entry("different rules", indicator(30).copy(rules = otherRules)),
+        StrategyCatalogue.Entry("unreplayed finalist", indicator(50))
       )
       val frozen = RunDiagnostics.Snapshot(
         firstSeen = Map(indicator(60) -> 2),
@@ -152,11 +152,11 @@ class OptimisationReportSpec extends IOWordSpec {
       val differentRules     =
         base.copy(rules = TradeStrategy(Nil, List(Rule(TradeAction.ClosePosition, Rule.Condition.PositionOpenFor(8.hours)))))
       val catalogue = List(
-        StrategyCatalogue.Entry("exact", base, true),
-        StrategyCatalogue.Entry("different indicator", differentIndicator, true),
-        StrategyCatalogue.Entry("fixed tracker", restoredIndicator, true),
-        StrategyCatalogue.Entry("different rules", differentRules, true),
-        StrategyCatalogue.Entry("both different", differentRules.copy(indicator = differentIndicator.indicator), true)
+        StrategyCatalogue.Entry("exact", base),
+        StrategyCatalogue.Entry("different indicator", differentIndicator),
+        StrategyCatalogue.Entry("fixed tracker", restoredIndicator),
+        StrategyCatalogue.Entry("different rules", differentRules),
+        StrategyCatalogue.Entry("both different", differentRules.copy(indicator = differentIndicator.indicator))
       )
       val durationBounds =
         RuleParameterBounds(durations = Map(RuleTarget.HoldingTime -> RuleParameterBounds.DurationRange(1.hour, 12.hours, 1.hour)))
@@ -235,10 +235,10 @@ class OptimisationReportSpec extends IOWordSpec {
         )
       val base      = candidate(4.0)
       val catalogue = List(
-        StrategyCatalogue.Entry("exact", base, true),
-        StrategyCatalogue.Entry("fixed ATR alias", candidate(8.0), true),
-        StrategyCatalogue.Entry("different active time", candidate(8.0, 6.hours), true),
-        StrategyCatalogue.Entry("different position", candidate(8.0, position = Rule.Condition.positionIsSell), true)
+        StrategyCatalogue.Entry("exact", base),
+        StrategyCatalogue.Entry("fixed ATR alias", candidate(8.0)),
+        StrategyCatalogue.Entry("different active time", candidate(8.0, 6.hours)),
+        StrategyCatalogue.Entry("different position", candidate(8.0, position = Rule.Condition.positionIsSell))
       )
       val cases = for {
         mode     <- List(OptimisationTarget.Strategy, OptimisationTarget.Both)
@@ -302,7 +302,7 @@ class OptimisationReportSpec extends IOWordSpec {
           space,
           inspect,
           diagnostics,
-          List(StrategyCatalogue.Entry("seed catalogue entry", seed, true))
+          List(StrategyCatalogue.Entry("seed catalogue entry", seed))
         ).build(
           OptimisationResult(Vector((effective, Fitness(1), Fitness(1))), UpgradeDecision.RetainBase(Nil), evidence(base)),
           RunDiagnostics.Snapshot(),

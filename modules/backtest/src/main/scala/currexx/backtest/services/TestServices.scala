@@ -12,7 +12,7 @@ import currexx.core.common.logging.Logger
 import currexx.core.market.{MarketService, MarketState}
 import currexx.core.settings.{StrategyConfiguration, StrategyRuntime, TradeSettings}
 import currexx.core.signal.{SignalDetector, SignalService}
-import currexx.core.trade.{RetryResult, TradeOrderPlacement, TradeService}
+import currexx.core.trade.{PendingSettlement, RetryResult, TradeOrderPlacement, TradeService}
 import currexx.domain.errors.AppError
 import currexx.domain.market.{CurrencyPair, MarketTimeSeriesData}
 import currexx.domain.user.UserId
@@ -71,10 +71,7 @@ final class TestServices[F[_]] private (
           .processSignals(uid, cp, batch)
           .flatMap(_.traverse_(state => tradeService.processMarketStateUpdate(state).flatMap(_.traverse_(applyOrder))))
       }
-      _ <- applyOrderActions
     yield ()
-
-  private def applyOrderActions: F[Unit] = collectPendingActions { case a: Action.StateUpdate => applyOrder(a) }
 
   private def applyOrder(action: Action.StateUpdate): F[Unit] = action match {
     case Action.ProcessTradeOrderPlacement(top, settlement) => marketService.processTradeOrderPlacement(top, settlement)
@@ -88,11 +85,14 @@ final class TestServices[F[_]] private (
       state  <- marketService.getState(userId, cp)
       _      <- state.pendingOrder.traverse_ { order =>
         tradeService.retryPendingOrder(state, order.requestedAt).flatMap {
-          case RetryResult.Discard => marketService.discardPendingOrder(userId, cp, order.requestedAt)
-          case _                   => F.unit
+          case RetryResult.Settled(placement) =>
+            marketService.processTradeOrderPlacement(placement, PendingSettlement.Settled(order.requestedAt))
+          case RetryResult.Discard =>
+            marketService.discardPendingOrder(userId, cp, order.requestedAt)
+          case RetryResult.MarketClosed | RetryResult.NothingToRetry =>
+            F.unit
         }
       }
-      _ <- applyOrderActions
     yield ()
 
   def getOrderStats(riskSettings: RiskSettings = RiskSettings()): F[OrderStats] =

@@ -22,10 +22,9 @@ final class MarketDataProvider(provider: DataProvider):
   private def datasetsFor(suffix: String): List[Dataset] =
     majorPairs.map(pair => Dataset(provider.filePath(pair, suffix)))
 
-  val majors1h_202307_202406: List[Dataset]         = datasetsFor(provider.july2023)
-  val majors1h_202407_202506: List[Dataset]         = datasetsFor(provider.july2024)
-  val majors1h_202507_202606: List[Dataset]         = datasetsFor(provider.july2025)
-  val majors1h_202607_202611: Option[List[Dataset]] = provider.july2026.map(datasetsFor)
+  val majors1h_202307_202406: List[Dataset] = datasetsFor(provider.july2023)
+  val majors1h_202407_202506: List[Dataset] = datasetsFor(provider.july2024)
+  val majors1h_202507_202606: List[Dataset] = datasetsFor(provider.july2025)
 
   private def continuous(suffixes: NonEmptyList[String]): List[Dataset] =
     majorPairs.map(pair => Dataset(suffixes.map(suffix => provider.filePath(pair, suffix))))

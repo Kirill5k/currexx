@@ -13,8 +13,8 @@ rounds; its name lookup contains these rounds only.
 ## Candle history size
 
 Market-data monitors and backtests use the same `CandleCount` type. Entries in
-`StrategyCatalogue` are included in batch runs by default and start with a
-single window of `CandleCount.Default` (100 candles). Set `includeInBatch = false` to skip a strategy.
+`StrategyCatalogue` are all included in batch runs and start with a single window
+of `CandleCount.Default` (100 candles).
 To compare window sizes for one strategy, set its entry's
 `batchCandleCounts = List(150, 250).map(CandleCount.fromUnsafe)`. Every batch
 period prints one row per configured count, in list order.
@@ -191,9 +191,8 @@ still propagate; recovery applies only to reporting after selection finishes.
 
 ## Maintaining the implementation
 
-- Register strategy names once in `StrategyCatalogue`; its batch flag controls
-  whether `BatchBacktester` evaluates an entry. Keep lineage entries registered
-  for duplicate detection. A completeness test checks the catalogue against every
+- Register strategy names once in `StrategyCatalogue`. `BatchBacktester` evaluates
+  every entry, and the optimiser uses the same list for duplicate detection. A completeness test checks the catalogue against every
   public `TestStrategy` definition, including newly added ones.
 - Supply extra seeds as `NamedStrategy(name, strategy)` values. Seed resolution
   belongs to `OptimisationSearchSpace`, shared by search, finalist assembly, and reporting.

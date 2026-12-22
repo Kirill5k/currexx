@@ -142,11 +142,6 @@ class PendingOrderSpec extends AnyWordSpec with Matchers {
       openLong.toReconcile.covers(openLong.toReconcile) mustBe false
     }
 
-    "know which settlements retain a pending order" in {
-      PendingSettlement.Direct.keepsPendingOrder mustBe false
-      PendingSettlement.Settled(requestedAt).keepsPendingOrder mustBe true
-    }
-
     "survive a JSON round trip with a kind discriminator" in
       (TradeAction.values.toList.map(pending) ++ List(
         closeOf(TradeAction.FlipToShort),

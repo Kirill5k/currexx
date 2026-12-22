@@ -1,7 +1,6 @@
 package currexx.backtest
 
 import currexx.core.trade.{Rule, StrategyCheck, TradeAction}
-import currexx.domain.market.CandleCount
 import currexx.domain.signal.{Indicator, ValueRole, ValueSource, ValueTransformation}
 import org.scalatest.matchers.must.Matchers
 import org.scalatest.wordspec.AnyWordSpec
@@ -16,7 +15,7 @@ class StrategyCatalogueSpec extends AnyWordSpec with Matchers {
     }
 
     "register every public strategy definition under its own name" in {
-      // Discover definitions only in the test: production registration keeps deliberate batch inclusion and ordering.
+      // Discover definitions only in the test: production registration keeps a deliberate order.
       val definitions = TestStrategy.getClass.getMethods.iterator
         .filter(method => method.getParameterCount == 0 && method.getReturnType == classOf[TestStrategy])
         .map(method => method.getName -> method.invoke(TestStrategy).asInstanceOf[TestStrategy])
@@ -55,46 +54,6 @@ class StrategyCatalogueSpec extends AnyWordSpec with Matchers {
           stops mustBe List(Rule.Condition.PriceMovedAgainstEntry(nAtr = 14.0))
         }
       }
-    }
-
-    "preserve batch membership, strategy identities and evaluation order" in {
-      import StrategyCatalogue.Entry
-
-      val candles100 = List(CandleCount.fromUnsafe(100))
-      val candles104 = List(CandleCount.fromUnsafe(104))
-      val candles150 = List(CandleCount.fromUnsafe(150))
-      val candles250 = List(CandleCount.fromUnsafe(250))
-      val expected   = List(
-        Entry("s2_optimized", TestStrategy.s2_optimized),
-        Entry("s2_optimized_v2", TestStrategy.s2_optimized_v2),
-        Entry("s10_optimized", TestStrategy.s10_optimized),
-        Entry("s10_optimized_v21", TestStrategy.s10_optimized_v21, batchCandleCounts = candles150),
-        Entry("s10_v2", TestStrategy.s10_v2),
-        Entry("s10_v2_optimized_v24", TestStrategy.s10_v2_optimized_v24, batchCandleCounts = candles150),
-        Entry("s10_v2_optimized_v31", TestStrategy.s10_v2_optimized_v31, batchCandleCounts = candles250),
-        Entry("s5_optimized_v2", TestStrategy.s5_optimized_v2),
-        Entry("s5_optimized_v3", TestStrategy.s5_optimized_v3),
-        Entry("s5_optimized_v19", TestStrategy.s5_optimized_v19, batchCandleCounts = candles150),
-        Entry("s1_v2_optimized", TestStrategy.s1_v2_optimized),
-        Entry("s1_v2_optimized_v2", TestStrategy.s1_v2_optimized_v2),
-        Entry("s4_optimized_v2", TestStrategy.s4_optimized_v2),
-        Entry("s4_optimized_v20", TestStrategy.s4_optimized_v20, batchCandleCounts = candles104),
-        Entry("s4_optimized_v24", TestStrategy.s4_optimized_v24, batchCandleCounts = candles250),
-        Entry("s6_optimized", TestStrategy.s6_optimized),
-        Entry("s6_optimized_v25", TestStrategy.s6_optimized_v25, batchCandleCounts = candles100),
-        Entry("s6_optimized_v28", TestStrategy.s6_optimized_v28, batchCandleCounts = candles100),
-        Entry("s6", TestStrategy.s6),
-        Entry("s13", TestStrategy.s13),
-        Entry("s13_optimized", TestStrategy.s13_optimized),
-        Entry("s12", TestStrategy.s12),
-        Entry("s12_optimized", TestStrategy.s12_optimized)
-      )
-
-      StrategyCatalogue.batch mustBe expected
-    }
-
-    "include every retained strategy in batch evaluation" in {
-      StrategyCatalogue.entries.filterNot(_.includeInBatch) mustBe empty
     }
 
     "read every strategy from a window long enough for its volatility regime" in {

@@ -47,12 +47,10 @@ final private class LiveMarketStateRepository[F[_]](
       .deleteOne(userIdAndCurrencyPairEq(uid, cp))
       .flatMap(errorIfNotDeleted(AppError.NotTracked(List(cp))))
 
-  // Version 0 is a document stored before versioning was introduced. createdAt tells apart a state that was deleted
-  // and recreated, whose version starts again from 1.
+  // createdAt tells apart a state that was deleted and recreated, whose version starts again from 1.
   private def sameSnapshot(state: MarketState): Filter =
     state.version match
       case None          => Filter.notExists(VersionField)
-      case Some(0L)      => Filter.notExists(VersionField) && Filter.eq("createdAt", state.createdAt)
       case Some(version) => Filter.eq(VersionField, version) && Filter.eq("createdAt", state.createdAt)
 
   override def save(state: MarketState): F[Option[MarketState]] =

@@ -1907,7 +1907,7 @@ class TradeServiceSpec extends IOWordSpec {
           _     <- svc.processMarketStateUpdate(reconcileState)
           retry <- svc.retryPendingOrder(reconcileState, entry.requestedAt)
         yield retry).asserting { retry =>
-          retry mustBe RetryResult.Done
+          retry mustBe RetryResult.NothingToRetry
           verifyNoInteractions(broker, orders, statuses, data)
           disp.submittedActions mustBe empty
         }
@@ -2037,10 +2037,6 @@ class TradeServiceSpec extends IOWordSpec {
 
       val pendingLong = holding(TradeAction.OpenLong).copy(currentPosition = None)
 
-      // A placement made by a retry names the pending order that it was made for
-      def settling(placement: TradeOrderPlacement): Action =
-        Action.ProcessTradeOrderPlacement(placement, PendingSettlement.Settled(requestedAt))
-
       "send a guarded close using the original reference price without calling the price feed" in {
         val (runtime, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
         val exit = TradeOrder.Exit(state.currencyPair, Some(BigDecimal("1.23")))
@@ -2056,11 +2052,11 @@ class TradeServiceSpec extends IOWordSpec {
           svc    <- makeService(orderRepo, orderStatusRepo, brokerClient, dataClient, disp, runtime)
           result <- svc.retryPendingOrder(state.copy(pendingOrder = Some(held)), requestedAt)
         yield result).asserting { result =>
-          result mustBe RetryResult.Done
+          result mustBe RetryResult.Settled(placed)
           verify(brokerClient).closeIfUnchanged(settings.broker, exit, guardedTrades)
           verifyNoMoreInteractions(brokerClient)
           verifyNoInteractions(dataClient)
-          disp.submittedActions mustBe List(settling(placed))
+          disp.submittedActions mustBe empty
         }
       }
 
@@ -2078,11 +2074,11 @@ class TradeServiceSpec extends IOWordSpec {
           svc    <- makeService(orderRepo, orderStatusRepo, brokerClient, dataClient, disp, runtime)
           result <- svc.retryPendingOrder(state.copy(pendingOrder = Some(held)), requestedAt)
         yield result).asserting { result =>
-          result mustBe RetryResult.Done
+          result mustBe RetryResult.Settled(placed)
           verify(brokerClient).closeIfUnchanged(settings.broker, exit, guardedTrades)
           verifyNoMoreInteractions(brokerClient)
           verifyNoInteractions(dataClient)
-          disp.submittedActions mustBe List(settling(placed))
+          disp.submittedActions mustBe empty
         }
       }
 
@@ -2115,11 +2111,11 @@ class TradeServiceSpec extends IOWordSpec {
           svc    <- makeService(orderRepo, orderStatusRepo, brokerClient, dataClient, disp, runtime)
           result <- svc.retryPendingOrder(state.copy(pendingOrder = Some(held)), requestedAt)
         yield result).asserting { result =>
-          result mustBe RetryResult.Done
+          result mustBe RetryResult.Settled(placed)
           verify(brokerClient).find(settings.broker, NonEmptyList.one(state.currencyPair))
           verify(brokerClient).closeIfUnchanged(settings.broker, exit, guardedTrades)
           verifyNoMoreInteractions(brokerClient)
-          disp.submittedActions mustBe List(settling(placed))
+          disp.submittedActions mustBe empty
         }
       }
 
@@ -2137,7 +2133,7 @@ class TradeServiceSpec extends IOWordSpec {
           yield res
 
           result.asserting { res =>
-            res mustBe RetryResult.Done
+            res mustBe RetryResult.NothingToRetry
             verifyNoInteractions(runtime, orderRepo, orderStatusRepo, brokerClient, dataClient)
             disp.submittedActions mustBe empty
           }
@@ -2167,14 +2163,14 @@ class TradeServiceSpec extends IOWordSpec {
           yield res
 
           result.asserting { res =>
-            res mustBe RetryResult.Done
+            res mustBe RetryResult.Settled(placedExit)
             verify(brokerClient).closeIfUnchanged(settings.broker, exitOrder, guardedTrades)
             verifyNoMoreInteractions(brokerClient)
             verifyNoInteractions(dataClient)
             verify(orderStatusRepo).save(placedExit, closeResult.status)
             if closeResult == exitFill then verify(orderRepo).save(placedExit) else verifyNoInteractions(orderRepo)
             // The write that applies the placement to the market state also removes the pending order that it names
-            disp.submittedActions mustBe List(settling(placedExit))
+            disp.submittedActions mustBe empty
           }
         }
       }
@@ -2257,13 +2253,13 @@ class TradeServiceSpec extends IOWordSpec {
         yield res
 
         result.asserting { res =>
-          res mustBe RetryResult.Done
+          res mustBe RetryResult.Settled(placedExit)
           reduced.map(_.action) mustBe Some(TradeAction.ClosePosition)
           verify(brokerClient).closeIfUnchanged(settings.broker, exitOrder, guardedTrades)
           verifyNoMoreInteractions(brokerClient)
           verifyNoInteractions(dataClient)
           verify(orderStatusRepo).save(placedExit, OrderPlacementStatus.Success)
-          disp.submittedActions mustBe List(settling(placedExit))
+          disp.submittedActions mustBe empty
         }
       }
 
@@ -2285,11 +2281,11 @@ class TradeServiceSpec extends IOWordSpec {
           yield res
 
           result.asserting { res =>
-            res mustBe RetryResult.Done
+            res mustBe RetryResult.Settled(placedExit)
             verify(brokerClient).closeIfUnchanged(settings.broker, exitOrder, guardedTrades)
             verifyNoMoreInteractions(brokerClient)
             verifyNoInteractions(dataClient)
-            disp.submittedActions mustBe List(settling(placedExit))
+            disp.submittedActions mustBe empty
           }
         }
       }
@@ -2334,11 +2330,11 @@ class TradeServiceSpec extends IOWordSpec {
         yield res
 
         result.asserting { res =>
-          res mustBe RetryResult.Done
+          res mustBe RetryResult.Settled(placedExit)
           verify(brokerClient).closeIfUnchanged(rotated, exitOrder, guardedTrades)
           verifyNoMoreInteractions(brokerClient)
           verifyNoInteractions(dataClient)
-          disp.submittedActions mustBe List(settling(placedExit))
+          disp.submittedActions mustBe empty
         }
       }
 
@@ -2428,57 +2424,82 @@ class TradeServiceSpec extends IOWordSpec {
             yield res
 
             result.asserting { res =>
-              res mustBe RetryResult.Done
+              res mustBe RetryResult.Settled(placedOpen)
               verify(brokerClient, times(2)).find(settings.broker, NonEmptyList.one(state.currencyPair))
               verify(brokerClient).closeIfUnchanged(settings.broker, exitOrder, guardedTrades)
               verify(brokerClient).submit(settings.broker, openOrder)
               verifyNoMoreInteractions(brokerClient)
-              if closeResult == exitFill then verify(orderStatusRepo).save(placedExit, OrderPlacementStatus.Success)
-              else verify(orderStatusRepo, never).save(placedExit, OrderPlacementStatus.NoPosition)
+              verify(orderStatusRepo).save(placedExit, closeResult.status)
               verify(orderStatusRepo).save(placedOpen, OrderPlacementStatus.Success)
               verify(orderRepo).save(placedOpen)
-              disp.submittedActions mustBe List(settling(placedOpen))
+              disp.submittedActions mustBe empty
             }
           }
 
           val placedExit =
             TradeOrderPlacement(Users.uid, exitOrder, settings.broker.account, now, closeResult.executions, trigger = retried(flipAction))
-          val rateLimited = AppError.BrokerUnavailable("HTTP 429")
-          val rejected    = AppError.ClientFailure("oanda", "400")
-          // An entry that the broker cannot take yet publishes nothing: the flip stays stored and its next retry enters again
-          List[(String, IO[OrderPlacementResult], Either[Throwable, RetryResult], List[Action])](
-            ("keep the flip on a market closure", IO.pure(OrderPlacementResult.MarketClosed()), Right(RetryResult.MarketClosed), Nil),
-            ("keep the flip on a rate limit", IO.raiseError(rateLimited), Left(rateLimited), Nil),
-            ("settle only the exit on a permanent rejection", IO.raiseError(rejected), Right(RetryResult.Done), List(settling(placedExit)))
-          ).foreach { (description, refusal, expected, published) =>
-            s"$description after the ${closeResult.status} exit of a pending $flipAction" in {
+          // The close cannot be repeated, so an entry that is not placed is given up instead of held for another retry
+          List[(String, IO[OrderPlacementResult], Option[OrderPlacementStatus])](
+            ("a market closure", IO.pure(OrderPlacementResult.MarketClosed()), Some(OrderPlacementStatus.MarketClosed)),
+            ("a cancellation", IO.pure(OrderPlacementResult.Cancelled("margin")), Some(OrderPlacementStatus.Cancelled("margin"))),
+            ("a rate limit", IO.raiseError(AppError.BrokerUnavailable("HTTP 429")), None),
+            ("a permanent rejection", IO.raiseError(AppError.ClientFailure("oanda", "400")), None)
+          ).foreach { (description, refusal, recorded) =>
+            s"settle only the ${closeResult.status} exit of a pending $flipAction when its entry meets $description" in {
               val (runtime, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
               when(runtime.loadTradeSettings(any[UserId])).thenReturnIO(settings)
               when(dataClient.latestPrice(any[CurrencyPair])).thenReturnIO(Markets.priceRange)
               when(brokerClient.find(settings.broker, NonEmptyList.one(state.currencyPair))).thenReturnIO(position)
               when(brokerClient.closeIfUnchanged(settings.broker, exitOrder, guardedTrades)).thenReturnIO(closeResult)
               when(brokerClient.submit(settings.broker, openOrder)).thenReturn(refusal)
-              if closeResult == exitFill then
-                when(orderStatusRepo.save(placedExit, OrderPlacementStatus.Success)).thenReturnUnit
-                val _ = when(orderRepo.save(placedExit)).thenReturnUnit
+              when(orderStatusRepo.save(any[TradeOrderPlacement], any[OrderPlacementStatus])).thenReturnUnit
+              when(orderRepo.save(any[TradeOrderPlacement])).thenReturnUnit
 
               val result = for
                 svc <- makeService(orderRepo, orderStatusRepo, brokerClient, dataClient, disp, runtime)
-                res <- svc.retryPendingOrder(flipping, requestedAt).attempt
+                res <- svc.retryPendingOrder(flipping, requestedAt)
               yield res
 
               result.asserting { res =>
-                res mustBe expected
+                res mustBe RetryResult.Settled(placedExit)
                 verify(brokerClient).find(settings.broker, NonEmptyList.one(state.currencyPair))
                 verify(brokerClient).closeIfUnchanged(settings.broker, exitOrder, guardedTrades)
                 verify(brokerClient).submit(settings.broker, openOrder)
                 verifyNoMoreInteractions(brokerClient)
+                verify(orderStatusRepo).save(placedExit, closeResult.status)
+                recorded.foreach { status =>
+                  val refused =
+                    TradeOrderPlacement(Users.uid, openOrder, settings.broker.account, afterExit, trigger = retried(flipAction))
+                  verify(orderStatusRepo).save(refused, status)
+                }
                 if closeResult == exitFill then
-                  verify(orderStatusRepo).save(placedExit, OrderPlacementStatus.Success)
                   val _ = verify(orderRepo).save(placedExit)
                 verifyNoMoreInteractions(orderRepo, orderStatusRepo)
-                disp.submittedActions mustBe published
+                disp.submittedActions mustBe empty
               }
+            }
+          }
+
+          s"raise an unknown entry outcome after the ${closeResult.status} exit of a pending $flipAction so that it is reconciled" in {
+            val (runtime, orderRepo, orderStatusRepo, brokerClient, dataClient, disp) = mocks
+            val unknown                                                               = AppError.OrderOutcomeUnknown("no confirmation")
+            when(runtime.loadTradeSettings(any[UserId])).thenReturnIO(settings)
+            when(dataClient.latestPrice(any[CurrencyPair])).thenReturnIO(Markets.priceRange)
+            when(brokerClient.find(any[BrokerParameters], any[NonEmptyList[CurrencyPair]])).thenReturn(IO.pure(position), IO.pure(Nil))
+            when(brokerClient.closeIfUnchanged(settings.broker, exitOrder, guardedTrades)).thenReturnIO(closeResult)
+            when(brokerClient.submit(settings.broker, openOrder)).thenReturn(IO.raiseError(unknown))
+            when(orderStatusRepo.save(any[TradeOrderPlacement], any[OrderPlacementStatus])).thenReturnUnit
+            when(orderRepo.save(any[TradeOrderPlacement])).thenReturnUnit
+
+            val result = for
+              svc <- makeService(orderRepo, orderStatusRepo, brokerClient, dataClient, disp, runtime)
+              res <- svc.retryPendingOrder(flipping, requestedAt).attempt
+            yield res
+
+            result.asserting { res =>
+              res mustBe Left(unknown)
+              verify(brokerClient, times(1)).submit(settings.broker, openOrder)
+              disp.submittedActions mustBe empty
             }
           }
         }
@@ -2502,11 +2523,11 @@ class TradeServiceSpec extends IOWordSpec {
             yield res
 
             result.asserting { res =>
-              res mustBe RetryResult.Done
+              res mustBe RetryResult.Settled(placedExit)
               verify(brokerClient).closeIfUnchanged(settings.broker, exitOrder, guardedTrades)
               verifyNoMoreInteractions(brokerClient)
               verifyNoInteractions(dataClient)
-              disp.submittedActions mustBe List(settling(placedExit))
+              disp.submittedActions mustBe empty
             }
           }
         }
@@ -2555,14 +2576,14 @@ class TradeServiceSpec extends IOWordSpec {
           yield res
 
           result.asserting { res =>
-            res mustBe RetryResult.Done
+            res mustBe RetryResult.Settled(recovered)
             verify(brokerClient).find(settings.broker, NonEmptyList.one(state.currencyPair))
             verify(brokerClient).findEntryExecutions(settings.broker, state.currencyPair, targetPosition)
             verifyNoMoreInteractions(brokerClient)
             verifyNoInteractions(dataClient)
             verify(orderStatusRepo).save(recovered, OrderPlacementStatus.Success)
             verify(orderRepo).save(recovered)
-            disp.submittedActions mustBe List(settling(recovered))
+            disp.submittedActions mustBe empty
           }
         }
 
@@ -2617,12 +2638,12 @@ class TradeServiceSpec extends IOWordSpec {
           yield res
 
           result.asserting { res =>
-            res mustBe RetryResult.Done
+            res mustBe RetryResult.Settled(placedOpen)
             verify(brokerClient).closeIfUnchanged(settings.broker, exitOrder, guardedTrades)
             verify(brokerClient).submit(settings.broker, openOrder)
             verify(orderRepo).save(placedExit)
             verify(orderRepo).save(placedOpen)
-            disp.submittedActions mustBe List(Action.Retried(Action.SaveTradeOrder(placedOpen), 1), settling(placedOpen))
+            disp.submittedActions mustBe List(Action.Retried(Action.SaveTradeOrder(placedOpen), 1))
           }
         }
       }
@@ -2654,11 +2675,11 @@ class TradeServiceSpec extends IOWordSpec {
         yield res
 
         result.asserting { res =>
-          res mustBe RetryResult.Done
+          res mustBe RetryResult.Settled(placedOrder)
           verify(brokerClient).submit(settings.broker, order)
           verify(orderStatusRepo).save(placedOrder, OrderPlacementStatus.Success)
           verify(orderRepo).save(placedOrder)
-          disp.submittedActions mustBe List(settling(placedOrder))
+          disp.submittedActions mustBe empty
         }
       }
 
@@ -2813,13 +2834,13 @@ class TradeServiceSpec extends IOWordSpec {
         yield res
 
         result.asserting { res =>
-          res mustBe RetryResult.Done
+          res mustBe RetryResult.Settled(recovered)
           verify(brokerClient).find(settings.broker, NonEmptyList.one(state.currencyPair))
           verify(brokerClient).findEntryExecutions(settings.broker, state.currencyPair, opened.position)
           verifyNoMoreInteractions(brokerClient)
           verifyNoInteractions(dataClient)
           verify(orderRepo).save(recovered)
-          disp.submittedActions mustBe List(settling(recovered))
+          disp.submittedActions mustBe empty
         }
       }
 

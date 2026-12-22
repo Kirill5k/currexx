@@ -160,7 +160,9 @@ final private class LiveActionProcessor[F[_]](
       F.sleep(PendingOrder.retryDelay(attempt)) *>
         withMarketState(uid, cp) { state =>
           tradeService.retryPendingOrder(state, requestedAt).attempt.flatMap {
-            case Right(RetryResult.Done)                   => F.unit
+            case Right(RetryResult.Settled(placement)) =>
+              commitStateUpdate(Some(Action.ProcessTradeOrderPlacement(placement, PendingSettlement.Settled(requestedAt))))
+            case Right(RetryResult.NothingToRetry)         => F.unit
             case Right(RetryResult.MarketClosed)           => dispatcher.dispatch(retry.copy(attempt = attempt + 1))
             case Right(RetryResult.Discard)                => discardPendingOrder(uid, cp, requestedAt)
             case Left(error: AppError.OrderOutcomeUnknown) =>

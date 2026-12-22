@@ -863,7 +863,9 @@ class ActionProcessorSpec extends IOWordSpec {
       (for
         events <- Ref.of[IO, List[String]](Nil)
         _ = when(marksvc.getState(Users.uid, Markets.gbpeur)).thenReturn(events.update(_ :+ "state").as(pendingState))
-        _ = when(tradesvc.retryPendingOrder(pendingState, requestedAt)).thenReturn(events.update(_ :+ "retry").as(RetryResult.Done))
+        _ = when(tradesvc.retryPendingOrder(pendingState, requestedAt)).thenReturn(
+          events.update(_ :+ "retry").as(RetryResult.NothingToRetry)
+        )
         _         <- dispatcher.dispatch(Action.RetryPendingOrder(Users.uid, Markets.gbpeur, requestedAt, 3))
         processor <- makeProcessor(dispatcher, monsvc, sigsvc, marksvc, tradesvc, settvc)(using
           recordingSleeps(events),
@@ -922,7 +924,7 @@ class ActionProcessorSpec extends IOWordSpec {
           // When the pairs match the first lookup also returns `state`.
           retryState = if samePair then state else pendingState
           _          = when(tradesvc.retryPendingOrder(retryState, requestedAt)).thenReturn(
-            entered.complete(()).void >> release.get >> events.update(_ :+ "retry finished").as(RetryResult.Done)
+            entered.complete(()).void >> release.get >> events.update(_ :+ "retry finished").as(RetryResult.NothingToRetry)
           )
           _ = when(tradesvc.processMarketStateUpdate(state)).thenReturn(
             events.update(_ :+ "evaluated") >> evaluated.complete(()).as(None)
@@ -1011,6 +1013,33 @@ class ActionProcessorSpec extends IOWordSpec {
         verify(marksvc).markForReconciliation(Users.uid, Markets.gbpeur, requestedAt)
         verifyPairLock(tradesvc)
         dispatcher.submittedActions.toList mustBe List(retry, reconcile)
+      }
+    }
+
+    "apply a settled retry under the pair lock and retry only its write when that fails" in {
+      val (monsvc, sigsvc, marksvc, tradesvc, settvc) = mocks
+      val settlement                                  = PendingSettlement.Settled(requestedAt)
+      when(marksvc.getState(Users.uid, Markets.gbpeur)).thenReturnIO(pendingState)
+      when(tradesvc.retryPendingOrder(pendingState, requestedAt)).thenReturnIO(RetryResult.Settled(Trades.order))
+      when(marksvc.processTradeOrderPlacement(Trades.order, settlement))
+        .thenReturn(IO.raiseError(new RuntimeException("database is unreachable")), IO.unit)
+      (for
+        events <- Ref.of[IO, List[String]](Nil)
+        queue  <- Ref.of[IO, List[Action]](List(retry))
+        dispatcher = drainingDispatcher(queue)
+        processor <- makeProcessor(dispatcher, monsvc, sigsvc, marksvc, tradesvc, settvc)(using
+          recordingSleeps(events),
+          summon[Logger[IO]]
+        )
+        _        <- drainAll(processor, queue)
+        recorded <- events.get
+      yield recorded).asserting { recorded =>
+        recorded mustBe List("sleep 240s", "sleep 2s")
+        verify(tradesvc, times(1)).retryPendingOrder(pendingState, requestedAt)
+        verify(marksvc, times(2)).processTradeOrderPlacement(Trades.order, settlement)
+        // One lock covers the retry and the first write, the other covers the repeated write
+        verifyPairLock(tradesvc, count = 2)
+        succeed
       }
     }
 

@@ -23,7 +23,7 @@ import scala.math.BigDecimal.RoundingMode
   * split (it was a directional bet on the account currency wearing a strategy's clothes).
   *
   * Usage: `sbt "backtest/runMain currexx.backtest.StrategyAnalyser [name ...]"`, where each name is the name of an entry in
-  * [[StrategyCatalogue.batch]]. With no names it analyses every strategy registered there.
+  * [[StrategyCatalogue.entries]]. With no names it analyses every strategy registered there.
   */
 object StrategyAnalyser extends IOApp {
   inline given logger: Logger[IO] = Slf4jLogger.getLogger[IO]
@@ -159,7 +159,7 @@ object StrategyAnalyser extends IOApp {
   }
 
   override def run(args: List[String]): IO[ExitCode] = {
-    val catalogue = StrategyCatalogue.batch
+    val catalogue = StrategyCatalogue.entries
     val unknown   = args.filterNot(name => catalogue.exists(_.name == name))
     if (unknown.nonEmpty)
       IO.println(s"Unknown strategy: ${unknown.mkString(", ")}. Known: ${catalogue.map(_.name).mkString(", ")}").as(ExitCode.Error)

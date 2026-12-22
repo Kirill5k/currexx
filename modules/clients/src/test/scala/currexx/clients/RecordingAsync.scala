@@ -6,7 +6,7 @@ import java.util.concurrent.atomic.AtomicReference
 import scala.concurrent.duration.FiniteDuration
 
 // HTTP backoff uses Cats Effect sleep, independently of the market and order lookup clocks.
-private[clients] final class RecordingAsync extends Async[IO] {
+final private[clients] class RecordingAsync extends Async[IO] {
   private val io       = IO.asyncForIO
   private val recorded = AtomicReference(List.empty[FiniteDuration])
 

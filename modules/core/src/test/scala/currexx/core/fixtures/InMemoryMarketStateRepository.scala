@@ -21,10 +21,10 @@ object InMemoryMarketStateRepository:
             else (map, None)
           }
         }
-      override def getAll(uid: UserId): IO[List[MarketState]]                   = store.get.map(_.values.filter(_.userId == uid).toList)
-      override def findAllWithPendingOrder: IO[List[MarketState]]               = store.get.map(_.values.filter(_.pendingOrder.isDefined).toList)
-      override def deleteAll(uid: UserId): IO[Unit]                             = store.update(_.filterNot(_._1._1 == uid))
-      override def delete(uid: UserId, cp: CurrencyPair): IO[Unit]              = store.update(_ - ((uid, cp)))
+      override def getAll(uid: UserId): IO[List[MarketState]]      = store.get.map(_.values.filter(_.userId == uid).toList)
+      override def findAllWithPendingOrder: IO[List[MarketState]]  = store.get.map(_.values.filter(_.pendingOrder.isDefined).toList)
+      override def deleteAll(uid: UserId): IO[Unit]                = store.update(_.filterNot(_._1._1 == uid))
+      override def delete(uid: UserId, cp: CurrencyPair): IO[Unit] = store.update(_ - ((uid, cp)))
       override def find(uid: UserId, cp: CurrencyPair): IO[Option[MarketState]] = store.get.map(_.get((uid, cp)))
 
   def make(initial: MarketState*)(using Clock[IO]): IO[(Ref[IO, Map[(UserId, CurrencyPair), MarketState]], MarketStateRepository[IO])] =

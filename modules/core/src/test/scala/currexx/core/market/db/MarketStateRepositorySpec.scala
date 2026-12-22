@@ -18,7 +18,6 @@ import currexx.domain.user.UserId
 import io.circe.syntax.*
 import kirill5k.common.cats.Clock
 import mongo4cats.circe.given
-import mongo4cats.database.MongoDatabase
 import mongo4cats.operations.{Filter, Update}
 import org.typelevel.log4cats.Logger
 import org.typelevel.log4cats.slf4j.Slf4jLogger
@@ -225,37 +224,6 @@ class MarketStateRepositorySpec extends MongoSpec {
             yield (accepted.count(_.isDefined), states.size)
           }
           .map(_ mustBe List((1, 1), (1, 1)))
-      }
-
-      "save a state stored before versioning as version 0" in withEmbeddedMongoDb { db =>
-        val result = for
-          repo        <- MarketStateRepository.make(db)
-          unversioned <- storeUnversionedState(db, repo)
-          accepted    <- repo.save(unversioned.copy(profile = Markets.profile))
-          res         <- repo.find(Users.uid, Markets.gbpeur)
-        yield (unversioned, accepted, res)
-
-        result.map { case (unversioned, accepted, res) =>
-          unversioned.version mustBe Some(0)
-          accepted mustBe res
-          res.flatMap(_.version) mustBe Some(1)
-          res.map(_.profile) mustBe Some(Markets.profile)
-        }
-      }
-
-      "not recreate a state stored before versioning from a snapshot read before its deletion" in withEmbeddedMongoDb { db =>
-        val result = for
-          repo        <- MarketStateRepository.make(db)
-          unversioned <- storeUnversionedState(db, repo)
-          _           <- repo.delete(Users.uid, Markets.gbpeur)
-          accepted    <- repo.save(unversioned.copy(profile = Markets.profile))
-          res         <- repo.find(Users.uid, Markets.gbpeur)
-        yield (accepted, res)
-
-        result.map { case (accepted, res) =>
-          accepted mustBe None
-          res mustBe None
-        }
       }
 
       "reject a snapshot of a state that was deleted and recreated at the same version" in withEmbeddedMongoDb { db =>
@@ -765,14 +733,6 @@ class MarketStateRepositorySpec extends MongoSpec {
       .find(Users.uid, cp)
       .flatMap(found => repo.save(found.getOrElse(initial.copy(currencyPair = cp)).copy(currentPosition = position)))
       .void
-
-  private def storeUnversionedState(db: MongoDatabase[IO], repo: MarketStateRepository[IO]): IO[MarketState] =
-    for
-      _           <- repo.save(initial)
-      collection  <- db.getCollection(Repository.Collection.MarketState)
-      _           <- collection.updateOne(Filter.eq("userId", Users.uid.toObjectId), Update.unset("version"))
-      unversioned <- repo.find(Users.uid, Markets.gbpeur)
-    yield unversioned.get
 
   private def weekendData(reopenedAt: Instant) =
     Markets.timeSeriesData.copy(prices = NonEmptyList.of(Markets.priceRange.copy(time = reopenedAt), Markets.priceRange.copy(time = ts)))
