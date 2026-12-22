@@ -71,6 +71,7 @@ class StrategyCatalogueSpec extends AnyWordSpec with Matchers {
         Entry("s10_optimized_v21", TestStrategy.s10_optimized_v21, batchCandleCounts = candles150),
         Entry("s10_v2", TestStrategy.s10_v2),
         Entry("s10_v2_optimized_v24", TestStrategy.s10_v2_optimized_v24, batchCandleCounts = candles150),
+        Entry("s10_v2_optimized_v31", TestStrategy.s10_v2_optimized_v31, batchCandleCounts = candles250),
         Entry("s5_optimized_v2", TestStrategy.s5_optimized_v2),
         Entry("s5_optimized_v3", TestStrategy.s5_optimized_v3),
         Entry("s5_optimized_v19", TestStrategy.s5_optimized_v19, batchCandleCounts = candles150),
@@ -78,6 +79,7 @@ class StrategyCatalogueSpec extends AnyWordSpec with Matchers {
         Entry("s1_v2_optimized_v2", TestStrategy.s1_v2_optimized_v2),
         Entry("s4_optimized_v2", TestStrategy.s4_optimized_v2),
         Entry("s4_optimized_v20", TestStrategy.s4_optimized_v20, batchCandleCounts = candles104),
+        Entry("s4_optimized_v24", TestStrategy.s4_optimized_v24, batchCandleCounts = candles250),
         Entry("s6_optimized", TestStrategy.s6_optimized),
         Entry("s6_optimized_v25", TestStrategy.s6_optimized_v25, batchCandleCounts = candles100),
         Entry("s6_optimized_v28", TestStrategy.s6_optimized_v28, batchCandleCounts = candles100),
@@ -85,9 +87,7 @@ class StrategyCatalogueSpec extends AnyWordSpec with Matchers {
         Entry("s13", TestStrategy.s13),
         Entry("s13_optimized", TestStrategy.s13_optimized),
         Entry("s12", TestStrategy.s12),
-        Entry("s12_optimized", TestStrategy.s12_optimized),
-        Entry("s4_optimized_v24", TestStrategy.s4_optimized_v24, batchCandleCounts = candles250),
-        Entry("s10_v2_optimized_v31", TestStrategy.s10_v2_optimized_v31, batchCandleCounts = candles250)
+        Entry("s12_optimized", TestStrategy.s12_optimized)
       )
 
       StrategyCatalogue.batch mustBe expected
