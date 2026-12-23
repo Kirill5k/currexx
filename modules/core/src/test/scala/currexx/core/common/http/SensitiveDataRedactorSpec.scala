@@ -1,6 +1,7 @@
 package currexx.core.common.http
 
 import cats.effect.IO
+import io.circe.Json
 import org.scalatest.matchers.must.Matchers
 import org.scalatest.wordspec.AnyWordSpec
 
@@ -18,6 +19,32 @@ class SensitiveDataRedactorSpec extends AnyWordSpec with Matchers {
       redactor.redact(
         """{"currentPassword":"old-secret","newPassword":"new-secret"}"""
       ) mustBe """{"currentPassword":"***","newPassword":"***"}"""
+    }
+
+    "redact the login token using the HTTP logging configuration" in {
+      val redactor = SensitiveDataRedactor[IO](Http.sensitiveFields)
+      redactor.redact(
+        """HTTP/1.1 200 OK body="{"access_token":"login-token","token_type":"Bearer"}""""
+      ) mustBe """HTTP/1.1 200 OK body="{"access_token":"***","token_type":"Bearer"}""""
+    }
+
+    "redact complete sensitive values containing JSON escapes" in {
+      val redactor = SensitiveDataRedactor[IO](Set("password", "currentPassword", "newPassword", "apiKey", "access_token"))
+      val secrets  = List(
+        "before\"after",
+        "\"starts-with-a-quote",
+        "ends-with-a-quote\"",
+        "before\\\"after",
+        "ends-with-a-backslash\\",
+        "line-one\nline-two\ttab",
+        "\\\"" * 10000
+      )
+      redactor.sensitiveFields.foreach { field =>
+        secrets.foreach { secret =>
+          val body = Json.obj(field -> Json.fromString(secret), "name" -> Json.fromString("visible")).noSpaces
+          redactor.redact(body) mustBe s"""{"$field":"***","name":"visible"}"""
+        }
+      }
     }
 
     "redact sensitive fields with spaces around colon" in {

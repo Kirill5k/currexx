@@ -9,7 +9,7 @@ final class SensitiveDataRedactor[F[_]](
     val logger: Logger[F]
 ) {
   private val pattern = s"(${sensitiveFields.mkString("|")})".r.pattern.pattern
-  private val regex   = s""""($pattern)"\\s*:\\s*"[^"]*"""".r
+  private val regex   = raw""""($pattern)"\s*:\s*"(?:\\.|[^"\\])*+"""".r
 
   private[http] def redact(msg: String): String = regex.replaceAllIn(msg, """"$1":"***"""")
 

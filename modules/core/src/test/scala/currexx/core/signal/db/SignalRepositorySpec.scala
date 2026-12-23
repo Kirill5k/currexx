@@ -37,6 +37,37 @@ class SignalRepositorySpec extends MongoSpec {
     }
 
     "getAll" should {
+      "return only the requested number of newest matching signals" in withEmbeddedMongoDb { db =>
+        val oldest = Signals.trend(Direction.Upward, time = Signals.ts.minusSeconds(90))
+        val middle = Signals.trend(Direction.Downward, time = Signals.ts.minusSeconds(60))
+        val newest = Signals.trend(Direction.Upward, time = Signals.ts.minusSeconds(30))
+        val sp     = SearchParams(
+          from = Some(Signals.ts.minusSeconds(100)),
+          to = Some(Signals.ts),
+          currencyPair = Some(Markets.gbpeur),
+          limit = Some(2)
+        )
+        val result = for
+          repo <- SignalRepository.make(db)
+          _    <- repo.saveAll(
+            List(
+              middle,
+              Signals.trend(Direction.Upward, time = Signals.ts.minusSeconds(10), uid = Users.uid2),
+              oldest,
+              Signals.trend(Direction.Upward, time = Signals.ts.minusSeconds(10), cp = Markets.gbpusd),
+              Signals.trend(Direction.Upward),
+              newest,
+              Signals.trend(Direction.Upward, time = Signals.ts.minusSeconds(120))
+            ),
+            origin
+          )
+          limited <- repo.getAll(Users.uid, sp)
+          all     <- repo.getAll(Users.uid, sp.copy(limit = Some(10)))
+        yield (limited, all)
+
+        result.map(_ mustBe (List(newest, middle), List(newest, middle, oldest)))
+      }
+
       "not return anything when there are no signals for provided user-id" in withEmbeddedMongoDb { db =>
         val result = for
           repo <- SignalRepository.make(db)

@@ -33,6 +33,7 @@ final private class LiveSignalRepository[F[_]: Async](
     collection
       .find(searchBy(uid, sp, Field.CurrencyPair))
       .sortByDesc(Field.Time)
+      .limit(sp.limit.getOrElse(Int.MaxValue))
       .all
       .mapList(_.toDomain)
 }

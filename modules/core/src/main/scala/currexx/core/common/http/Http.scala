@@ -55,6 +55,8 @@ final class Http[F[_]: Async] private (
 }
 
 object Http:
+  private[http] val sensitiveFields = Set("password", "currentPassword", "newPassword", "apiKey", "access_token")
+
   def make[F[_]: Async](
       health: Health[F],
       auth: Auth[F],
@@ -72,5 +74,5 @@ object Http:
       markets = markets,
       trades = trades,
       settings = settings,
-      redactor = SensitiveDataRedactor[F](Set("password", "currentPassword", "newPassword", "apiKey"))
+      redactor = SensitiveDataRedactor[F](sensitiveFields)
     ).pure[F]

@@ -18,11 +18,12 @@ class SignalControllerSpec extends HttpRoutesWordSpec {
     given auth: Authenticator[IO] = _ => IO.pure(Sessions.sess)
 
     "GET /signals" should {
-      "return all stored signals" in {
+      "pass search parameters and return stored signals" in {
         val svc = mock[SignalService[IO]]
         when(svc.getAll(any[UserId], any[SearchParams])).thenReturnIO(List(Signals.trend(Direction.Upward)))
 
-        val req = Request[IO](Method.GET, uri"/signals?from=2020-01-01&to=2021-01-01T04:01:00Z&currencyPair=GBP/USD").withAuthHeader()
+        val req =
+          Request[IO](Method.GET, uri"/signals?from=2020-01-01&to=2021-01-01T04:01:00Z&currencyPair=GBP/USD&limit=25").withAuthHeader()
         val res = SignalController.make[IO](svc).flatMap(_.routes.orNotFound.run(req))
 
         val responseBody = s"""[{
@@ -35,7 +36,12 @@ class SignalControllerSpec extends HttpRoutesWordSpec {
         res mustHaveStatus (Status.Ok, Some(responseBody))
         verify(svc).getAll(
           Users.uid,
-          SearchParams(Some(Instant.parse("2020-01-01T00:00:00Z")), Some(Instant.parse("2021-01-01T04:01:00Z")), Some(Markets.gbpusd))
+          SearchParams(
+            Some(Instant.parse("2020-01-01T00:00:00Z")),
+            Some(Instant.parse("2021-01-01T04:01:00Z")),
+            Some(Markets.gbpusd),
+            Some(25)
+          )
         )
       }
 
