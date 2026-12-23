@@ -18,7 +18,7 @@ final case class TradingParameters(
     trailingStopLoss: Option[BigDecimal] = None,
     takeProfit: Option[BigDecimal] = None
 ) derives Codec.AsObject:
-  def toOrder(position: TradeOrder.Position, cp: CurrencyPair, price: BigDecimal): TradeOrder =
+  def toOrder(position: TradeOrder.Position, cp: CurrencyPair, price: BigDecimal): TradeOrder.Enter =
     TradeOrder.Enter(position, cp, price, volume)
 
 final case class TradeSettings(

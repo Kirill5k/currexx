@@ -433,7 +433,7 @@ class OandaBrokerRetrySpec extends Sttp4WordSpec {
       oanda  <- OandaBrokerClient.make[IO](config, backend, maxRetries = 0)
       client <- BrokerClient.make[IO](oanda)
       result <- ((order, allowed) match
-        case (close: TradeOrder.Exit, Some(ids)) => client.closeIfUnchanged(params, close, ids)
+        case (close: TradeOrder.Exit, Some(ids)) => client.submit(params, close.copy(expectedTradeIds = Some(ids)))
         case _                                   => client.submit(params, order)
       ).attempt
     yield Trace(result, sleeps.get, submissions.get, events.get)

@@ -16,6 +16,7 @@ import currexx.domain.market.{
   OpenedTradeOrder,
   OrderExecution,
   OrderPlacementResult,
+  OrderRef,
   PriceRange,
   TradeOrder
 }
@@ -43,7 +44,10 @@ final class TestBrokerClient[F[_]](
   ): F[List[OrderExecution]] = F.pure(Nil)
 
   override def submit(parameters: BrokerParameters, order: TradeOrder): F[OrderPlacementResult] = order match
-    case exit: TradeOrder.Exit   => close(exit, None)
+    case exit: TradeOrder.Exit                                      => close(exit, exit.expectedTradeIds.map(_.toList.toSet))
+    case enter: TradeOrder.Enter if enter.position.isFlip           => reverse(parameters, enter)
+    case enter: TradeOrder.Enter if enter.expectedTradeIds.nonEmpty =>
+      F.raiseError(AppError.OrderPlacementBlocked(enter.currencyPair, "Original-trade guards apply to flip and exit commands"))
     case enter: TradeOrder.Enter =>
       marketOpen.get.flatMap {
         case false => F.pure(OrderPlacementResult.MarketClosed())
@@ -65,11 +69,24 @@ final class TestBrokerClient[F[_]](
           yield filled(enter.price, time, position)
       }
 
-  override def closeIfUnchanged(
+  private def reverse(
       parameters: BrokerParameters,
-      order: TradeOrder.Exit,
-      tradeIds: NonEmptyList[String]
-  ): F[OrderPlacementResult] = close(order, Some(tradeIds.toList.toSet))
+      order: TradeOrder.Enter
+  ): F[OrderPlacementResult] =
+    positions.get.flatMap(_.get(order.currencyPair) match
+      case None                                                       => F.pure(OrderPlacementResult.NoPosition)
+      case Some(current) if current.position == order.position.target =>
+        F.raiseError(AppError.OrderOutcomeUnknown("The reversal position changed"))
+      case Some(current)
+          if current.tradeIds.nonEmpty && current.tradeIds.forall(order.expectedTradeIds.fold(current.tradeIds.toSet)(_.toList.toSet)) =>
+        submit(parameters, order.copy(position = order.position.target, expectedTradeIds = None)).map {
+          case OrderPlacementResult.Filled(fills) =>
+            OrderPlacementResult.Filled(fills.map(fill => fill.copy(tradeIds = current.tradeIds ++ fill.tradeIds)))
+          case result => result
+        }
+      case _ => F.raiseError(AppError.OrderPlacementBlocked(order.currencyPair, "The position contains new or unidentified trades")))
+
+  override def findOrder(parameters: BrokerParameters, ref: OrderRef): F[Option[OrderPlacementResult]] = F.pure(None)
 
   private def close(order: TradeOrder.Exit, allowed: Option[Set[String]]): F[OrderPlacementResult] =
     def canClose(position: OpenedTradeOrder): Boolean = allowed.forall { ids =>

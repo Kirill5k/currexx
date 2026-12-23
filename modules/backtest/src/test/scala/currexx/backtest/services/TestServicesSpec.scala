@@ -320,8 +320,7 @@ class TestServicesSpec extends IOWordSpec {
       simulate(settingsWith(List(longAbove, shortBelow)), List(prime, entry, last, first)).asserting { case (orders, stats) =>
         describe(orders) mustBe List(
           ("Buy", BigDecimal(1), entry.latestTime.plusSeconds(100)),
-          ("Exit", BigDecimal("0.8"), first.latestTime.plusSeconds(100)),
-          ("Sell", BigDecimal("0.8"), first.latestTime.plusSeconds(100).plusMillis(1))
+          ("Sell", BigDecimal("0.8"), first.latestTime.plusSeconds(100))
         )
         stats.completedTrades.map(t => (t.position, t.entryPrice, t.exitPrice, t.forcedClosure)) mustBe List(
           (TradeOrder.Position.Buy, BigDecimal(1), BigDecimal("0.8"), false),

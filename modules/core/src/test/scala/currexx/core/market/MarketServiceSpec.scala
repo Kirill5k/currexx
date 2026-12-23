@@ -631,7 +631,8 @@ class MarketServiceSpec extends IOWordSpec {
       List(TradeAction.OpenLong, TradeAction.FlipToShort).foreach { action =>
         s"store ${action.print} while the state has the candle and the configuration that signalled it" in {
           val (stateRepo, disp) = mocks
-          when(stateRepo.find(any[UserId], any[CurrencyPair])).thenReturnSome(signalling)
+          val current           = if action == TradeAction.OpenLong then signalling.copy(currentPosition = None) else signalling
+          when(stateRepo.find(any[UserId], any[CurrencyPair])).thenReturnSome(current)
           acceptSaves(stateRepo)
 
           val result = for
@@ -640,9 +641,43 @@ class MarketServiceSpec extends IOWordSpec {
           yield ()
 
           result.asserting { _ =>
-            verify(stateRepo).save(signalling.copy(pendingOrder = Some(pending(action))))
+            verify(stateRepo).save(current.copy(pendingOrder = Some(pending(action))))
             disp.submittedActions mustBe List(Action.RetryPendingOrder(Users.uid, Markets.gbpeur, requestedAt, 1))
           }
+        }
+      }
+
+      "persist an uncertain reversal reference and dispatch broker reconciliation directly" in {
+        val (stateRepo, disp) = mocks
+        val ref               = currexx.domain.market.OrderRef("native-order", None)
+        val uncertain         = PendingOrder.Reconcile(
+          requestedAt,
+          Trades.account,
+          currexx.domain.market.TradeOrder.Position.Sell,
+          Some(ExitGuard(NonEmptyList.one("43"))),
+          orderRef = Some(ref)
+        )
+        when(stateRepo.find(any[UserId], any[CurrencyPair])).thenReturnSome(signalling)
+        acceptSaves(stateRepo)
+        (for
+          svc <- MarketService.make[IO](stateRepo, disp, Processing.fixed)
+          _   <- svc.storePendingOrder(Users.uid, Markets.gbpeur, uncertain)
+        yield ()).asserting { _ =>
+          verify(stateRepo).save(signalling.copy(pendingOrder = Some(uncertain)))
+          disp.submittedActions mustBe List(Action.ResumePendingOrder(Users.uid, Markets.gbpeur, requestedAt))
+        }
+      }
+
+      "ignore a delayed held-open write after a newer position was confirmed" in {
+        val (stateRepo, disp) = mocks
+        val newer             = signalling.copy(lastPlacement = Some(PlacementMark(requestedAt.plusSeconds(1))))
+        when(stateRepo.find(any[UserId], any[CurrencyPair])).thenReturnSome(newer)
+        (for
+          svc <- MarketService.make[IO](stateRepo, disp, Processing.fixed)
+          _   <- svc.storePendingOrder(Users.uid, Markets.gbpeur, pending(TradeAction.OpenLong))
+        yield ()).asserting { _ =>
+          verify(stateRepo, never).save(any[MarketState])
+          disp.submittedActions mustBe empty
         }
       }
 

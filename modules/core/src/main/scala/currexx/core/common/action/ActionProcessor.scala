@@ -168,14 +168,20 @@ final private class LiveActionProcessor[F[_]](
             case Left(error: AppError.OrderOutcomeUnknown) =>
               // Never resubmit with a new client order ID. Mark reconcile-only under this lock and recover persistently.
               logger.warn(error)(s"unknown entry outcome for $uid/$cp; checking the broker without resubmitting") *>
-                marketService
-                  .markForReconciliation(uid, cp, requestedAt)
-                  .handleErrorWith(e =>
-                    logger.error(e)(
-                      s"failed to persist reconciliation marker for $uid/$cp; verify the broker position manually if recovery cannot settle it"
-                    )
-                  ) *>
-                dispatcher.dispatch(Action.ResumePendingOrder(uid, cp, requestedAt))
+                (error.orderRef match
+                  case Some(ref) =>
+                    state.pendingOrder
+                      .map(_.toReconcile)
+                      .collect { case r: PendingOrder.Reconcile => r.copy(orderRef = Some(ref)) }
+                      .traverse_(order => commitStateUpdate(Some(Action.StorePendingOrder(uid, cp, order))))
+                  case None =>
+                    marketService
+                      .markForReconciliation(uid, cp, requestedAt)
+                      .handleErrorWith(e =>
+                        logger.error(e)(
+                          s"failed to persist reconciliation marker for $uid/$cp; verify the broker position manually if recovery cannot settle it"
+                        )
+                      ) *> dispatcher.dispatch(Action.ResumePendingOrder(uid, cp, requestedAt)))
             case Left(error @ (_: AppError.ClientFailure | _: AppError.OrderPlacementBlocked)) =>
               logger.warn(error)(s"stopping retries of the pending order for $uid/$cp") *>
                 discardPendingOrder(uid, cp, requestedAt)

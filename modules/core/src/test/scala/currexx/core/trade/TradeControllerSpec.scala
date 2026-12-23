@@ -36,48 +36,58 @@ class TradeControllerSpec extends HttpRoutesWordSpec {
 
       "submit order placement request" in {
         val svc = mock[TradeService[IO]]
-        when(svc.placeOrder(any[UserId], any[TradeOrder], any[Boolean])).thenReturn(IO.unit)
+        when(svc.placeOrder(any[UserId], any[TradeOrder])).thenReturn(IO.unit)
 
-        val req = Request[IO](Method.POST, uri"/trade/orders?closePendingOrders=false")
+        val req = Request[IO](Method.POST, uri"/trade/orders")
           .withAuthHeader()
           .withBody(requestBody)
         val res = send(svc, req)
 
         res mustHaveStatus (Status.Created, None)
-        verify(svc).placeOrder(Users.uid, Trades.order.order, false)
+        verify(svc).placeOrder(Users.uid, Trades.order.order)
+      }
+
+      List(
+        "flip-to-buy"  -> TradeOrder.Position.FlipToBuy,
+        "flip-to-sell" -> TradeOrder.Position.FlipToSell
+      ).foreach { case (encodedPosition, position) =>
+        s"submit a $encodedPosition command" in {
+          val svc   = mock[TradeService[IO]]
+          val order = TradeOrder.Enter(position, Markets.gbpeur, 3, 0.1)
+          when(svc.placeOrder(Users.uid, order)).thenReturn(IO.unit)
+          val req = Request[IO](Method.POST, uri"/trade/orders")
+            .withAuthHeader()
+            .withBody(requestBody.replace("\"buy\"", s"\"$encodedPosition\""))
+
+          send(svc, req) mustHaveStatus (Status.Created, None)
+          verify(svc).placeOrder(Users.uid, order)
+          verifyNoMoreInteractions(svc)
+          succeed
+        }
       }
 
       List(
         (
-          "a cancelled prerequisite close",
-          true,
-          AppError.OrderPlacementBlocked(Markets.gbpeur, "prerequisite close was cancelled by broker: MARKET_HALTED"),
-          "Order for GBPEUR was not submitted: prerequisite close was cancelled by broker: MARKET_HALTED"
+          "a changed position",
+          AppError.OrderPlacementBlocked(Markets.gbpeur, "The position contains new trades"),
+          "Order for GBPEUR was not submitted: The position contains new trades"
         ),
         (
-          "a pending prerequisite close",
-          true,
-          AppError.OrderPlacementBlocked(Markets.gbpeur, "prerequisite close is still pending"),
-          "Order for GBPEUR was not submitted: prerequisite close is still pending"
-        ),
-        (
-          "a cancelled requested order",
-          false,
+          "a cancelled order",
           AppError.OrderPlacementCancelled(Markets.gbpeur, "INSUFFICIENT_MARGIN"),
           "Order for GBPEUR was cancelled by broker: INSUFFICIENT_MARGIN"
         )
-      ).foreach { case (description, closePendingOrders, error, message) =>
+      ).foreach { case (description, error, message) =>
         s"return conflict with a clear reason for $description" in {
           val svc = mock[TradeService[IO]]
-          when(svc.placeOrder(any[UserId], any[TradeOrder], any[Boolean])).thenRaiseError(error)
-
-          val req = Request[IO](Method.POST, uri"/trade/orders".withQueryParam("closePendingOrders", closePendingOrders))
+          when(svc.placeOrder(any[UserId], any[TradeOrder])).thenRaiseError(error)
+          val req = Request[IO](Method.POST, uri"/trade/orders")
             .withAuthHeader()
             .withBody(requestBody)
           val res = send(svc, req)
 
           res mustHaveStatus (Status.Conflict, Some(s"""{"message":"$message"}"""))
-          verify(svc).placeOrder(Users.uid, Trades.order.order, closePendingOrders)
+          verify(svc).placeOrder(Users.uid, Trades.order.order)
         }
       }
     }

@@ -10,28 +10,38 @@ import java.time.Instant
 
 sealed trait TradeOrder(val kind: String):
   def isEnter: Boolean
+  def isFlip: Boolean
   def currencyPair: CurrencyPair
   def referencePrice: Option[BigDecimal]
+  def expectedTradeIds: Option[NonEmptyList[String]]
 
 object TradeOrder extends JsonSyntax {
   object Position extends EnumType[Position](() => Position.values)
   enum Position:
-    case Buy, Sell
+    case Buy, Sell, FlipToBuy, FlipToSell
+
+    def isFlip: Boolean  = this == FlipToBuy || this == FlipToSell
+    def target: Position = if this == Buy || this == FlipToBuy then Buy else Sell
+    def asFlip: Position = if target == Buy then FlipToBuy else FlipToSell
 
   final case class Enter(
       position: TradeOrder.Position,
       currencyPair: CurrencyPair,
       price: BigDecimal,
-      volume: BigDecimal
+      volume: BigDecimal,
+      expectedTradeIds: Option[NonEmptyList[String]] = None
   ) extends TradeOrder("enter") derives Codec.AsObject:
     def isEnter: Boolean                   = true
+    def isFlip: Boolean                    = position.isFlip
     def referencePrice: Option[BigDecimal] = Some(price)
 
   final case class Exit(
       currencyPair: CurrencyPair,
-      price: Option[BigDecimal] = None
+      price: Option[BigDecimal] = None,
+      expectedTradeIds: Option[NonEmptyList[String]] = None
   ) extends TradeOrder("exit") derives Codec.AsObject:
     def isEnter: Boolean                   = false
+    def isFlip: Boolean                    = false
     def referencePrice: Option[BigDecimal] = price
 
   inline given Decoder[TradeOrder] = Decoder.instance { c =>
@@ -42,10 +52,13 @@ object TradeOrder extends JsonSyntax {
     }
   }
 
-  inline given Encoder[TradeOrder] = Encoder.instance {
-    case enter: Enter => enter.asJsonWithKind(enter.kind)
-    case exit: Exit   => exit.asJsonWithKind(exit.kind)
+  inline given Encoder[TradeOrder] = Encoder.instance { order =>
+    val json = order match
+      case enter: Enter => enter.asJsonWithKind(enter.kind)
+      case exit: Exit   => exit.asJsonWithKind(exit.kind)
+    if order.expectedTradeIds.isEmpty then json.mapObject(_.remove("expectedTradeIds")) else json
   }
+
 }
 
 final case class OpenedTradeOrder(
@@ -68,7 +81,7 @@ final case class OrderExecution(
     tradeIds: List[String]
 ) derives Codec.AsObject
 
-final case class OrderRef(clientOrderId: String, brokerOrderId: Option[String])
+final case class OrderRef(clientOrderId: String, brokerOrderId: Option[String]) derives Codec.AsObject
 
 enum OrderPlacementResult:
   // An entry has a single execution; closing a hedged position fills each side separately
@@ -101,10 +114,6 @@ enum OrderPlacementStatus derives ConfiguredCodec:
   case NoPosition
   case MarketClosed
   case Cancelled(reason: String)
-
-  def canOpenAfterClose: Boolean = this match
-    case OrderPlacementStatus.Success | OrderPlacementStatus.NoPosition => true
-    case _                                                              => false
 
 object OrderPlacementStatus:
   given Configuration = Configuration.default

@@ -12,14 +12,17 @@ object WalkForwardEvaluator extends IOApp.Simple {
   // Paired objective comparison: preserve the round's base, indicator seeds, budget, costs and upgrade policy.
   val roundNames = List(
     "s13_ga_refine",
+    "s10_v2_ga_refine",
     "s1_v2_optimized_ga_refine",
-    "s6_optimized_v28_ga_refine"
+    "s6_optimized_v28_ga_refine",
+    "s4_optimized_v20_ga_refine",
+    "s5_optimized_v3_ga_refine",
   )
   val objectives = List(
     SearchObjectiveConfig.Current,
     SearchObjectiveConfig.BaselineRelative(weight = 0.5)
   )
-  val masterSeeds       = List(42L, 43L)
+  val masterSeeds       = List(42L)
   val history           = MarketDataProvider.oanda.majors1hHistory
   val plan              = WalkForwardPlan.default
   val evaluatorPoolSize = Runtime.getRuntime.availableProcessors()

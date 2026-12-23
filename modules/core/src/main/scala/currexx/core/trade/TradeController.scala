@@ -53,9 +53,9 @@ final private class TradeController[F[_]](
 
   private def submitTradeOrderPlacement(using auth: Authenticator[F]) =
     submitTradeOrderPlacementEndpoint.withAuthenticatedSession
-      .serverLogic { session => (order, closePendingOrders) =>
+      .serverLogic { session => order =>
         service
-          .placeOrder(session.userId, order, closePendingOrders)
+          .placeOrder(session.userId, order)
           .voidResponse
       }
 
@@ -101,10 +101,9 @@ object TradeController extends TapirSchema with TapirJson with TapirCodecs {
   val submitTradeOrderPlacementEndpoint = Controller.securedEndpoint.post
     .in(ordersPath)
     .in(jsonBody[TradeOrder])
-    .in(query[Boolean]("closePendingOrders").description("Close pending orders").default(true))
     .out(statusCode(StatusCode.Created))
     .description(
-      "Submit trade order placement. Returns 409 if a prerequisite close is pending or cancelled, or the requested order is cancelled."
+      "Submit a trade order. Use flip-to-buy or flip-to-sell to reverse a position with one broker order. Returns 409 if refused."
     )
 
   val closeCurrentPositionsEndpoint = Controller.securedEndpoint.delete

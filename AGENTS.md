@@ -89,11 +89,13 @@ The `Action` enum (modules/core/src/main/scala/currexx/core/common/action/Action
 - `ProcessTradeOrderPlacement` - Apply the broker result and clear the matching pending order in one state write.
 - `SaveOrderStatus` / `SaveTradeOrder` - Retry failed order status or trade order persistence persistently on transient errors after a confirmed broker response, deduplicated by deterministic `_id`.
 - `StorePendingOrder` - Store a market-closed order or an unconfirmed automated close with its account, trade IDs, signal candle and configuration revision. An exit also keeps its original reference quote when available.
-- `RetryPendingOrder` - Recheck the account, trade IDs and signal validity before retrying, discarding directly under the pair lock when no longer valid. Pure closes use their original reference quote (if any) without calling market-data feeds; flips fetch a fresh quote only after the close succeeds. A settled retry is applied to the market state before the pair lock is released. Once the close of a flip succeeds, fresh or retried, an entry that is not placed leaves the pair flat and is not sent again. If the outcome of a retried entry is unknown, the flip stays stored for reconciliation.
+- `RetryPendingOrder` - Recheck the account, original trade IDs and signal validity before retrying under the pair lock. Pure closes use the original reference quote without calling market-data feeds. All broker commands use `BrokerClient.submit(parameters, order)`. `TradeOrder.Enter` carries `FlipToBuy` or `FlipToSell` plus optional `expectedTradeIds` for guarded flips; `TradeOrder.Exit` carries the same optional guard for retries. Executed orders are recorded as `Buy`/`Sell` without the guard. Flips use one Oanda market order with `REDUCE_FIRST` and `FOK`: opposite-side units plus the desired new position size. A stable trade client ID names the original trades and target side. Already reversed positions are adopted, and a flat pair settles only its close. Uncertain flips retain their original order reference for broker reconciliation; a broker-pending order or failed read cannot become another submission or an expiry close. A settled retry is applied before releasing the lock.
 - `ResumePendingOrders` - Queued once at startup and retried persistently on failure. Mark stored entries for reconciliation before allowing signal processing or scheduling monitors. Broker checks run separately for each pair.
-- `ResumePendingOrder` - Check the broker for a possible entry fill (or an already-recorded flip exit) before expiring the entry and resuming only a guarded exit. Never resubmit an uncertain entry.
+- `ResumePendingOrder` - Resolve any retained broker order reference, then check the broker position for a possible fill before resuming. A native flip can resume only under its original candle and configuration and against its original trades; expired flips resume only a guarded close after resolving the outstanding order. Ordinary uncertain entries are never resubmitted.
 
 The `ActionDispatcher` queues actions and the `ActionProcessor` handles them asynchronously. Services communicate by dispatching actions, not by calling each other directly.
+
+`POST /trade/orders` submits the supplied order directly. Use `FlipToBuy` or `FlipToSell` to reverse a position; order placement has no `closePendingOrders` switch or preliminary close. The similarly named option on market-state clearing still controls whether clearing also queues exits.
 
 `DELETE /trade/orders` queues `CloseOpenOrders` or `CloseAllOpenOrders`. A 204 confirms queuing, not execution. Log actions with `logName`, not their full payloads.
 
@@ -101,7 +103,7 @@ The `ActionDispatcher` queues actions and the `ActionProcessor` handles them asy
 
 Oanda broker reads retry once in the HTTP client. Ordinary broker outages get up to five action retries, with the delay outside the lock. A failed account or position read does not discard a pending exit.
 
-Oanda checks uncertain entries by the original client order ID after 5 seconds and twice more at 15-second intervals. If those checks are inconclusive, automated entries also check the broker position. Never repeat the POST. Retry an uncertain automated close only for the remaining original trades; unidentified or hedged positions require manual attention.
+Oanda checks uncertain entries by the original client order ID after 5 seconds and twice more at 15-second intervals. Ordinary automated entries also check the broker position and never repeat an uncertain POST. Native flips retain the order reference for recovery and can retry only after broker checks and original-trade guards. Retry an uncertain automated close only for the remaining original trades; unidentified or hedged positions require manual attention.
 
 `GET /market/state` exposes only the pending action and request time.
 

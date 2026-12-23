@@ -4,15 +4,14 @@ import cats.Monad
 import cats.data.NonEmptyList
 import cats.syntax.applicative.*
 import currexx.clients.broker.oanda.OandaBrokerClient
-import currexx.domain.market.{CurrencyPair, OpenedTradeOrder, OrderExecution, OrderPlacementResult, TradeOrder}
+import currexx.domain.market.{CurrencyPair, OpenedTradeOrder, OrderExecution, OrderPlacementResult, OrderRef, TradeOrder}
 
 trait BrokerClient[F[_]]:
   def submit(parameters: BrokerParameters, order: TradeOrder): F[OrderPlacementResult]
-  // A retry may close remaining original trades, but never a new or unidentified trade.
-  def closeIfUnchanged(parameters: BrokerParameters, order: TradeOrder.Exit, tradeIds: NonEmptyList[String]): F[OrderPlacementResult]
   def find(parameters: BrokerParameters, cps: NonEmptyList[CurrencyPair]): F[List[OpenedTradeOrder]]
   // The fills that opened each trade of the currently open position on the given side, or none if any is unavailable
   def findEntryExecutions(parameters: BrokerParameters, cp: CurrencyPair, position: TradeOrder.Position): F[List[OrderExecution]]
+  def findOrder(parameters: BrokerParameters, ref: OrderRef): F[Option[OrderPlacementResult]]
 
 final private class LiveBrokerClient[F[_]](
     private val oandaClient: OandaBrokerClient[F]
@@ -25,14 +24,6 @@ final private class LiveBrokerClient[F[_]](
     parameters match
       case params: BrokerParameters.Oanda => oandaClient.submit(params, order)
 
-  override def closeIfUnchanged(
-      parameters: BrokerParameters,
-      order: TradeOrder.Exit,
-      tradeIds: NonEmptyList[String]
-  ): F[OrderPlacementResult] =
-    parameters match
-      case params: BrokerParameters.Oanda => oandaClient.closeIfUnchanged(params, order, tradeIds)
-
   override def findEntryExecutions(
       parameters: BrokerParameters,
       cp: CurrencyPair,
@@ -40,6 +31,9 @@ final private class LiveBrokerClient[F[_]](
   ): F[List[OrderExecution]] =
     parameters match
       case params: BrokerParameters.Oanda => oandaClient.findEntryExecutions(params, cp, position)
+
+  override def findOrder(parameters: BrokerParameters, ref: OrderRef): F[Option[OrderPlacementResult]] = parameters match
+    case params: BrokerParameters.Oanda => oandaClient.findOrder(params, ref)
 
 object BrokerClient:
   def make[F[_]: Monad](

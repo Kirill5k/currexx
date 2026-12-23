@@ -477,7 +477,7 @@ class OandaBrokerClientSpec extends Sttp4WordSpec {
     ).foreach { case (description, status, response) =>
       s"leave the entry outcome unknown without resubmitting when lookup is $description" in
         submitEnterWithUnknownOutcome(EntrySubmission.TimedOut, response, status).asserting {
-          case (Left(AppError.OrderOutcomeUnknown(message)), List(submission)) =>
+          case (Left(AppError.OrderOutcomeUnknown(message, _)), List(submission)) =>
             val clientOrderId = """"clientExtensions":\{"id":"([^"]+)"""".r.findFirstMatchIn(submission).get.group(1)
             message must include(clientOrderId)
           case result => fail(s"Expected an unknown outcome after one submission, received $result")

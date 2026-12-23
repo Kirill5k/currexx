@@ -80,28 +80,35 @@ final private[oanda] case class OrderFillTransaction(
     OrderExecution(
       price = fullVWAP.getOrElse(price),
       time = time,
-      volume = units.abs / LotSize,
+      volume = tradeOpened.flatMap(_.units).getOrElse(units).abs / LotSize,
       orderId = orderID,
       transactionId = id,
       tradeIds = tradeOpened.toList.map(_.tradeID) ++ tradeReduced.map(_.tradeID) ++ tradesClosed.toList.flatten.map(_.tradeID)
     )
 
-final private[oanda] case class TradeRef(tradeID: String) derives Codec.AsObject
+final private[oanda] case class TradeRef(tradeID: String, units: Option[BigDecimal] = None) derives Codec.AsObject
 
 final private[oanda] case class FillTransactionResponse(transaction: OrderFillTransaction) derives Codec.AsObject
 
 private[oanda] object OpenPositionRequest:
-  def from(order: TradeOrder.Enter, clientOrderId: String): OpenPositionRequest =
-    val units = order.position match
-      case TradeOrder.Position.Buy  => (order.volume * LotSize).toInt
-      case TradeOrder.Position.Sell => -(order.volume * LotSize).toInt
+  def from(
+      order: TradeOrder.Enter,
+      clientOrderId: String,
+      closingUnits: BigDecimal = BigDecimal(0),
+      tradeClientId: Option[String] = None
+  ): OpenPositionRequest =
+    val totalUnits = (order.volume * LotSize + closingUnits).toInt
+    val units      = order.position.target match
+      case TradeOrder.Position.Buy | TradeOrder.Position.FlipToBuy   => totalUnits
+      case TradeOrder.Position.Sell | TradeOrder.Position.FlipToSell => -totalUnits
     OpenPositionRequest(
       OpenPositionOrder(
         instrument = s"${order.currencyPair.base}_${order.currencyPair.quote}",
         units = units,
         `type` = "MARKET",
-        positionFill = "DEFAULT",
-        clientExtensions = ClientExtensions(clientOrderId)
+        positionFill = if closingUnits > 0 then "REDUCE_FIRST" else "DEFAULT",
+        clientExtensions = ClientExtensions(clientOrderId),
+        tradeClientExtensions = tradeClientId.map(ClientExtensions(_))
       )
     )
 
@@ -110,7 +117,9 @@ final private[oanda] case class OpenPositionOrder(
     units: Int,
     `type`: String,
     positionFill: String,
-    clientExtensions: ClientExtensions
+    clientExtensions: ClientExtensions,
+    tradeClientExtensions: Option[ClientExtensions] = None,
+    timeInForce: String = "FOK"
 ) derives Codec.AsObject
 
 final private[oanda] case class ClientExtensions(id: String) derives Codec.AsObject
@@ -135,8 +144,8 @@ final private[oanda] case class Position(
   def isOpen: Boolean                                   = long.units != 0 || short.units != 0
   def isHedged: Boolean                                 = long.units != 0 && short.units != 0
   def side(position: TradeOrder.Position): PositionSide = position match
-    case TradeOrder.Position.Buy  => long
-    case TradeOrder.Position.Sell => short
+    case TradeOrder.Position.Buy | TradeOrder.Position.FlipToBuy   => long
+    case TradeOrder.Position.Sell | TradeOrder.Position.FlipToSell => short
 
   // A guarded ALL close can target only one fully identified side, never a hedged position.
   lazy val retryableTradeIds: Option[NonEmptyList[String]] =

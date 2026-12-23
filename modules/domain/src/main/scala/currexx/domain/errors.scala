@@ -1,7 +1,7 @@
 package currexx.domain
 
 import cats.data.NonEmptyList
-import currexx.domain.market.CurrencyPair
+import currexx.domain.market.{CurrencyPair, OrderRef}
 import currexx.domain.session.SessionId
 import currexx.domain.user.UserEmail
 
@@ -33,7 +33,7 @@ object errors {
       override val message: String = s"Market data unavailable from $source: $error"
 
     // The broker may have accepted the order. Submitting it again could duplicate a trade.
-    final case class OrderOutcomeUnknown(message: String) extends AppError
+    final case class OrderOutcomeUnknown(message: String, orderRef: Option[OrderRef] = None) extends AppError
 
     // The close may have filled. Only the remaining trades from this position may be closed on a retry.
     final case class CloseOutcomeUnknown(tradeIds: NonEmptyList[String], message: String) extends AppError

@@ -117,10 +117,10 @@ class TestClientsSpec extends IOWordSpec {
     "retry an unchanged exit until the market reopens and report the position absent after it fills" in
       (for
         (client, positions, marketOpen) <- brokerClient(marketOpen = false, Map(pair -> opened))
-        refused                         <- client.closeIfUnchanged(broker, exit, ids)
+        refused                         <- client.submit(broker, exit.copy(expectedTradeIds = Some(ids)))
         _                               <- marketOpen.set(true)
-        filled                          <- client.closeIfUnchanged(broker, exit, ids)
-        absent                          <- client.closeIfUnchanged(broker, exit, ids)
+        filled                          <- client.submit(broker, exit.copy(expectedTradeIds = Some(ids)))
+        absent                          <- client.submit(broker, exit.copy(expectedTradeIds = Some(ids)))
         left                            <- positions.get
       yield {
         refused mustBe OrderPlacementResult.MarketClosed(opened.tradeIds)
@@ -132,7 +132,7 @@ class TestClientsSpec extends IOWordSpec {
     "close the remaining original trades after a partial exit" in
       (for
         (client, _, _) <- brokerClient(marketOpen = true, Map(pair -> opened))
-        result         <- client.closeIfUnchanged(broker, exit, NonEmptyList.of("42", "43"))
+        result         <- client.submit(broker, exit.copy(expectedTradeIds = Some(NonEmptyList.of("42", "43"))))
       yield result mustBe execution(BigDecimal("1.2"), opened.tradeIds)).asserting(identity)
 
     "block a stale exit even if a replacement opens at the same simulated time" in
@@ -142,8 +142,8 @@ class TestClientsSpec extends IOWordSpec {
         original               <- positions.get
         _                      <- client.submit(broker, enter)
         replacement            <- positions.get
-        result                 <- client.closeIfUnchanged(broker, exit, NonEmptyList.fromListUnsafe(original(pair).tradeIds)).attempt
-        held                   <- positions.get
+        result <- client.submit(broker, exit.copy(expectedTradeIds = Some(NonEmptyList.fromListUnsafe(original(pair).tradeIds)))).attempt
+        held   <- positions.get
       yield {
         replacement(pair).tradeIds must not be (original(pair).tradeIds)
         result.swap.toOption.get mustBe a[AppError.OrderPlacementBlocked]
@@ -154,7 +154,7 @@ class TestClientsSpec extends IOWordSpec {
       val unknown = Map(pair -> opened.copy(tradeIds = Nil))
       (for
         (client, positions, _) <- brokerClient(marketOpen = true, unknown)
-        result                 <- client.closeIfUnchanged(broker, exit, ids).attempt
+        result                 <- client.submit(broker, exit.copy(expectedTradeIds = Some(ids))).attempt
         held                   <- positions.get
       yield {
         result.swap.toOption.get mustBe a[AppError.OrderPlacementBlocked]

@@ -142,6 +142,14 @@ class PendingOrderSpec extends AnyWordSpec with Matchers {
       openLong.toReconcile.covers(openLong.toReconcile) mustBe false
     }
 
+    "resume a reconciled flip only while its original signal remains current" in {
+      val flip = pending(TradeAction.FlipToLong)
+      flip.toReconcile.resumeAfterReconciliation(Some(candleTime), Some(3L)) mustBe Some(flip)
+      flip.toReconcile.resumeAfterReconciliation(Some(candleTime.plusSeconds(3600)), Some(3L)) mustBe flip.withoutEntry
+      flip.toReconcile.resumeAfterReconciliation(Some(candleTime), Some(4L)) mustBe flip.withoutEntry
+      pending(TradeAction.OpenLong).toReconcile.resumeAfterReconciliation(Some(candleTime), Some(3L)) mustBe None
+    }
+
     "survive a JSON round trip with a kind discriminator" in
       (TradeAction.values.toList.map(pending) ++ List(
         closeOf(TradeAction.FlipToShort),
