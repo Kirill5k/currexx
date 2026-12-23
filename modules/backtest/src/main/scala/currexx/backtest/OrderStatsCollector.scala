@@ -564,8 +564,8 @@ object OrderStatsCollector {
 
   private def priceProfit(position: TO.Position, entryPrice: BigDecimal, exitPrice: BigDecimal): BigDecimal =
     position match {
-      case TO.Position.Buy | TO.Position.FlipToBuy   => exitPrice - entryPrice
-      case TO.Position.Sell | TO.Position.FlipToSell => entryPrice - exitPrice
+      case TO.Position.Buy  => exitPrice - entryPrice
+      case TO.Position.Sell => entryPrice - exitPrice
     }
 
   private def transactionCosts(

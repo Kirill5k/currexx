@@ -2,7 +2,7 @@ package currexx.core.trade
 
 import cats.data.NonEmptyList
 import currexx.clients.broker.BrokerAccount
-import currexx.domain.market.{OrderRef, TradeOrder}
+import currexx.domain.market.TradeOrder
 import io.circe.Codec
 import io.circe.derivation.{Configuration, ConfiguredCodec}
 
@@ -39,30 +39,23 @@ enum PendingOrder derives ConfiguredCodec:
   case Close(requestedAt: Instant, account: BrokerAccount, exit: ExitGuard, trigger: Option[OrderTrigger] = None)
   case Open(requestedAt: Instant, account: BrokerAccount, entry: EntrySignal)
   case Flip(requestedAt: Instant, account: BrokerAccount, exit: ExitGuard, entry: EntrySignal)
-  // Keep unknown outcomes through restarts and signal expiry. Native flips may resume only against their original trades
-  // and current signal; a retained order reference must be resolved before another trade or expiry close.
+  // An entry (or flip) that may have filled, because of a restart or an unknown outcome. It is kept until recovery has checked the
+  // broker for a fill, even past a newer candle or a configuration change.
   case Reconcile(
       requestedAt: Instant,
       account: BrokerAccount,
       side: TradeOrder.Position,
       exit: Option[ExitGuard] = None,
-      trigger: Option[OrderTrigger] = None,
-      orderRef: Option[OrderRef] = None
+      trigger: Option[OrderTrigger] = None
   )
 
   def requestedAt: Instant
   def account: BrokerAccount
 
-  def action: TradeAction = this match
-    case _: PendingOrder.Close          => TradeAction.ClosePosition
-    case PendingOrder.Open(_, _, entry) =>
-      if entry.side.target == TradeOrder.Position.Buy then TradeAction.OpenLong else TradeAction.OpenShort
-    case PendingOrder.Flip(_, _, _, entry) =>
-      if entry.side.target == TradeOrder.Position.Buy then TradeAction.FlipToLong else TradeAction.FlipToShort
-    case r: PendingOrder.Reconcile =>
-      if r.exit.nonEmpty then if r.side.target == TradeOrder.Position.Buy then TradeAction.FlipToLong else TradeAction.FlipToShort
-      else if r.side.target == TradeOrder.Position.Buy then TradeAction.OpenLong
-      else TradeAction.OpenShort
+  def action: TradeAction = entrySide match
+    case Some(TradeOrder.Position.Buy)  => if hasExit then TradeAction.FlipToLong else TradeAction.OpenLong
+    case Some(TradeOrder.Position.Sell) => if hasExit then TradeAction.FlipToShort else TradeAction.OpenShort
+    case None                           => TradeAction.ClosePosition
 
   // The broker's position is not known to match the state until the exit is confirmed.
   def hasExit: Boolean = this match
@@ -109,14 +102,12 @@ enum PendingOrder derives ConfiguredCodec:
     case r: PendingOrder.Reconcile => r.exit.map(PendingOrder.Close(r.requestedAt, r.account, _, r.trigger))
     case _: PendingOrder.Open      => None
 
-  // A native reversal can be tried again only against its original trades and still-current signal.
+  // A flip that the broker does not show is sent again while its signal is current. An entry is not, as it may still fill.
   def resumeAfterReconciliation(candleTime: Option[Instant], configRevision: Option[Long]): Option[PendingOrder.Submittable] = this match
-    case PendingOrder.Reconcile(time, account, side, Some(exit), Some(trigger), _)
-        if trigger.action == TradeAction.FlipToLong || trigger.action == TradeAction.FlipToShort =>
-      val entry = EntrySignal(side, trigger.signalCandle, trigger.configRevision)
-      if entry.candleTime.nonEmpty && entry.configRevision.nonEmpty && entry.isValidFor(candleTime, configRevision) then
-        Some(PendingOrder.Flip(time, account, exit, entry))
-      else withoutEntry
+    case PendingOrder.Reconcile(time, account, side, Some(exit), Some(trigger)) =>
+      PendingOrder
+        .Flip(time, account, exit, EntrySignal(side, trigger.signalCandle, trigger.configRevision))
+        .validFor(candleTime, configRevision)
     case _ => withoutEntry
 
   // The order as it may be sent for a market state that has this latest candle and this configuration revision.

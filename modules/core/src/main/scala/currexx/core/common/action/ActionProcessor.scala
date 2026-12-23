@@ -10,7 +10,7 @@ import currexx.core.monitor.MonitorService
 import currexx.core.market.{MarketService, MarketState}
 import currexx.core.settings.SettingsService
 import currexx.core.signal.SignalService
-import currexx.core.trade.{BrokerPosition, PendingOrder, PendingSettlement, RetryResult, TradeService}
+import currexx.core.trade.{PendingOrder, PendingSettlement, RetryResult, TradeService}
 import currexx.domain.errors.AppError
 import currexx.domain.market.CurrencyPair
 import currexx.domain.user.UserId
@@ -168,20 +168,14 @@ final private class LiveActionProcessor[F[_]](
             case Left(error: AppError.OrderOutcomeUnknown) =>
               // Never resubmit with a new client order ID. Mark reconcile-only under this lock and recover persistently.
               logger.warn(error)(s"unknown entry outcome for $uid/$cp; checking the broker without resubmitting") *>
-                (error.orderRef match
-                  case Some(ref) =>
-                    state.pendingOrder
-                      .map(_.toReconcile)
-                      .collect { case r: PendingOrder.Reconcile => r.copy(orderRef = Some(ref)) }
-                      .traverse_(order => commitStateUpdate(Some(Action.StorePendingOrder(uid, cp, order))))
-                  case None =>
-                    marketService
-                      .markForReconciliation(uid, cp, requestedAt)
-                      .handleErrorWith(e =>
-                        logger.error(e)(
-                          s"failed to persist reconciliation marker for $uid/$cp; verify the broker position manually if recovery cannot settle it"
-                        )
-                      ) *> dispatcher.dispatch(Action.ResumePendingOrder(uid, cp, requestedAt)))
+                marketService
+                  .markForReconciliation(uid, cp, requestedAt)
+                  .handleErrorWith(e =>
+                    logger.error(e)(
+                      s"failed to persist reconciliation marker for $uid/$cp; verify the broker position manually if recovery cannot settle it"
+                    )
+                  ) *>
+                dispatcher.dispatch(Action.ResumePendingOrder(uid, cp, requestedAt))
             case Left(error @ (_: AppError.ClientFailure | _: AppError.OrderPlacementBlocked)) =>
               logger.warn(error)(s"stopping retries of the pending order for $uid/$cp") *>
                 discardPendingOrder(uid, cp, requestedAt)
@@ -273,9 +267,7 @@ final private class LiveActionProcessor[F[_]](
     tradeService.recoverPendingEntry(state, order).attempt.flatMap {
       case Right(Some(recovered)) =>
         marketService.processTradeOrderPlacement(recovered, PendingSettlement.Settled(requestedAt)) *>
-          F.whenA(recovered.order.isEnter && !recovered.brokerPosition.contains(BrokerPosition.Flat))(
-            evaluateRecoveredExit(uid, cp)
-          )
+          evaluateRecoveredExit(uid, cp)
       case Right(None) =>
         marketService.resumePendingOrder(uid, cp, requestedAt)
       case Left(error: AppError.OrderPlacementBlocked) =>

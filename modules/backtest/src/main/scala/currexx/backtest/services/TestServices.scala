@@ -149,7 +149,7 @@ object TestServices:
           appState.brokerPositionsRef,
           appState.marketOpenRef,
           appState.tradeSequenceRef,
-          Some(appState.dataRef)
+          appState.dataRef
         ),
         marketDataClient = TestMarketDataClient[F](appState.dataRef),
         dispatcher = dispatcher,

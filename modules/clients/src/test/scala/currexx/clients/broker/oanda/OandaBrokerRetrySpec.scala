@@ -2,7 +2,7 @@ package currexx.clients.broker.oanda
 
 import cats.data.NonEmptyList
 import cats.effect.IO
-import currexx.clients.broker.{BrokerClient, BrokerParameters}
+import currexx.clients.broker.BrokerParameters
 import currexx.domain.errors.AppError
 import currexx.domain.market.Currency.{EUR, USD}
 import currexx.domain.market.{CurrencyPair, OrderPlacementResult, TradeOrder}
@@ -430,11 +430,10 @@ class OandaBrokerRetrySpec extends Sttp4WordSpec {
     }
 
     for
-      oanda  <- OandaBrokerClient.make[IO](config, backend, maxRetries = 0)
-      client <- BrokerClient.make[IO](oanda)
-      result <- ((order, allowed) match
-        case (close: TradeOrder.Exit, Some(ids)) => client.submit(params, close.copy(expectedTradeIds = Some(ids)))
-        case _                                   => client.submit(params, order)
+      client <- OandaBrokerClient.make[IO](config, backend, maxRetries = 0)
+      result <- (order match
+        case enter: TradeOrder.Enter => client.open(params, enter)
+        case _: TradeOrder.Exit      => client.close(params, order.currencyPair, allowed)
       ).attempt
     yield Trace(result, sleeps.get, submissions.get, events.get)
   }

@@ -647,27 +647,6 @@ class MarketServiceSpec extends IOWordSpec {
         }
       }
 
-      "persist an uncertain reversal reference and dispatch broker reconciliation directly" in {
-        val (stateRepo, disp) = mocks
-        val ref               = currexx.domain.market.OrderRef("native-order", None)
-        val uncertain         = PendingOrder.Reconcile(
-          requestedAt,
-          Trades.account,
-          currexx.domain.market.TradeOrder.Position.Sell,
-          Some(ExitGuard(NonEmptyList.one("43"))),
-          orderRef = Some(ref)
-        )
-        when(stateRepo.find(any[UserId], any[CurrencyPair])).thenReturnSome(signalling)
-        acceptSaves(stateRepo)
-        (for
-          svc <- MarketService.make[IO](stateRepo, disp, Processing.fixed)
-          _   <- svc.storePendingOrder(Users.uid, Markets.gbpeur, uncertain)
-        yield ()).asserting { _ =>
-          verify(stateRepo).save(signalling.copy(pendingOrder = Some(uncertain)))
-          disp.submittedActions mustBe List(Action.ResumePendingOrder(Users.uid, Markets.gbpeur, requestedAt))
-        }
-      }
-
       "ignore a delayed held-open write after a newer position was confirmed" in {
         val (stateRepo, disp) = mocks
         val newer             = signalling.copy(lastPlacement = Some(PlacementMark(requestedAt.plusSeconds(1))))

@@ -88,7 +88,7 @@ class OandaBrokerClientSpec extends Sttp4WordSpec {
 
         val result = for
           client <- OandaBrokerClient.make[IO](config, testingBackend)
-          status <- client.submit(params, TradeOrder.Enter(TradeOrder.Position.Sell, eurUsdPair, BigDecimal(1), BigDecimal("0.5")))
+          status <- client.open(params, TradeOrder.Enter(TradeOrder.Position.Sell, eurUsdPair, BigDecimal(1), BigDecimal("0.5")))
         yield status
 
         result.asserting(_ mustBe expectedStatus)
@@ -306,7 +306,7 @@ class OandaBrokerClientSpec extends Sttp4WordSpec {
 
       val result = for
         client <- OandaBrokerClient.make[IO](config, testingBackend)
-        status <- client.submit(params, TradeOrder.Exit(eurUsdPair))
+        status <- client.close(params, eurUsdPair, None)
       yield status
 
       result.asserting(_ mustBe OrderPlacementResult.NoPosition)
@@ -404,7 +404,7 @@ class OandaBrokerClientSpec extends Sttp4WordSpec {
 
       val result = for
         client <- OandaBrokerClient.make[IO](config, testingBackend)
-        _      <- client.submit(params, TradeOrder.Enter(TradeOrder.Position.Buy, eurUsdPair, BigDecimal(1), BigDecimal("1.0")))
+        _      <- client.open(params, TradeOrder.Enter(TradeOrder.Position.Buy, eurUsdPair, BigDecimal(1), BigDecimal("1.0")))
       yield ()
 
       result.assertThrows(AppError.ClientFailure("oanda", "Open position returned 400"))
@@ -477,7 +477,7 @@ class OandaBrokerClientSpec extends Sttp4WordSpec {
     ).foreach { case (description, status, response) =>
       s"leave the entry outcome unknown without resubmitting when lookup is $description" in
         submitEnterWithUnknownOutcome(EntrySubmission.TimedOut, response, status).asserting {
-          case (Left(AppError.OrderOutcomeUnknown(message, _)), List(submission)) =>
+          case (Left(AppError.OrderOutcomeUnknown(message)), List(submission)) =>
             val clientOrderId = """"clientExtensions":\{"id":"([^"]+)"""".r.findFirstMatchIn(submission).get.group(1)
             message must include(clientOrderId)
           case result => fail(s"Expected an unknown outcome after one submission, received $result")
@@ -543,7 +543,7 @@ class OandaBrokerClientSpec extends Sttp4WordSpec {
       val liveParams: BrokerParameters.Oanda = BrokerParameters.Oanda("test-api-key", demo = false, "123-456-789")
       val result                             = for
         client <- OandaBrokerClient.make[IO](config, testingBackend)
-        status <- client.submit(liveParams, TradeOrder.Enter(TradeOrder.Position.Buy, eurUsdPair, BigDecimal(1), BigDecimal("1.0")))
+        status <- client.open(liveParams, TradeOrder.Enter(TradeOrder.Position.Buy, eurUsdPair, BigDecimal(1), BigDecimal("1.0")))
       yield status
 
       result.asserting {
@@ -562,7 +562,7 @@ class OandaBrokerClientSpec extends Sttp4WordSpec {
 
       val result = for
         client <- OandaBrokerClient.make[IO](config, testingBackend)
-        _      <- client.submit(
+        _      <- client.open(
           BrokerParameters.Oanda("test-api-key", demo = true, "123"),
           TradeOrder.Enter(TradeOrder.Position.Buy, eurUsdPair, BigDecimal(1), BigDecimal("1.0"))
         )
@@ -678,7 +678,7 @@ class OandaBrokerClientSpec extends Sttp4WordSpec {
 
     for
       client <- OandaBrokerClient.make[IO](config, testingBackend, maxRetries = 0)
-      result <- client.submit(params, TradeOrder.Enter(TradeOrder.Position.Buy, eurUsdPair, BigDecimal(1), BigDecimal("1.0"))).attempt
+      result <- client.open(params, TradeOrder.Enter(TradeOrder.Position.Buy, eurUsdPair, BigDecimal(1), BigDecimal("1.0"))).attempt
     yield (result, submissions.get)
   }
 
@@ -796,7 +796,7 @@ class OandaBrokerClientSpec extends Sttp4WordSpec {
 
     for
       client <- OandaBrokerClient.make[IO](config, testingBackend)
-      result <- client.submit(params, TradeOrder.Exit(eurUsdPair)).attempt
+      result <- client.close(params, eurUsdPair, None).attempt
       _      <- IO {
         if expectClose then {
           closeRequests.get must have size 1

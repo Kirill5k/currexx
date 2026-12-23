@@ -5,7 +5,7 @@ import cats.data.NonEmptyList
 import cats.effect.Ref
 import cats.syntax.flatMap.*
 import cats.syntax.functor.*
-import currexx.clients.broker.{BrokerClient, BrokerParameters}
+import currexx.clients.broker.{BrokerParameters, ReversingBrokerClient}
 import currexx.clients.data.MarketDataClient
 import currexx.domain.errors.AppError
 import currexx.domain.market.{
@@ -16,7 +16,6 @@ import currexx.domain.market.{
   OpenedTradeOrder,
   OrderExecution,
   OrderPlacementResult,
-  OrderRef,
   PriceRange,
   TradeOrder
 }
@@ -29,83 +28,55 @@ final class TestBrokerClient[F[_]](
     positions: Ref[F, Map[CurrencyPair, OpenedTradeOrder]],
     marketOpen: Ref[F, Boolean],
     tradeSequence: Ref[F, Long],
-    priceRef: Option[Ref[F, Option[MarketTimeSeriesData]]] = None
+    priceRef: Ref[F, Option[MarketTimeSeriesData]]
 )(using F: MonadThrow[F])
-    extends BrokerClient[F]:
+    extends ReversingBrokerClient[F]:
   override def find(
       parameters: BrokerParameters,
       cps: NonEmptyList[CurrencyPair]
   ): F[List[OpenedTradeOrder]] =
     positions.get.map(opened => cps.toList.flatMap(opened.get))
+
   override def findEntryExecutions(
       parameters: BrokerParameters,
       cp: CurrencyPair,
       position: TradeOrder.Position
   ): F[List[OrderExecution]] = F.pure(Nil)
 
-  override def submit(parameters: BrokerParameters, order: TradeOrder): F[OrderPlacementResult] = order match
-    case exit: TradeOrder.Exit                                      => close(exit, exit.expectedTradeIds.map(_.toList.toSet))
-    case enter: TradeOrder.Enter if enter.position.isFlip           => reverse(parameters, enter)
-    case enter: TradeOrder.Enter if enter.expectedTradeIds.nonEmpty =>
-      F.raiseError(AppError.OrderPlacementBlocked(enter.currencyPair, "Original-trade guards apply to flip and exit commands"))
-    case enter: TradeOrder.Enter =>
-      marketOpen.get.flatMap {
-        case false => F.pure(OrderPlacementResult.MarketClosed())
-        case true  =>
-          for
-            time <- clock.now
-            // A replacement can open at the same simulated instant as the trade it replaces.
-            id <- tradeSequence.updateAndGet(_ + 1L)
-            ids      = List(id.toString)
-            position = OpenedTradeOrder(
-              enter.currencyPair,
-              enter.position,
-              enter.price,
-              enter.volume,
-              BigDecimal(0),
-              ids
-            )
-            _ <- positions.update(_.updated(enter.currencyPair, position))
-          yield filled(enter.price, time, position)
-      }
+  override protected def open(parameters: BrokerParameters, order: TradeOrder.Enter): F[OrderPlacementResult] =
+    marketOpen.get.flatMap {
+      case false => F.pure(OrderPlacementResult.MarketClosed())
+      case true  =>
+        for
+          time <- clock.now
+          // A replacement can open at the same simulated instant as the trade it replaces.
+          id <- tradeSequence.updateAndGet(_ + 1L)
+          position = OpenedTradeOrder(order.currencyPair, order.position, order.price, order.volume, BigDecimal(0), List(id.toString))
+          _ <- positions.update(_.updated(order.currencyPair, position))
+        yield filled(order.price, time, position)
+    }
 
-  private def reverse(
+  override def close(
       parameters: BrokerParameters,
-      order: TradeOrder.Enter
+      cp: CurrencyPair,
+      allowedTradeIds: Option[NonEmptyList[String]]
   ): F[OrderPlacementResult] =
-    positions.get.flatMap(_.get(order.currencyPair) match
-      case None                                                       => F.pure(OrderPlacementResult.NoPosition)
-      case Some(current) if current.position == order.position.target =>
-        F.raiseError(AppError.OrderOutcomeUnknown("The reversal position changed"))
-      case Some(current)
-          if current.tradeIds.nonEmpty && current.tradeIds.forall(order.expectedTradeIds.fold(current.tradeIds.toSet)(_.toList.toSet)) =>
-        submit(parameters, order.copy(position = order.position.target, expectedTradeIds = None)).map {
-          case OrderPlacementResult.Filled(fills) =>
-            OrderPlacementResult.Filled(fills.map(fill => fill.copy(tradeIds = current.tradeIds ++ fill.tradeIds)))
-          case result => result
-        }
-      case _ => F.raiseError(AppError.OrderPlacementBlocked(order.currencyPair, "The position contains new or unidentified trades")))
-
-  override def findOrder(parameters: BrokerParameters, ref: OrderRef): F[Option[OrderPlacementResult]] = F.pure(None)
-
-  private def close(order: TradeOrder.Exit, allowed: Option[Set[String]]): F[OrderPlacementResult] =
-    def canClose(position: OpenedTradeOrder): Boolean = allowed.forall { ids =>
-      position.tradeIds.nonEmpty && !ids.exists(_.isBlank) && position.tradeIds.forall(ids.contains)
+    def canClose(position: OpenedTradeOrder): Boolean = allowedTradeIds.forall { ids =>
+      position.tradeIds.nonEmpty && !ids.exists(_.isBlank) && position.tradeIds.forall(ids.toList.contains)
     }
 
     for
       open        <- marketOpen.get
       time        <- clock.now
-      marketPrice <- priceRef.fold(F.pure(Option.empty[BigDecimal]))(_.get.map(_.map(d => BigDecimal(d.prices.head.close))))
+      marketPrice <- priceRef.get.map(_.map(d => BigDecimal(d.prices.head.close)))
       result      <- positions.modify[Either[AppError, OrderPlacementResult]] { opened =>
-        opened.get(order.currencyPair) match
+        opened.get(cp) match
           case None                                  => (opened, Right(OrderPlacementResult.NoPosition))
           case Some(position) if !canClose(position) =>
-            (opened, Left(AppError.OrderPlacementBlocked(order.currencyPair, "position trades have changed or are unknown")))
+            (opened, Left(AppError.OrderPlacementBlocked(cp, "position trades have changed or are unknown")))
           case Some(position) if !open => (opened, Right(OrderPlacementResult.MarketClosed(position.tradeIds)))
           case Some(position)          =>
-            val fillPrice = marketPrice.orElse(order.price).getOrElse(position.openPrice)
-            (opened - order.currencyPair, Right(filled(fillPrice, time, position)))
+            (opened - cp, Right(filled(marketPrice.getOrElse(position.openPrice), time, position)))
       }
       placement <- F.fromEither(result)
     yield placement

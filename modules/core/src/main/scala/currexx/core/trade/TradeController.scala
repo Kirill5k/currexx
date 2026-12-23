@@ -103,7 +103,8 @@ object TradeController extends TapirSchema with TapirJson with TapirCodecs {
     .in(jsonBody[TradeOrder])
     .out(statusCode(StatusCode.Created))
     .description(
-      "Submit a trade order. Use flip-to-buy or flip-to-sell to reverse a position with one broker order. Returns 409 if refused."
+      "Submit a trade order. An entry closes an opposite position first. " +
+        "Returns 409 if the order is refused, the position is already open, or the opposite position was closed but the entry failed."
     )
 
   val closeCurrentPositionsEndpoint = Controller.securedEndpoint.delete

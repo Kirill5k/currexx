@@ -292,8 +292,8 @@ object Rule extends JsonCodecs {
             pos.openPrice.exists { entryPrice =>
               // Adverse excursion: how far price has moved against the position since entry.
               val adverseMove = pos.position match
-                case TradeOrder.Position.Buy | TradeOrder.Position.FlipToBuy   => entryPrice - currentPrice // a long loses as price falls
-                case TradeOrder.Position.Sell | TradeOrder.Position.FlipToSell => currentPrice - entryPrice // a short loses as price rises
+                case TradeOrder.Position.Buy  => entryPrice - currentPrice // a long loses as price falls
+                case TradeOrder.Position.Sell => currentPrice - entryPrice // a short loses as price rises
               adverseMove >= (BigDecimal(nAtr) * atr)
             }
           case _ => false // need position (with entry price), current price and ATR to evaluate

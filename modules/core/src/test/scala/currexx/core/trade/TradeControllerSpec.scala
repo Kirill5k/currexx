@@ -48,34 +48,20 @@ class TradeControllerSpec extends HttpRoutesWordSpec {
       }
 
       List(
-        "flip-to-buy"  -> TradeOrder.Position.FlipToBuy,
-        "flip-to-sell" -> TradeOrder.Position.FlipToSell
-      ).foreach { case (encodedPosition, position) =>
-        s"submit a $encodedPosition command" in {
-          val svc   = mock[TradeService[IO]]
-          val order = TradeOrder.Enter(position, Markets.gbpeur, 3, 0.1)
-          when(svc.placeOrder(Users.uid, order)).thenReturn(IO.unit)
-          val req = Request[IO](Method.POST, uri"/trade/orders")
-            .withAuthHeader()
-            .withBody(requestBody.replace("\"buy\"", s"\"$encodedPosition\""))
-
-          send(svc, req) mustHaveStatus (Status.Created, None)
-          verify(svc).placeOrder(Users.uid, order)
-          verifyNoMoreInteractions(svc)
-          succeed
-        }
-      }
-
-      List(
         (
-          "a changed position",
-          AppError.OrderPlacementBlocked(Markets.gbpeur, "The position contains new trades"),
-          "Order for GBPEUR was not submitted: The position contains new trades"
+          "a position that is already open",
+          AppError.OrderPlacementBlocked(Markets.gbpeur, "a buy position is already open"),
+          "Order for GBPEUR was not submitted: a buy position is already open"
         ),
         (
           "a cancelled order",
           AppError.OrderPlacementCancelled(Markets.gbpeur, "INSUFFICIENT_MARGIN"),
           "Order for GBPEUR was cancelled by broker: INSUFFICIENT_MARGIN"
+        ),
+        (
+          "an entry that failed after the opposite position was closed",
+          AppError.ReversalIncomplete(Markets.gbpeur, "INSUFFICIENT_MARGIN"),
+          "The opposite GBPEUR position was closed, but the new one is not confirmed open: INSUFFICIENT_MARGIN"
         )
       ).foreach { case (description, error, message) =>
         s"return conflict with a clear reason for $description" in {

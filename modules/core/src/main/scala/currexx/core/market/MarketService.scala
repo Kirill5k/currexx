@@ -89,11 +89,8 @@ final private class LiveMarketService[F[_]](
   override def storePendingOrder(uid: UserId, cp: CurrencyPair, order: PendingOrder): F[Unit] =
     modifyStateWithResult(uid, cp) { state =>
       // Retries must carry the same millisecond timestamp the database keeps.
-      val request                        = order.at(order.requestedAt.truncatedTo(ChronoUnit.MILLIS))
-      val eligible: Option[PendingOrder] = request match
-        case r: PendingOrder.Reconcile => Some(r)
-        case other                     => other.validFor(state.lastTimeStateCandle, state.configRevision)
-      val outcome = eligible match
+      val request = order.at(order.requestedAt.truncatedTo(ChronoUnit.MILLIS))
+      val outcome = request.validFor(state.lastTimeStateCandle, state.configRevision) match
         case None => StoreOutcome.Skipped("the candle or the configuration that signalled it is no longer current")
         case Some(_: PendingOrder.Open)
             if state.lastPlacement
@@ -102,11 +99,6 @@ final private class LiveMarketService[F[_]](
               .exists(!_.isBefore(request.requestedAt)) =>
           StoreOutcome.Skipped("a position was placed after this entry was requested")
         // A previous attempt may have saved this exact order but failed to dispatch its first retry.
-        case Some(r: PendingOrder.Reconcile) if state.pendingOrder.exists { held =>
-              val original = r.copy(orderRef = None)
-              held.toReconcile == original || original.withoutEntry.contains(held)
-            } =>
-          StoreOutcome.Stored(r)
         case Some(next) if state.pendingOrder.contains(next)                                    => StoreOutcome.Stored(next)
         case Some(next) if state.pendingOrder.exists(!_.requestedAt.isBefore(next.requestedAt)) =>
           StoreOutcome.Skipped("a different order is pending at the same time or later")
@@ -122,10 +114,7 @@ final private class LiveMarketService[F[_]](
     }.flatMap(_.traverse_ {
       case (_, StoreOutcome.Stored(held)) =>
         logger.warn(s"${held.action.print} on $uid/$cp is pending and will be retried") >>
-          dispatcher.dispatch(
-            if held.needsReconciliation then Action.ResumePendingOrder(uid, cp, held.requestedAt)
-            else Action.RetryPendingOrder(uid, cp, held.requestedAt, 1)
-          )
+          dispatcher.dispatch(Action.RetryPendingOrder(uid, cp, held.requestedAt, 1))
       case (_, StoreOutcome.Skipped(why)) => logger.info(s"order on $uid/$cp is not stored: $why")
     })
 
@@ -147,7 +136,7 @@ final private class LiveMarketService[F[_]](
   override def findPendingOrders: F[List[MarketState]] =
     stateRepo.findAllWithPendingOrder
 
-  // Check for fills first. Native reversals retain their entry only under the original candle and configuration.
+  // ActionProcessor has already checked for fills at the broker. An order stored since then has retries of its own and is left alone.
   override def resumePendingOrder(uid: UserId, cp: CurrencyPair, requestedAt: Instant): F[Unit] =
     modifyState(uid, cp) { state =>
       state.pendingOrder

@@ -28,7 +28,7 @@ import currexx.core.trade.{
   TradeStrategy
 }
 import currexx.domain.errors.AppError
-import currexx.domain.market.{CandleCount, CurrencyPair, Interval, OrderPlacementResult, OrderPlacementStatus, OrderRef, TradeOrder}
+import currexx.domain.market.{CandleCount, CurrencyPair, EntryResult, Interval, OrderPlacementResult, OrderPlacementStatus, TradeOrder}
 import currexx.domain.signal.{Condition, Direction, ValueRole}
 import currexx.domain.user.UserId
 import kirill5k.common.cats.Clock
@@ -74,50 +74,6 @@ class ActionProcessorSpec extends IOWordSpec {
   )
 
   "An ActionProcessor" should {
-    "persist a failed native order reference before recovery, even if its signal expires during a database outage" in {
-      val original =
-        PendingOrder.Flip(requestedAt, Trades.account, exitGuard, EntrySignal(TradeOrder.Position.Buy, Some(initialTime), Some(0L)))
-      val ref    = OrderRef("native-order", Some("500"))
-      val marked = PendingOrder.Reconcile(
-        requestedAt,
-        Trades.account,
-        TradeOrder.Position.Buy,
-        Some(exitGuard),
-        currexx.core.trade.OrderTrigger.from(original),
-        Some(ref)
-      )
-      (for
-        fail <- Ref.of[IO, Boolean](false)
-        f    <- recoveryFixture(initialState.copy(pendingOrder = None), InMemoryMarketStateRepository.failingSave(_, fail))
-        _ = when(f.trades.retryPendingOrder(any[MarketState], eqTo(requestedAt)))
-          .thenReturn(IO.raiseError(AppError.OrderOutcomeUnknown("520", Some(ref))))
-        _ = when(f.trades.recoverPendingEntry(any[MarketState], eqTo(marked)))
-          .thenReturn(IO.raiseError(AppError.BrokerUnavailable("order pending")), IO.pure(Some(recoveredFill)))
-        _            <- f.startup *> f.drain
-        _            <- f.store.set(Map((Users.uid, Markets.gbpeur) -> initialState.copy(pendingOrder = Some(original))))
-        _            <- fail.set(true)
-        _            <- f.dispatch(Action.RetryPendingOrder(Users.uid, Markets.gbpeur, requestedAt, 1)) *> f.round
-        markerRetry  <- f.queue.getAndSet(Nil)
-        _            <- fail.set(false)
-        _            <- f.dispatch(nextCandle) *> f.round
-        _            <- f.queue.update(_ ++ markerRetry) *> f.round
-        afterMarker  <- f.state
-        _            <- f.round
-        stillPending <- f.state
-        _            <- f.drain
-        settled      <- f.state
-      yield (f, markerRetry, afterMarker, stillPending, settled)).asserting { (f, markerRetry, afterMarker, stillPending, settled) =>
-        markerRetry mustBe List(Action.Retried(Action.StorePendingOrder(Users.uid, Markets.gbpeur, marked), 1))
-        afterMarker.pendingOrder mustBe Some(marked)
-        stillPending.pendingOrder mustBe Some(marked)
-        settled.pendingOrder mustBe None
-        settled.currentPosition mustBe Some(recoveredPosition)
-        verify(f.trades, times(1)).retryPendingOrder(any[MarketState], eqTo(requestedAt))
-        verify(f.trades, times(2)).recoverPendingEntry(any[MarketState], eqTo(marked))
-        succeed
-      }
-    }
-
     "forward the configured candle count when fetching market data" in {
       val (monsvc, sigsvc, marksvc, tradesvc, settvc) = mocks
       val count                                       = CandleCount.from(250).toOption.get
@@ -453,8 +409,7 @@ class ActionProcessorSpec extends IOWordSpec {
         _          <- f.queue.update(_ ++ retry) *> f.drain
         finalState <- f.state
       yield (f, finalState)).asserting { (f, finalState) =>
-        verify(f.broker).submit(Trades.broker, TradeOrder.Exit(Markets.gbpeur, Some(BigDecimal(Markets.priceRange.close))))
-        verify(f.broker, times(1)).submit(eqTo(Trades.broker), any[TradeOrder])
+        verify(f.broker, times(1)).close(Trades.broker, Markets.gbpeur, None)
         finalState.currentPosition mustBe None
         finalState.pendingOrder mustBe None
       }
@@ -477,7 +432,7 @@ class ActionProcessorSpec extends IOWordSpec {
           submitted  <- Ref.of[IO, Int](0)
           f          <- tradingFixture(exitStrategy(condition))
           // Keep the broker unavailable while both candles arrive so retries overlap after it recovers.
-          _ = when(f.broker.submit(eqTo(Trades.broker), any[TradeOrder])).thenAnswer { _ =>
+          _ = when(f.broker.close(Trades.broker, Markets.gbpeur, None)).thenAnswer { _ =>
             brokerDown.get.flatMap { down =>
               if down then IO.raiseError(AppError.BrokerUnavailable("503"))
               else submitted.update(_ + 1).as(fill)
@@ -506,7 +461,7 @@ class ActionProcessorSpec extends IOWordSpec {
     "store one guarded close when overlapping exit evaluations find the market closed" in
       (for
         f <- tradingFixture(exitStrategy(Rule.Condition.trendIsDownward))
-        _ = when(f.broker.submit(eqTo(Trades.broker), any[TradeOrder])).thenReturnIO(OrderPlacementResult.MarketClosed(List("10")))
+        _ = when(f.broker.close(Trades.broker, Markets.gbpeur, None)).thenReturnIO(OrderPlacementResult.MarketClosed(List("10")))
         _       <- f.startup *> f.drain
         _       <- f.candle(newerCandle, Direction.Downward, 1)
         retries <- f.queue.getAndSet(Nil)
@@ -514,7 +469,7 @@ class ActionProcessorSpec extends IOWordSpec {
         later   <- f.queue.get
         state   <- f.state
       yield (f, state, retries, later)).asserting { (f, state, retries, later) =>
-        verify(f.broker, times(1)).submit(eqTo(Trades.broker), any[TradeOrder])
+        verify(f.broker, times(1)).close(Trades.broker, Markets.gbpeur, None)
         state.pendingOrder.map(_.action) mustBe Some(TradeAction.ClosePosition)
         retries mustBe List(Action.RetryPendingOrder(Users.uid, Markets.gbpeur, state.pendingOrder.get.requestedAt, 1))
         later mustBe Nil
@@ -525,22 +480,15 @@ class ActionProcessorSpec extends IOWordSpec {
       val strategy   = TradeStrategy(List(Rule(TradeAction.OpenShort, Rule.Condition.trendIsDownward)), Nil)
       val openOrder  = Settings.trade.trading.toOrder(sellSide, Markets.gbpeur, Markets.priceRange.close)
       val sellOpened = Trades.openedOrder.copy(position = sellSide, openPrice = BigDecimal("1.21"), volume = Settings.trade.trading.volume)
+      val exitFill   = OrderPlacementResult.filled(Trades.execution.copy(transactionId = "44"))
       val sellFill   = OrderPlacementResult.filled(Trades.execution.copy(time = newerCandle.plusSeconds(5), transactionId = "45"))
       (for
         f <- tradingFixture(strategy)
         _ = when(f.broker.find(Trades.broker, NonEmptyList.one(Markets.gbpeur)))
-          .thenReturn(IO.pure(List(Trades.openedOrder)), IO.pure(List(sellOpened)))
+          .thenReturnIO(List(sellOpened))
         _ = when(
-          f.broker.submit(
-            eqTo(Trades.broker),
-            eqTo(
-              openOrder.copy(
-                position = openOrder.position.asFlip,
-                expectedTradeIds = Some(NonEmptyList.fromListUnsafe(Trades.openedOrder.tradeIds))
-              )
-            )
-          )
-        ).thenReturnIO(sellFill)
+          f.broker.enter(Trades.broker, openOrder, None)
+        ).thenReturnIO(EntryResult.Reversed(exitFill, Right(sellFill)))
         // Confirming the Sell fill encounters DB failures on both status and order writes, then succeeds on retry.
         _ = when(f.statuses.save(argThat[TradeOrderPlacement](_.order == openOrder), eqTo(OrderPlacementStatus.Success)))
           .thenReturn(IO.raiseError(new RuntimeException("status db offline")), IO.unit)
@@ -561,16 +509,7 @@ class ActionProcessorSpec extends IOWordSpec {
           s"SaveOrderStatus(${Users.uid}/${Markets.gbpeur})",
           s"SaveTradeOrder(${Users.uid}/${Markets.gbpeur})"
         )
-        verify(f.broker, times(1)).submit(
-          eqTo(Trades.broker),
-          eqTo(
-            openOrder.copy(
-              position = openOrder.position.asFlip,
-              expectedTradeIds = Some(NonEmptyList.fromListUnsafe(Trades.openedOrder.tradeIds))
-            )
-          )
-        )
-        verify(f.broker, never).submit(eqTo(Trades.broker), argThat[TradeOrder](_.isInstanceOf[TradeOrder.Exit]))
+        verify(f.broker, times(1)).enter(Trades.broker, openOrder, None)
         verify(f.orders, times(2)).save(argThat[TradeOrderPlacement](_.order == openOrder))
         verify(f.statuses, times(2)).save(argThat[TradeOrderPlacement](_.order == openOrder), eqTo(OrderPlacementStatus.Success))
         succeed
@@ -582,25 +521,18 @@ class ActionProcessorSpec extends IOWordSpec {
       val strategy   = TradeStrategy(List(Rule(TradeAction.OpenShort, Rule.Condition.trendIsDownward)), Nil)
       val openOrder  = Settings.trade.trading.toOrder(sellSide, Markets.gbpeur, Markets.priceRange.close)
       val sellOpened = Trades.openedOrder.copy(position = sellSide, openPrice = BigDecimal("1.21"), volume = Settings.trade.trading.volume)
+      val exitFill   = OrderPlacementResult.filled(Trades.execution.copy(transactionId = "44"))
       val sellFill   = OrderPlacementResult.filled(Trades.execution.copy(time = newerCandle.plusSeconds(5), transactionId = "45"))
       (for
         failSaves <- Ref.of[IO, Boolean](false)
         f         <- tradingFixture(strategy, repoWrapper = InMemoryMarketStateRepository.failingSave(_, failSaves))
         _ = when(f.broker.find(Trades.broker, NonEmptyList.one(Markets.gbpeur)))
-          .thenReturn(IO.pure(List(Trades.openedOrder)), IO.pure(List(sellOpened)))
+          .thenReturnIO(List(sellOpened))
         // Flip the DB failure flag right as the Sell order fills so ProcessSignals succeeds but committing the Sell placement fails once.
         _ = when(
-          f.broker.submit(
-            eqTo(Trades.broker),
-            eqTo(
-              openOrder.copy(
-                position = openOrder.position.asFlip,
-                expectedTradeIds = Some(NonEmptyList.fromListUnsafe(Trades.openedOrder.tradeIds))
-              )
-            )
-          )
+          f.broker.enter(Trades.broker, openOrder, None)
         )
-          .thenReturn(failSaves.set(true).as(sellFill))
+          .thenReturn(failSaves.set(true).as(EntryResult.Reversed(exitFill, Right(sellFill))))
         _          <- f.startup *> f.drain
         _          <- f.candle(newerCandle, Direction.Downward, 1)
         queued     <- f.queue.get
@@ -610,16 +542,7 @@ class ActionProcessorSpec extends IOWordSpec {
         queued.map(_.logName) mustBe List(s"ProcessTradeOrderPlacement(${Users.uid}/${Markets.gbpeur})")
         finalState.currentPosition mustBe Some(PositionState(sellSide, newerCandle.plusSeconds(5), Some(BigDecimal("1.21"))))
         finalState.pendingOrder mustBe None
-        verify(f.broker, times(1)).submit(
-          eqTo(Trades.broker),
-          eqTo(
-            openOrder.copy(
-              position = openOrder.position.asFlip,
-              expectedTradeIds = Some(NonEmptyList.fromListUnsafe(Trades.openedOrder.tradeIds))
-            )
-          )
-        )
-        verify(f.broker, never).submit(eqTo(Trades.broker), argThat[TradeOrder](_.isInstanceOf[TradeOrder.Exit]))
+        verify(f.broker, times(1)).enter(Trades.broker, openOrder, None)
         succeed
       }
     }
@@ -628,58 +551,62 @@ class ActionProcessorSpec extends IOWordSpec {
       "without close rules"          -> Nil,
       "with an unrelated close rule" -> List(Rule(TradeAction.ClosePosition, Rule.Condition.trendIsUpward))
     ).foreach { case (description, closeRules) =>
-      List[Throwable](AppError.BrokerUnavailable("429"), AppError.OrderOutcomeUnknown("520")).foreach { failure =>
-        s"recover a failed native flip $description after ${failure.getMessage} without a separate close" in {
-          val sellSide   = TradeOrder.Position.Sell
-          val strategy   = TradeStrategy(List(Rule(TradeAction.OpenShort, Rule.Condition.trendIsDownward)), closeRules)
-          val openOrder  = Settings.trade.trading.toOrder(sellSide, Markets.gbpeur, Markets.priceRange.close)
-          val sellFill   = OrderPlacementResult.filled(Trades.execution.copy(time = newerCandle.plusSeconds(5), transactionId = "45"))
-          val sellOpened = Trades.openedOrder.copy(position = sellSide)
+      val sellSide   = TradeOrder.Position.Sell
+      val strategy   = TradeStrategy(List(Rule(TradeAction.OpenShort, Rule.Condition.trendIsDownward)), closeRules)
+      val openOrder  = Settings.trade.trading.toOrder(sellSide, Markets.gbpeur, Markets.priceRange.close)
+      val exitFill   = OrderPlacementResult.filled(Trades.execution.copy(transactionId = "44"))
+      val sellFill   = OrderPlacementResult.filled(Trades.execution.copy(time = newerCandle.plusSeconds(5), transactionId = "45"))
+      val sellOpened = Trades.openedOrder.copy(position = sellSide)
+      val heldTrades = NonEmptyList.fromListUnsafe(Trades.openedOrder.tradeIds)
+
+      List[Throwable](AppError.BrokerUnavailable("HTTP 429"), AppError.OrderOutcomeUnknown("520")).foreach { failure =>
+        s"leave the pair flat $description when the entry of a reversal fails after the close with ${failure.getMessage}" in
           (for
-            reversed <- Ref.of[IO, Boolean](false)
-            attempts <- Ref.of[IO, Int](0)
-            f        <- tradingFixture(strategy)
-            _ = when(f.broker.find(Trades.broker, NonEmptyList.one(Markets.gbpeur)))
-              .thenReturn(reversed.get.map(done => List(if done then sellOpened else Trades.openedOrder)))
-            _ = when(
-              f.broker.submit(
-                eqTo(Trades.broker),
-                eqTo(
-                  openOrder.copy(
-                    position = openOrder.position.asFlip,
-                    expectedTradeIds = Some(NonEmptyList.fromListUnsafe(Trades.openedOrder.tradeIds))
-                  )
-                )
-              )
-            )
-              .thenReturn(attempts.getAndUpdate(_ + 1).flatMap {
-                case 0 => IO.raiseError(failure)
-                case _ => reversed.set(true).as(sellFill)
-              })
-            _         <- f.startup *> f.drain
-            _         <- f.candle(newerCandle, Direction.Downward, 1)
-            pending   <- f.state
-            _         <- f.drain
-            recovered <- f.state
-          yield (f, pending, recovered)).asserting { (f, pending, recovered) =>
-            pending.currentPosition.map(_.position) mustBe Some(TradeOrder.Position.Buy)
-            pending.pendingOrder.nonEmpty mustBe true
-            recovered.currentPosition.map(_.position) mustBe Some(sellSide)
-            recovered.pendingOrder mustBe None
-            verify(f.broker, times(2)).submit(
-              eqTo(Trades.broker),
-              eqTo(
-                openOrder.copy(
-                  position = openOrder.position.asFlip,
-                  expectedTradeIds = Some(NonEmptyList.fromListUnsafe(Trades.openedOrder.tradeIds))
-                )
-              )
-            )
-            verify(f.broker, never)
-              .submit(any[currexx.clients.broker.BrokerParameters], argThat[TradeOrder](_.isInstanceOf[TradeOrder.Exit]))
+            f <- tradingFixture(strategy)
+            _ = when(f.broker.find(Trades.broker, NonEmptyList.one(Markets.gbpeur))).thenReturnIO(Nil)
+            _ = when(f.broker.enter(Trades.broker, openOrder, None)).thenReturnIO(EntryResult.Reversed(exitFill, Left(failure)))
+            _          <- f.startup *> f.drain
+            _          <- f.candle(newerCandle, Direction.Downward, 1)
+            _          <- f.drain
+            finalState <- f.state
+          yield (f, finalState)).asserting { (f, finalState) =>
+            finalState.currentPosition mustBe None
+            finalState.pendingOrder mustBe None
+            verify(f.broker, times(1)).enter(Trades.broker, openOrder, None)
+            verify(f.orders, times(1)).save(any[TradeOrderPlacement])
             succeed
           }
-        }
+      }
+
+      List[(String, IO[EntryResult], Option[NonEmptyList[String]])](
+        ("the market is closed", IO.pure(EntryResult.NotClosed(OrderPlacementResult.MarketClosed(heldTrades.toList))), Some(heldTrades)),
+        ("the close response is lost", IO.raiseError(AppError.CloseOutcomeUnknown(heldTrades, "520")), Some(heldTrades)),
+        ("the broker is unavailable", IO.raiseError(AppError.BrokerUnavailable("503")), None)
+      ).foreach { (reason, first, retryGuard) =>
+        s"keep the position and complete the reversal later $description when $reason" in
+          (for
+            reversed <- Ref.of[IO, Boolean](false)
+            f        <- tradingFixture(strategy)
+            fills = reversed.set(true).as(EntryResult.Reversed(exitFill, Right(sellFill)))
+            _     = when(f.broker.find(Trades.broker, NonEmptyList.one(Markets.gbpeur)))
+              .thenReturn(reversed.get.map(done => List(if done then sellOpened else Trades.openedOrder)))
+            _ = when(f.broker.enter(Trades.broker, openOrder, None)).thenReturn(first, fills)
+            _ = when(f.broker.enter(Trades.broker, openOrder, Some(heldTrades))).thenReturn(fills)
+            _         <- f.startup *> f.drain
+            _         <- f.candle(newerCandle, Direction.Downward, 1)
+            waiting   <- f.state
+            _         <- f.drain
+            recovered <- f.state
+          yield (f, waiting, recovered)).asserting { (f, waiting, recovered) =>
+            waiting.currentPosition.map(_.position) mustBe Some(TradeOrder.Position.Buy)
+            waiting.pendingOrder.map(_.action) mustBe retryGuard.map(_ => TradeAction.FlipToShort)
+            recovered.currentPosition.map(_.position) mustBe Some(sellSide)
+            recovered.pendingOrder mustBe None
+            verify(f.broker, times(if retryGuard.isEmpty then 2 else 1)).enter(Trades.broker, openOrder, None)
+            verify(f.broker, times(if retryGuard.isEmpty then 0 else 1)).enter(Trades.broker, openOrder, Some(heldTrades))
+            verify(f.orders, times(2)).save(any[TradeOrderPlacement])
+            succeed
+          }
       }
     }
 
@@ -1394,7 +1321,7 @@ class ActionProcessorSpec extends IOWordSpec {
     when(orders.save(any[TradeOrderPlacement])).thenReturnUnit
     when(statuses.save(any[TradeOrderPlacement], any[OrderPlacementStatus])).thenReturnUnit
     when(data.latestPrice(Markets.gbpeur)).thenReturnIO(Markets.priceRange)
-    when(broker.submit(eqTo(Trades.broker), any[TradeOrder]))
+    when(broker.close(Trades.broker, Markets.gbpeur, None))
       .thenReturnIO(OrderPlacementResult.filled(Trades.execution.copy(transactionId = "45")))
     when(monitors.rescheduleAll).thenReturnUnit
     for
