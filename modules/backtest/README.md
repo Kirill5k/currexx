@@ -87,7 +87,12 @@ invalid values; unwrap only known valid constants as in the example above.
 Walk-forward experiments inherit their round's count for preflight, search,
 selection and paired forward evaluation. Reports and manifests record the count.
 It is not evolved as a strategy parameter. Recreate a run to compare another
-count; its prepared history and fitness caches belong to that run.
+count; its prepared history, indicator lines and fitness caches belong to that run.
+
+A search reads its indicators through `SignalDetector.shared`. An indicator line,
+such as one moving average of one pair and fold, is computed once and kept for the
+other candidates that read it, within an eighth of the maximum heap. The signals are
+those of `SignalDetector.pure`, which the other programs use.
 
 `MarketDataProvider.read(dataset, candleCount)` emits newest-first sliding
 windows of the requested size. Earlier files can supply warm-up bars for a dated
@@ -131,7 +136,8 @@ each version changed; reports without a version are version 1.
 - `currexx.backtest.optimizer.strategy` contains rule parameter paths, explicit
   bounds and their research defaults, input checks, and rule operators.
 - `currexx.backtest.optimizer.reporting` contains shared reports and diagnostics.
-- `currexx.backtest.services` contains simulation services and their pools.
+- `currexx.backtest.services` contains simulation services and their pools. `Sim` is
+  the effect that pooled simulations run in: every step runs at once on one thread.
 - `currexx.backtest.walkforward` contains chronological search, frozen selection,
   forward evaluation, and experiment reporting.
 

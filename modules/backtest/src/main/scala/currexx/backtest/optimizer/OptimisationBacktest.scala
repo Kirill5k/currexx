@@ -46,13 +46,14 @@ final private[optimizer] class OptimisationBacktest[F[_]: {Async, Parallel}] pri
       stage: RunDiagnostics.Stage
   ): F[List[(CurrencyPair, OrderStats)]] =
     dataSets.parTraverse { testData =>
-      pool.use(TestSettings.make(testData.currencyPair, candidate.rules, candidate.indicator :: otherIndicators)) { services =>
-        for
-          _     <- diagnostics.traverse_(_.pairStarted(stage))
-          stats <- PeriodSimulation.runPrepared(services, testData, signalDetector)
-          _     <- diagnostics.traverse_(_.pairCompleted(stage))
-        yield testData.currencyPair -> stats
-      }
+      val indicators = candidate.indicator :: otherIndicators
+      for
+        _     <- diagnostics.traverse_(_.pairStarted(stage))
+        stats <- pool.use(TestSettings.make(testData.currencyPair, candidate.rules, indicators)) { services =>
+          PeriodSimulation.runPrepared(services, testData, signalDetector.forRun(testData.series, indicators))
+        }
+        _ <- diagnostics.traverse_(_.pairCompleted(stage))
+      yield testData.currencyPair -> stats
     }
 }
 

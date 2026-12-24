@@ -35,7 +35,7 @@ measured, and kept or reverted on the numbers. The automated search is `Optimise
 | Corpora | `modules/backtest/src/main/scala/currexx/backtest/MarketDataProvider.scala` |
 | Indicator / transformation types | `modules/domain/src/main/scala/currexx/domain/signal/Indicator.scala` |
 | Detector primitives | `modules/domain/src/main/scala/currexx/domain/signal/Condition.scala` |
-| Indicator → condition | `modules/core/src/main/scala/currexx/core/signal/SignalDetector.scala` |
+| Indicator → condition | `modules/core/src/main/scala/currexx/core/signal/IndicatorReader.scala` |
 | Condition → profile slot | `modules/core/src/main/scala/currexx/core/market/MarketProfileUpdater.scala` |
 | Profile slots | `modules/core/src/main/scala/currexx/core/market/MarketState.scala` |
 | Rules and their evaluation | `modules/core/src/main/scala/currexx/core/trade/TradeStrategy.scala` |

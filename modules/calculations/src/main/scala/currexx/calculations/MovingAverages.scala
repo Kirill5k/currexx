@@ -68,7 +68,8 @@ object MovingAverages {
       } else {
         runningSum += price - window(wStart)
         window(wStart) = price
-        wStart = (wStart + 1) % n
+        wStart += 1
+        if (wStart == n) wStart = 0
         if (i < result.length) result(i) = runningSum / n
       }
       i -= 1

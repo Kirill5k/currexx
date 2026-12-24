@@ -9,7 +9,14 @@ final case class StrategyConfiguration(
     sources: Map[IndicatorId, Indicator],
     signal: Option[SignalSettings],
     trade: Option[TradeSettings]
-)
+):
+  private lazy val requiredCandles: List[(IndicatorId, Int)] = sources.toList.map((id, source) => id -> source.requiredCandles)
+  private lazy val candlesForAll: Int                        = requiredCandles.map(_._2).maxOption.getOrElse(0)
+
+  /** Readings that need more candles than a window holds. */
+  def unreadableWith(candles: Int): Set[IndicatorId] =
+    if candles >= candlesForAll then Set.empty
+    else requiredCandles.collect { case (id, required) if required > candles => id }.toSet
 
 object StrategyConfiguration:
   def from(settings: GlobalSettings): Either[AppError, StrategyConfiguration] =

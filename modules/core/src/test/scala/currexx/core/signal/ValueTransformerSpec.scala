@@ -21,7 +21,7 @@ class ValueTransformerSpec extends AnyWordSpec with Matchers {
 
   "A ValueTransformer" should {
     "extract every source in newest-first order and reuse the window's source buffers" in {
-      val window  = new NumericalWindow(data)
+      val window  = NumericalWindow.of(data)
       val sources = List(
         ValueSource.Close -> List(12.0, 6.0, 0.0),
         ValueSource.Open  -> List(11.0, 5.0, -1.0),
@@ -36,11 +36,11 @@ class ValueTransformerSpec extends AnyWordSpec with Matchers {
       window.highs.toList mustBe List(14.0, 8.0, 2.0)
       window.lows.toList mustBe List(8.0, 2.0, -4.0)
       window.volumes.toList mustBe List(30.0, 20.0, 10.0)
-      (window.closings eq new NumericalWindow(data).closings) mustBe false
+      (window.closings eq NumericalWindow.of(data).closings) mustBe false
     }
 
     "calculate native transformations without changing source or OHLC buffers" in {
-      val window = new NumericalWindow(data)
+      val window = NumericalWindow.of(data)
       val source = transformer.extractFrom(window, ValueSource.Close)
       val cases  = List(
         VT.SMA(2)                               -> List(9.0, 3.0, 0.0),
@@ -63,7 +63,7 @@ class ValueTransformerSpec extends AnyWordSpec with Matchers {
     }
 
     "use Wilder smoothing for RSI and the Jurik oscillator for JRSX" in {
-      val window = new NumericalWindow(data)
+      val window = NumericalWindow.of(data)
       val values = Array(12.0, 9.0, 11.0, 10.0)
 
       transformer.transformTo(values, window, VT.RSI(2)).toList mustBe
@@ -72,7 +72,7 @@ class ValueTransformerSpec extends AnyWordSpec with Matchers {
     }
 
     "preserve the exact newest output at each requested depth" in {
-      val window = new NumericalWindow(data)
+      val window = NumericalWindow.of(data)
       val source = window.closings
       val stages = List(
         VT.SMA(2),
@@ -96,7 +96,7 @@ class ValueTransformerSpec extends AnyWordSpec with Matchers {
     }
 
     "feed each sequence stage the preceding result" in {
-      val window = new NumericalWindow(data)
+      val window = NumericalWindow.of(data)
       val source = window.closings
       val native = VT.Sequenced(List(VT.EMA(3), VT.SMA(2)))
       // With no measurement noise, Kalman follows its supplied observations exactly.
@@ -109,7 +109,7 @@ class ValueTransformerSpec extends AnyWordSpec with Matchers {
     }
 
     "use preceding transformed closes with original highs and lows for ATR and stochastic" in {
-      val window = new NumericalWindow(data)
+      val window = NumericalWindow.of(data)
       // EMA(3) closes are [7.5, 3, 0]: the newest true range is 14 - 3 = 11, after a seed ATR of 7.
       transformer.transformTo(window.closings, window, VT.Sequenced(List(VT.EMA(3), VT.ATR(2)))).toList mustBe
         List(9.0, 7.0, 0.0)
@@ -121,7 +121,7 @@ class ValueTransformerSpec extends AnyWordSpec with Matchers {
 
     "keep OHLC-based transformations independent of preceding sequence values" in {
       // Midpoint closes give integer typical prices [11, 5, -1] and exact mean deviations of 3 for CCI(2).
-      val window = new NumericalWindow(data.copy(prices = data.prices.map(price => price.copy(close = price.open))))
+      val window = NumericalWindow.of(data.copy(prices = data.prices.map(price => price.copy(close = price.open))))
       val input  = Array(-120.0, -60.0, 0.0)
       val cases  = List(
         VT.ADX(1)                        -> List(100.0, 0.0, 0.0),
@@ -142,7 +142,7 @@ class ValueTransformerSpec extends AnyWordSpec with Matchers {
     }
 
     "seed stages following IchimokuKijunSen from complete Kijun values while preserving NaN warm-up bars" in {
-      val window = new NumericalWindow(data)
+      val window = NumericalWindow.of(data)
       val source = window.closings
       // Kijun(2) on 3-bar data has complete values [8.0, 2.0] and 1 warm-up NaN.
       // EMA(3) on [8.0, 2.0] gives [5.0, 2.0]; SMA(2) on [8.0, 2.0] gives [5.0, 2.0].

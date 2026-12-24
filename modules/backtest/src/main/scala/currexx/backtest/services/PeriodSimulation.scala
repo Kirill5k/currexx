@@ -2,8 +2,9 @@ package currexx.backtest.services
 
 import cats.effect.{Async, Temporal}
 import cats.syntax.flatMap.*
-import currexx.backtest.{OrderStats, RiskSettings, TestSettings, TestStrategy}
-import currexx.core.signal.SignalDetector
+import cats.syntax.functor.*
+import currexx.backtest.{DataWindow, MarketMarks, OrderStats, RiskSettings, TestSettings, TestStrategy}
+import currexx.core.signal.{SignalDetector, WindowSeries}
 import currexx.domain.market.{CurrencyPair, MarketTimeSeriesData}
 import fs2.{Pull, Stream}
 
@@ -38,39 +39,45 @@ object PeriodSimulation:
       signalDetector: SignalDetector = SignalDetector.pure,
       riskSettings: RiskSettings = RiskSettings()
   ): F[OrderStats] =
-    def loop(previous: MarketTimeSeriesData, remaining: List[MarketTimeSeriesData]): F[OrderStats] =
-      remaining match
-        case current :: rest =>
-          services.processBar(previous, ExecutionInput.from(previous, current), signalDetector).flatMap(_ => loop(current, rest))
-        case Nil => services.getOrderStats(riskSettings)
-
     data match
-      case first :: (rest @ _ :: _) => Temporal[F].unit.flatMap(_ => loop(first, rest))
+      case first :: (rest @ _ :: _) =>
+        Temporal[F].tailRecM[(MarketTimeSeriesData, List[MarketTimeSeriesData]), OrderStats]((first, rest)) {
+          case (previous, current :: rest) =>
+            services.processBar(previous, ExecutionInput.from(previous, current), signalDetector).map(_ => Left((current, rest)))
+          case (_, Nil) => services.getOrderStats(riskSettings).map(Right(_))
+        }
       case _ => Temporal[F].raiseError(new IllegalArgumentException("Insufficient market-data windows for priming and execution"))
 
   final class Prepared private[PeriodSimulation] (
       val currencyPair: CurrencyPair,
-      private[services] val steps: List[(MarketTimeSeriesData, ExecutionInput)]
+      private[services] val steps: List[(MarketTimeSeriesData, ExecutionInput)],
+      // What the account is valued with and over which period: the same for every strategy that runs on this data
+      private[services] val marks: MarketMarks,
+      private[services] val window: DataWindow,
+      // The windows that signals are detected on, in the order of the steps
+      private[backtest] val series: WindowSeries
   )
 
   private[backtest] def prepare(data: List[MarketTimeSeriesData]): Either[IllegalArgumentException, Prepared] =
     data match
       case first :: (rest @ _ :: _) =>
         val steps = data.lazyZip(rest).map((signal, current) => signal -> ExecutionInput.from(signal, current))
-        Right(new Prepared(first.currencyPair, steps))
+        for
+          marks  <- MarketMarks.from(steps.map(_._2.mark))
+          series <- WindowSeries.from(data.init).toRight(new IllegalArgumentException("Market-data windows are not consecutive"))
+        yield new Prepared(first.currencyPair, steps, marks, steps.map(_._2.window).reduce(_.union(_)), series)
       case _ => Left(new IllegalArgumentException("Insufficient market-data windows for priming and execution"))
 
   private[backtest] def runPrepared[F[_]: Temporal](
       services: TestServices[F],
       period: Prepared,
-      signalDetector: SignalDetector
+      signalDetector: Int => SignalDetector
   ): F[OrderStats] =
-    def loop(steps: List[(MarketTimeSeriesData, ExecutionInput)]): F[OrderStats] =
-      steps match
-        case (signal, current) :: rest => services.processBar(signal, current, signalDetector).flatMap(_ => loop(rest))
-        case Nil                       => services.getOrderStats()
-
-    loop(period.steps)
+    Temporal[F].tailRecM((period.steps, 0)) {
+      case ((signal, current) :: rest, window) =>
+        services.processPreparedBar(signal, current, signalDetector(window)).map(_ => Left((rest, window + 1)))
+      case (Nil, _) => services.getOrderStats(period.marks, period.window).map(Right(_))
+    }
 
   private[backtest] def runStream[F[_]: Temporal](
       services: TestServices[F],

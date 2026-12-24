@@ -4,9 +4,8 @@ import cats.effect.Temporal
 import cats.syntax.flatMap.*
 import cats.syntax.foldable.*
 import cats.syntax.functor.*
-import cats.syntax.traverse.*
-import currexx.backtest.{OrderStats, OrderStatsCollector, RiskSettings, TestSettings}
-import currexx.core.common.action.{Action, ActionDispatcher}
+import currexx.backtest.{DataWindow, MarketMarks, OrderStats, OrderStatsCollector, RiskSettings, TestSettings}
+import currexx.core.common.action.Action
 import currexx.core.common.http.SearchParams
 import currexx.core.common.logging.Logger
 import currexx.core.market.{MarketService, MarketState}
@@ -30,11 +29,12 @@ final class TestServices[F[_]] private (
   def reset(newSettings: TestSettings): F[Unit] =
     appState.reset(newSettings)
 
-  private def collectPendingActions(pf: PartialFunction[Action, F[Unit]]): F[Unit] =
-    for
-      actions <- appState.dispatcherQueue.tryTakeN(None)
-      _       <- actions.collect(pf).sequence
-    yield ()
+  private def processPendingActions(process: Action => F[Unit]): F[Unit] =
+    appState.pendingActionsRef.getAndSet(Nil).flatMap {
+      case Nil           => F.unit
+      case action :: Nil => process(action)
+      case newestFirst   => newestFirst.reverse.traverse_(process)
+    }
 
   def processMarketData(signalDetector: SignalDetector): Pipe[F, MarketTimeSeriesData, Unit] =
     _.zipWithPrevious.evalMap {
@@ -52,13 +52,29 @@ final class TestServices[F[_]] private (
       current: ExecutionInput,
       signalDetector: SignalDetector
   ): F[Unit] =
+    processBar(signalData, current, signalDetector, appState.prepareExecution(current))
+
+  /** A bar of a prepared period, whose marks and window are known beforehand. */
+  private[services] def processPreparedBar(
+      signalData: MarketTimeSeriesData,
+      current: ExecutionInput,
+      signalDetector: SignalDetector
+  ): F[Unit] =
+    processBar(signalData, current, signalDetector, appState.stageExecution(current))
+
+  private def processBar(
+      signalData: MarketTimeSeriesData,
+      current: ExecutionInput,
+      signalDetector: SignalDetector,
+      stage: F[Unit]
+  ): F[Unit] =
     current.closure match
-      case None          => appState.prepareExecution(current) >> processSignalBar(signalData, signalDetector)
+      case None          => stage >> processSignalBar(signalData, signalDetector)
       case Some(closure) =>
         for
           _ <- appState.prepareClosure(closure)
           _ <- processSignalBar(signalData, signalDetector)
-          _ <- appState.prepareExecution(current)
+          _ <- stage
           _ <- sendPendingOrder(signalData.currencyPair)
         yield ()
 
@@ -66,10 +82,12 @@ final class TestServices[F[_]] private (
     for
       userId <- appState.userIdRef.get
       _      <- signalService.processMarketData(userId, signalData, signalDetector)
-      _      <- collectPendingActions { case Action.ProcessSignals(uid, cp, batch) =>
-        marketService
-          .processSignals(uid, cp, batch)
-          .flatMap(_.traverse_(state => tradeService.processMarketStateUpdate(state).flatMap(_.traverse_(applyOrder))))
+      _      <- processPendingActions {
+        case Action.ProcessSignals(uid, cp, batch) =>
+          marketService
+            .processSignals(uid, cp, batch)
+            .flatMap(_.traverse_(state => tradeService.processMarketStateUpdate(state).flatMap(_.traverse_(applyOrder))))
+        case _ => F.unit
       }
     yield ()
 
@@ -97,22 +115,23 @@ final class TestServices[F[_]] private (
 
   def getOrderStats(riskSettings: RiskSettings = RiskSettings()): F[OrderStats] =
     for
-      orders     <- getAllOrders
+      orders     <- getAccountedOrders
       marks      <- appState.marketMarksRef.get
       dataWindow <- appState.dataWindowRef.get
-      stats      <- F.fromEither(
-        OrderStatsCollector.collect(
-          orders.map { order =>
-            // Use the broker fill timestamp so a reversal entry whose placement time advances by 1ms still accounts at the bar open.
-            val fillTime = order.executions.map(_.time).minOption.getOrElse(order.time)
-            order.copy(time = appState.accountingTime(fillTime))
-          },
-          marks.reverse,
-          riskSettings,
-          dataWindow
-        )
-      )
+      stats      <- F.fromEither(OrderStatsCollector.collect(orders, marks.reverse, riskSettings, dataWindow))
     yield stats
+
+  private[services] def getOrderStats(marks: MarketMarks, dataWindow: DataWindow): F[OrderStats] =
+    getAccountedOrders.flatMap(orders => F.fromEither(OrderStatsCollector.collect(orders, marks, RiskSettings(), Some(dataWindow))))
+
+  private def getAccountedOrders: F[List[TradeOrderPlacement]] =
+    getAllOrders.map {
+      _.map { order =>
+        // Use the broker fill timestamp so a reversal entry whose placement time advances by 1ms still accounts at the bar open.
+        val fillTime = order.executions.map(_.time).minOption.getOrElse(order.time)
+        order.copy(time = appState.accountingTime(fillTime))
+      }
+    }
 
   def getAllOrders: F[List[TradeOrderPlacement]] =
     appState.userIdRef.get.flatMap(userId => tradeService.getAllOrders(userId, SearchParams(None, None, None)))
@@ -125,8 +144,8 @@ object TestServices:
   def make[F[_]: Temporal](settings: TestSettings): F[TestServices[F]] =
     given Logger[F] = Logger.noop[F]
     for
-      appState   <- ApplicationState.make[F](settings)
-      dispatcher <- ActionDispatcher.make[F](appState.dispatcherQueue)
+      appState <- ApplicationState.make[F](settings)
+      dispatcher = TestActionDispatcher[F](appState.pendingActionsRef)
 
       runtime = new StrategyRuntime[F]:
         def load(uid: UserId): F[StrategyConfiguration]      = appState.configurationRef.get

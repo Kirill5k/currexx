@@ -533,7 +533,7 @@ class TestServicesSpec extends IOWordSpec {
         direct   <- PeriodSimulation.run(services, data, detector)
         _        <- services.reset(flipping)
         period   <- IO.fromEither(PeriodSimulation.prepare(data))
-        prepared <- PeriodSimulation.runPrepared(services, period, detector)
+        prepared <- PeriodSimulation.runPrepared(services, period, _ => detector)
       yield (expected, direct, prepared)).asserting { case (expected, direct, prepared) =>
         expected.completedTrades.map(t => (t.position, t.openedAt, t.closedAt, t.forcedClosure)) mustBe List(
           (TradeOrder.Position.Buy, data(1).latestTime, data(3).latestTime, false),
@@ -558,11 +558,25 @@ class TestServicesSpec extends IOWordSpec {
         direct   <- PeriodSimulation.run(services, data, detector)
         _        <- services.reset(settings)
         period   <- IO.fromEither(PeriodSimulation.prepare(data))
-        prepared <- PeriodSimulation.runPrepared(services, period, detector)
+        prepared <- PeriodSimulation.runPrepared(services, period, _ => detector)
       yield (expected, direct, prepared)).asserting { case (expected, direct, prepared) =>
         expected.total mustBe 1
         direct mustBe expected
         prepared mustBe expected
+      }
+    }
+
+    "go through years of candles in a pooled account without using up the stack" in {
+      val start = Instant.parse("2000-01-01T00:00:00Z")
+      val data  = (0 until 150000).toList.map(hour => bar(start.plusSeconds(hour * 3600L).toString, interval = Interval.H1))
+      (for
+        pool     <- TestServicesPool.make[IO](settings, poolSize = 1)
+        direct   <- pool.use(settings)(PeriodSimulation.run(_, data))
+        period   <- IO.fromEither(PeriodSimulation.prepare(data))
+        prepared <- pool.use(settings)(PeriodSimulation.runPrepared(_, period, _ => SignalDetector.pure))
+      yield (direct, prepared)).asserting { case (direct, prepared) =>
+        direct.total mustBe 1
+        prepared mustBe direct
       }
     }
 

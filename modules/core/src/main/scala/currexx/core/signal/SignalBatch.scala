@@ -30,9 +30,6 @@ final case class SignalBatch(
   def allUnavailable: Set[IndicatorId] = unavailable ++ missingVolume
 
 object SignalBatch:
-  def unavailable(sources: Map[IndicatorId, Indicator], candles: Int): Set[IndicatorId] =
-    sources.collect { case (id, source) if source.requiredCandles > candles => id }.toSet
-
   def closureGap(data: MarketTimeSeriesData): Option[FiniteDuration] =
     val interval = data.interval.toDuration
     data.prices.tail.headOption.map(_.time.durationBetween(data.latestTime)).filter(_ > interval * 2).map(_ - interval)

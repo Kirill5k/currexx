@@ -44,4 +44,6 @@ final case class MarketTimeSeriesData(
   def lows: List[Double]     = prices.toList.map(_.low)
   def volumes: List[Double]  = prices.toList.map(_.volume)
   def latestTime: Instant    = prices.head.time
+  // Read several times per candle, while the size of a list is counted every time
+  lazy val candleCount: Int = prices.size
 }

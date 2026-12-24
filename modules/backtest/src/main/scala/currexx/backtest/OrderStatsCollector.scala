@@ -9,6 +9,7 @@ import currexx.domain.market.{Currency, CurrencyPair, TradeOrder as TO}
 import eu.timepit.refined.types.numeric.{NonNegBigDecimal, PosBigDecimal}
 
 import java.time.Instant
+import scala.annotation.tailrec
 import scala.math.sqrt
 
 // A round trip costs spreadPips + 2 * slippagePipsPerSide = 1.6 pips. Live Oanda fills on the five USD majors (Oct-Dec 2026,
@@ -44,12 +45,12 @@ final case class CompletedTrade(
     forcedClosure: Boolean = false
 )
 
-final case class EquityPoint(
-    time: Instant,
-    equity: BigDecimal,
-    drawdown: BigDecimal,
-    drawdownPercent: BigDecimal
-)
+/** @param peak
+  *   the highest equity up to this point, its own included
+  */
+final case class EquityPoint(time: Instant, equity: BigDecimal, peak: BigDecimal):
+  def drawdown: BigDecimal        = peak - equity
+  def drawdownPercent: BigDecimal = if (peak == 0) BigDecimal(0) else (drawdown / peak * 100).roundTo(8)
 
 final case class MarketMark(
     price: BigDecimal,
@@ -269,13 +270,14 @@ object OrderStats {
   }
 
   private[backtest] def withEquityCurve(stats: OrderStats, curve: List[EquityPoint]): OrderStats = {
-    val monthly           = EquityCurve.monthlyProfits(curve, stats.initialBalance, stats.dataWindow)
-    val (sharpe, sortino) = riskRatios(monthly.toList.sortBy(_._1).map(_._2), stats.initialBalance)
+    val monthly                     = EquityCurve.monthlyProfits(curve, stats.initialBalance, stats.dataWindow)
+    val (sharpe, sortino)           = riskRatios(monthly.toList.sortBy(_._1).map(_._2), stats.initialBalance)
+    val (drawdown, drawdownPercent) = EquityCurve.maxDrawdown(curve)
     stats.copy(
       equityCurve = curve,
       profitByMonth = monthly,
-      maxDrawdown = curve.map(_.drawdown).maxOption.getOrElse(BigDecimal(0)),
-      maxDrawdownPercent = curve.map(_.drawdownPercent).maxOption.getOrElse(BigDecimal(0)),
+      maxDrawdown = drawdown,
+      maxDrawdownPercent = drawdownPercent,
       sharpeRatio = sharpe,
       sortinoRatio = sortino
     )
@@ -351,6 +353,31 @@ object OrderStats {
   }
 }
 
+/** Marks in order of time, one for every instant. */
+final private[backtest] class MarketMarks private (val toList: List[MarketMark], val last: MarketMark)
+
+private[backtest] object MarketMarks:
+  /** Identical duplicates are harmless; conflicting prices are rejected. */
+  def from(marks: List[MarketMark]): Either[IllegalArgumentException, MarketMarks] =
+    marks
+      .sortBy(_.observedAt)
+      .foldLeft[Either[IllegalArgumentException, List[MarketMark]]](Right(Nil)) { (result, mark) =>
+        result.flatMap { previous =>
+          previous.headOption match {
+            case Some(last) if last.observedAt == mark.observedAt && last.price == mark.price =>
+              Right(previous)
+            case Some(last) if last.observedAt == mark.observedAt =>
+              Left(new IllegalArgumentException(s"Conflicting market marks at ${mark.observedAt}: ${last.price} and ${mark.price}"))
+            case _ =>
+              Right(mark :: previous)
+          }
+        }
+      }
+      .flatMap {
+        case Nil                     => Left(new IllegalArgumentException("Market marks are required"))
+        case newestFirst @ last :: _ => Right(new MarketMarks(newestFirst.reverse, last))
+      }
+
 object OrderStatsCollector {
   final private case class CollectionState(
       trades: List[CompletedTrade] = Nil,
@@ -378,19 +405,25 @@ object OrderStatsCollector {
             "Market marks are required for equity accounting; use collectTradeOnly when no price history is available"
           )
         )
-      case _ =>
-        for
-          marks <- validateMarks(marketMarks)
-          state <- collectOrders(orders, marks.lastOption, settings)
-          curve <- state.openPosition match {
-            case None    => markedEquityCurve(state.trades, marks, settings)
-            case Some(_) =>
-              Left(new IllegalArgumentException("Market marks must extend through the open position so its final equity can be measured"))
-          }
-        yield {
-          val stats = OrderStats.aggregateTrades(state.trades, settings.initialBalance.value, state.invalidOrderCount, dataWindow)
-          OrderStats.withEquityCurve(stats, curve)
-        }
+      case _ => MarketMarks.from(marketMarks).flatMap(collect(orders, _, settings, dataWindow))
+    }
+
+  private[backtest] def collect(
+      orders: List[TradeOrderPlacement],
+      marks: MarketMarks,
+      settings: RiskSettings,
+      dataWindow: Option[DataWindow]
+  ): Either[IllegalArgumentException, OrderStats] =
+    for
+      state <- collectOrders(orders, Some(marks.last), settings)
+      curve <- state.openPosition match {
+        case None    => markedEquityCurve(state.trades, marks.toList, settings)
+        case Some(_) =>
+          Left(new IllegalArgumentException("Market marks must extend through the open position so its final equity can be measured"))
+      }
+    yield {
+      val stats = OrderStats.aggregateTrades(state.trades, settings.initialBalance.value, state.invalidOrderCount, dataWindow)
+      OrderStats.withEquityCurve(stats, curve)
     }
 
   /** Explicit trade-close accounting. A final mark may settle an open position, but does not supply its intervening equity path. */
@@ -403,23 +436,6 @@ object OrderStatsCollector {
     collectOrders(orders, finalMark, settings).map { state =>
       OrderStats.fromTrades(state.trades, settings, state.invalidOrderCount, dataWindow)
     }
-
-  private def validateMarks(marks: List[MarketMark]): Either[IllegalArgumentException, List[MarketMark]] =
-    marks
-      .sortBy(_.observedAt)
-      .foldLeft[Either[IllegalArgumentException, List[MarketMark]]](Right(Nil)) { (result, mark) =>
-        result.flatMap { previous =>
-          previous.headOption match {
-            case Some(last) if last.observedAt == mark.observedAt && last.price == mark.price =>
-              Right(previous)
-            case Some(last) if last.observedAt == mark.observedAt =>
-              Left(new IllegalArgumentException(s"Conflicting market marks at ${mark.observedAt}: ${last.price} and ${mark.price}"))
-            case _ =>
-              Right(mark :: previous)
-          }
-        }
-      }
-      .map(_.reverse)
 
   private def collectOrders(
       orders: List[TradeOrderPlacement],
@@ -484,38 +500,59 @@ object OrderStatsCollector {
   ): Either[IllegalArgumentException, List[EquityPoint]] = {
     val openings = trades.groupBy(_.openedAt)
     val closings = trades.groupBy(_.closedAt)
-    val prices   = marks.map(mark => mark.observedAt -> mark.price).toMap
-    val times    = (openings.keySet ++ closings.keySet ++ prices.keySet).toList.sorted
-    times
-      .foldM((settings.initialBalance.value, List.empty[CompletedTrade], List.empty[(Instant, BigDecimal)])) {
-        case ((balance, positions, values), time) =>
-          val opened   = openings.getOrElse(time, Nil)
-          val closed   = closings.getOrElse(time, Nil)
-          val active   = (positions ::: opened).filter(_.closedAt.isAfter(time))
-          val realised = balance + closed.map(_.netProfit).sum
-          // At executions the fill price is the available mark; at candle close the supplied close takes precedence.
-          val price      = prices.get(time).orElse(opened.headOption.map(_.entryPrice)).orElse(closed.headOption.map(_.exitPrice))
-          val unrealised = price
-            .traverse { currentPrice =>
-              active
-                .traverse { trade =>
-                  for
-                    units      = trade.volume * settings.unitsPerLot.value
-                    grossQuote = priceProfit(trade.position, trade.entryPrice, currentPrice) * units
-                    gross <- toAccountCurrency(trade.currencyPair, grossQuote, currentPrice, settings)
-                    costs <- transactionCosts(trade.currencyPair, units, currentPrice, settings)
-                  yield gross - costs
-                }
-                .map(_.sum)
-            }
-          unrealised
-            .map { profit =>
-              (realised, active, (time -> (realised + profit.getOrElse(BigDecimal(0)))) :: values)
-            }
+    val curve    = EquityCurve.Builder(settings.initialBalance.value)
+    var balance  = settings.initialBalance.value
+    var active   = List.empty[OpenTrade]
+
+    def add(time: Instant, price: BigDecimal): Either[IllegalArgumentException, Unit] =
+      if (active.isEmpty) Right(curve.add(time, balance))
+      else active.traverse(_.unrealisedProfit(price)).map(profits => curve.add(time, balance + profits.sum))
+
+    def trade(time: Instant, mark: Option[BigDecimal]): Either[IllegalArgumentException, Unit] = {
+      val opened = openings.getOrElse(time, Nil)
+      val closed = closings.getOrElse(time, Nil)
+      active = (active ::: opened.map(OpenTrade(_, settings))).filter(_.closedAt.isAfter(time))
+      balance = balance + closed.map(_.netProfit).sum
+      // At executions the fill price is the available mark; at candle close the supplied close takes precedence.
+      mark.orElse(opened.headOption.map(_.entryPrice)).orElse(closed.headOption.map(_.exitPrice)).traverse_(add(time, _))
+    }
+
+    // Marks are chronological and trades open and close at few of them, so the two are merged rather than sorted together
+    @tailrec
+    def loop(marks: List[MarketMark], trading: List[Instant]): Either[IllegalArgumentException, Unit] =
+      trading match {
+        case time :: later if marks.headOption.forall(!_.observedAt.isBefore(time)) =>
+          val (mark, rest) = marks.span(_.observedAt == time)
+          trade(time, mark.headOption.map(_.price)) match {
+            case Right(_) => loop(rest, later)
+            case failure  => failure
+          }
+        case _ =>
+          marks match {
+            case Nil          => Right(())
+            case mark :: rest =>
+              add(mark.observedAt, mark.price) match {
+                case Right(_) => loop(rest, trading)
+                case failure  => failure
+              }
+          }
       }
-      .map { case (_, _, values) =>
-        EquityCurve.fromValues(values.reverse, settings.initialBalance.value)
-      }
+
+    loop(marks, (openings.keySet ++ closings.keySet).toList.sorted).map(_ => curve.result())
+  }
+
+  /** A trade while its position is open. What does not depend on the current price is worked out once. */
+  final private class OpenTrade(trade: CompletedTrade, settings: RiskSettings) {
+    private val units     = trade.volume * settings.unitsPerLot.value
+    private val quoteCost = variableQuoteCost(trade.currencyPair, units, settings)
+
+    def closedAt: Instant = trade.closedAt
+
+    def unrealisedProfit(price: BigDecimal): Either[IllegalArgumentException, BigDecimal] =
+      for
+        gross <- toAccountCurrency(trade.currencyPair, priceProfit(trade.position, trade.entryPrice, price) * units, price, settings)
+        costs <- accountCosts(trade.currencyPair, quoteCost, price, settings)
+      yield gross - costs
   }
 
   private def closeTrade(
@@ -573,13 +610,23 @@ object OrderStatsCollector {
       units: BigDecimal,
       exitPrice: BigDecimal,
       settings: RiskSettings
-  ): Either[IllegalArgumentException, BigDecimal] = {
-    val pipSize           = if (currencyPair.quote.code == "JPY") BigDecimal("0.01") else BigDecimal("0.0001")
-    val variableCostPips  = settings.transactionCosts.spreadPips.value + (settings.transactionCosts.slippagePipsPerSide.value * 2)
-    val variableQuoteCost = variableCostPips * pipSize * units
+  ): Either[IllegalArgumentException, BigDecimal] =
+    accountCosts(currencyPair, variableQuoteCost(currencyPair, units, settings), exitPrice, settings)
+
+  private def variableQuoteCost(currencyPair: CurrencyPair, units: BigDecimal, settings: RiskSettings): BigDecimal = {
+    val pipSize          = if (currencyPair.quote.code == "JPY") BigDecimal("0.01") else BigDecimal("0.0001")
+    val variableCostPips = settings.transactionCosts.spreadPips.value + (settings.transactionCosts.slippagePipsPerSide.value * 2)
+    variableCostPips * pipSize * units
+  }
+
+  private def accountCosts(
+      currencyPair: CurrencyPair,
+      variableQuoteCost: BigDecimal,
+      exitPrice: BigDecimal,
+      settings: RiskSettings
+  ): Either[IllegalArgumentException, BigDecimal] =
     toAccountCurrency(currencyPair, variableQuoteCost, exitPrice, settings)
       .map(_.abs + settings.transactionCosts.commissionPerTrade.value)
-  }
 
   private def toAccountCurrency(
       currencyPair: CurrencyPair,

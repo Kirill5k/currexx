@@ -3,7 +3,6 @@ package currexx.backtest.services
 import cats.MonadThrow
 import cats.data.NonEmptyList
 import cats.effect.{Ref, Temporal}
-import cats.effect.std.Queue
 import cats.syntax.flatMap.*
 import cats.syntax.functor.*
 import currexx.backtest.{DataWindow, MarketMark, TestSettings}
@@ -63,7 +62,7 @@ final class ApplicationState[F[_]](
     val dataRef: Ref[F, Option[MarketTimeSeriesData]],
     val marketMarksRef: Ref[F, List[MarketMark]],
     val dataWindowRef: Ref[F, Option[DataWindow]],
-    val dispatcherQueue: Queue[F, Action],
+    val pendingActionsRef: Ref[F, List[Action]],
     val userIdRef: Ref[F, UserId],
     val brokerPositionsRef: Ref[F, Map[CurrencyPair, OpenedTradeOrder]],
     val marketOpenRef: Ref[F, Boolean],
@@ -83,9 +82,15 @@ final class ApplicationState[F[_]](
   private[services] def prepareExecution(input: ExecutionInput): F[Unit] =
     for
       _ <- marketMarksRef.update(input.mark :: _)
+      _ <- dataWindowRef.update(_.fold(Some(input.window))(window => Some(window.union(input.window))))
+      _ <- stageExecution(input)
+    yield ()
+
+  // The same without recording the close, for data whose marks are known beforehand
+  private[services] def stageExecution(input: ExecutionInput): F[Unit] =
+    for
       _ <- dataRef.set(Some(input.data))
       _ <- clockRef.set(Some(input.time))
-      _ <- dataWindowRef.update(_.fold(Some(input.window))(window => Some(window.union(input.window))))
       _ <- marketOpenRef.set(true)
     yield ()
 
@@ -110,7 +115,7 @@ final class ApplicationState[F[_]](
       _ <- dataRef.set(None)
       _ <- marketMarksRef.set(Nil)
       _ <- dataWindowRef.set(None)
-      _ <- dispatcherQueue.tryTakeN(None).void
+      _ <- pendingActionsRef.set(Nil)
       _ <- userIdRef.set(newSettings.userId)
       _ <- brokerPositionsRef.set(Map.empty)
       _ <- marketOpenRef.set(true)
@@ -125,7 +130,7 @@ object ApplicationState {
         StrategyConfiguration.from(GlobalSettings(settings.userId, Some(settings.signal), Some(settings.trade), None))
       )
       configurationRef <- Ref.of[F, StrategyConfiguration](configuration)
-      dispatcherQueue  <- Queue.bounded[F, Action](1024)
+      pendingActions   <- Ref.of[F, List[Action]](Nil)
       clockRef         <- Ref.of[F, Option[Instant]](None)
       dataRef          <- Ref.of[F, Option[MarketTimeSeriesData]](None)
       marketMarksRef   <- Ref.of[F, List[MarketMark]](Nil)
@@ -144,7 +149,7 @@ object ApplicationState {
       dataRef = dataRef,
       marketMarksRef = marketMarksRef,
       dataWindowRef = dataWindowRef,
-      dispatcherQueue = dispatcherQueue,
+      pendingActionsRef = pendingActions,
       userIdRef = userIdRef,
       brokerPositionsRef = brokerPositions,
       marketOpenRef = marketOpenRef,

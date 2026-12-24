@@ -13,6 +13,7 @@ import currexx.algorithms.progress.Tracker
 import currexx.backtest.{OrderStats, StrategyCatalogue, TestStrategy}
 import currexx.backtest.longhistory.LongHistoryTest
 import currexx.backtest.optimizer.reporting.{CandidateDisplay, OptimisationReportBuilder, ReportingTracker, RunDiagnostics}
+import currexx.core.signal.SignalDetector
 import fs2.io.file.Path
 
 import scala.util.Random
@@ -47,8 +48,11 @@ object Optimisation {
       _           <- Async[F].fromEither(checkCandleWindow(round, baselines))
       diagnostics <- RunDiagnostics.make[F]
       operators   <- OptimisationSearchOperators.make[F](space, round.extraSeeds.map(_.strategy))
-      objective   <- OptimisationObjective.make[F](
+      // Room for nearly every line of a round. With much more, the garbage collector would be busy all the time.
+      detector  <- Async[F].delay(SignalDetector.shared(maxBytes = Runtime.getRuntime.maxMemory() / 8))
+      objective <- OptimisationObjective.make[F](
         corpus = round.corpus,
+        signalDetector = detector,
         strategy = round.strategy,
         poolSize = evaluatorPoolSize,
         candleCount = round.candleCount,
