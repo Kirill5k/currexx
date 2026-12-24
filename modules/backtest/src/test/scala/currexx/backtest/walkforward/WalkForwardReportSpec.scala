@@ -93,7 +93,7 @@ class WalkForwardReportSpec extends IOWordSpec {
 
     "record full strategies, explicit configuration and chronology in the manifest" in {
       val manifest = WalkForwardReportRenderer.manifest(experiment, List(source -> "a" * 64)).hcursor
-      manifest.get[Int]("formatVersion") mustBe Right(3)
+      manifest.get[Int]("formatVersion") mustBe Right(4)
       manifest.get[Int]("simulationVersion") mustBe Right(PeriodSimulation.simulationVersion)
       manifest.downField("search").downField("objective").get[String]("mode") mustBe Right("Current")
       manifest.downField("search").downField("upgradePolicy").get[Int]("minMonths") mustBe Right(3)
@@ -107,7 +107,7 @@ class WalkForwardReportSpec extends IOWordSpec {
       manifest.downField("schedule").focus.flatMap(_.asArray).get must have size 5
       manifest.downField("sourceFiles").downArray.get[String]("sha256") mustBe Right("a" * 64)
       val frozen = WalkForwardReportRenderer.frozen(window, 42L, selection).hcursor
-      frozen.get[Int]("formatVersion") mustBe Right(3)
+      frozen.get[Int]("formatVersion") mustBe Right(4)
       frozen.get[Int]("simulationVersion") mustBe Right(PeriodSimulation.simulationVersion)
       frozen.downField("selection").downField("strategy").focus mustBe Some(strategy.asJson)
       frozen.downField("selection").downField("upgradeDecision").get[String]("outcome") mustBe Right("BASE RETAINED")
@@ -189,7 +189,7 @@ class WalkForwardReportSpec extends IOWordSpec {
       report must include(s"| 43 | ${relative.experiment.round.candleCount.value} | -10 | -5 | -10 | 0/2 | 1 |")
       report must include(s"| 42 | ${current.experiment.round.candleCount.value} | 20 | 20 | 20 | 1/1 | 1 |")
       val json = WalkForwardComparison.json(List(current, relative)).hcursor
-      json.get[Int]("formatVersion") mustBe Right(3)
+      json.get[Int]("formatVersion") mustBe Right(4)
       json.get[Int]("simulationVersion") mustBe Right(PeriodSimulation.simulationVersion)
       report must include(s"Simulation version: ${PeriodSimulation.simulationVersion}.")
       json.downField("runs").downArray.right.downField("objective").get[Double]("weight") mustBe Right(0.5)

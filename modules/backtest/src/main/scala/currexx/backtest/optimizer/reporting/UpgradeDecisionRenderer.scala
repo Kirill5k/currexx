@@ -1,13 +1,14 @@
 package currexx.backtest.optimizer.reporting
 
 import currexx.backtest.optimizer.*
-import currexx.backtest.TestStrategy
+import currexx.backtest.{MarketDataProvider, TestStrategy}
+import currexx.backtest.longhistory.LongHistoryTest
 import io.circe.Json
 import io.circe.syntax.*
 
 /** Renders the same immutable selection evidence for optimisation and walk-forward reports. */
 object UpgradeDecisionRenderer:
-  val formatVersion: Int = 3
+  val formatVersion: Int = 4
 
   def objective(config: SearchObjectiveConfig): Json =
     val settings = config match
@@ -26,6 +27,17 @@ object UpgradeDecisionRenderer:
     "maxMonthlyNetDeclineFraction"        -> config.maxMonthlyNetDeclineFraction.value.asJson,
     "costMultiplier"                      -> config.costMultiplier.value.asJson,
     "costSensitivityMethod"               -> "fixed-trade accounting; not changed execution".asJson
+  )
+
+  val longHistoryPolicy: Json = Json.obj(
+    "version"               -> "long-history-v1".asJson,
+    "period"                -> s"${MarketDataProvider.testYears}, not read by any search".asJson,
+    "minTStatistic"         -> LongHistoryTest.minTStatistic.asJson,
+    "randomCopies"          -> LongHistoryTest.randomCopies.asJson,
+    "maxLuckierCopies"      -> LongHistoryTest.maxLuckierCopies.asJson,
+    "costMultiplier"        -> LongHistoryTest.costMultiplier.asJson,
+    "netImprovement"        -> "above 0".asJson,
+    "costSensitivityMethod" -> "fixed-trade accounting; not changed execution".asJson
   )
 
   def evidence(value: SelectionEvidence): Json = Json.obj(
@@ -74,7 +86,8 @@ object UpgradeDecisionRenderer:
           s"Approved candidate: `${escape(renderCandidate(candidate))}`",
           ""
         ) ++ comparisonMarkdown(comparison)
-      case UpgradeDecision.RetainBase(_) => List("**BASE RETAINED**. No assessed challenger met all upgrade requirements.", "")
+      case UpgradeDecision.RetainBase(Nil) => List("**BASE RETAINED**. There was no challenger to assess.", "")
+      case UpgradeDecision.RetainBase(_)   => List("**BASE RETAINED**. No assessed challenger met all upgrade requirements.", "")
     val rejected = value.rejections.zipWithIndex.flatMap { case (item, index) =>
       List(s"Rejected challenger ${index + 1}: `${escape(renderCandidate(item.candidate))}`", "") ++ comparisonMarkdown(item.comparison) ++
         List("| Reason | Measured | Required |", "|---|---|---|") ++ item.failures.map { failure =>
@@ -111,7 +124,8 @@ object UpgradeDecisionRenderer:
     "winningMonths"                    -> value.winningMonths.asJson,
     "stressedBaseNet"                  -> value.stressedBaseNet.asJson,
     "stressedCandidateNet"             -> value.stressedCandidateNet.asJson,
-    "stressedNetImprovement"           -> value.stressedNetImprovement.asJson
+    "stressedNetImprovement"           -> value.stressedNetImprovement.asJson,
+    "longHistoryTest"                  -> value.longHistoryTest.asJson
   )
 
   private def rejection(value: UpgradeRejection): Json = Json.obj(
@@ -123,7 +137,7 @@ object UpgradeDecisionRenderer:
   )
 
   private def comparisonMarkdown(value: UpgradeComparison): List[String] = List(
-    "| Selection measurement | Challenger | Base |",
+    "| Measurement | Challenger | Base |",
     "|---|---:|---:|",
     s"| Net profit | ${value.candidate.netProfit} | ${value.base.netProfit} |",
     s"| Costs | ${value.candidate.costs.value} | ${value.base.costs.value} |",
@@ -134,7 +148,7 @@ object UpgradeDecisionRenderer:
       s"Stressed improvement: ${value.stressedNetImprovement}. Winning months: ${value.winningMonths}/${value.base.monthsCovered}.",
     "Cost stress uses fixed-trade accounting. It does not simulate different fills or trading behaviour.",
     ""
-  )
+  ) ++ value.longHistoryTest.toList.flatMap(tested => List(s"Long-history test: ${tested.summary}", ""))
 
   private def months(values: Map[java.time.YearMonth, BigDecimal]): Json =
     Json.obj(values.toList.sortBy(_._1).map { case (month, amount) => month.toString -> amount.asJson }*)

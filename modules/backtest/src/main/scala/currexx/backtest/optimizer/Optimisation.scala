@@ -11,6 +11,7 @@ import currexx.algorithms.operators.*
 import currexx.algorithms.operators.species.SpeciesOperators
 import currexx.algorithms.progress.Tracker
 import currexx.backtest.{OrderStats, StrategyCatalogue, TestStrategy}
+import currexx.backtest.longhistory.LongHistoryTest
 import currexx.backtest.optimizer.reporting.{CandidateDisplay, OptimisationReportBuilder, ReportingTracker, RunDiagnostics}
 import fs2.io.file.Path
 
@@ -24,11 +25,16 @@ trait Optimisation[F[_]]:
   def validate(candidate: TestStrategy): F[List[OrderStats]]
 
 object Optimisation {
+
+  /** @param longHistoryTest
+    *   decides about the best new finalist. Without it the finalists are compared on the round's selection months.
+    */
   def make[F[_]: {Async, Parallel}](
       round: OptimisationRound,
       evaluatorPoolSize: Int,
       catalogue: List[StrategyCatalogue.Entry] = StrategyCatalogue.entries,
-      outputDirectory: Path = Tracker.defaultOutputDirectory
+      outputDirectory: Path = Tracker.defaultOutputDirectory,
+      longHistoryTest: Option[LongHistoryTest[F]] = None
   )(using Random): F[Optimisation[F]] =
     for
       _ <- Async[F].raiseWhen(round.corpus.validationFold.isEmpty)(
@@ -40,7 +46,7 @@ object Optimisation {
       )
       _           <- Async[F].fromEither(checkCandleWindow(round, baselines))
       diagnostics <- RunDiagnostics.make[F]
-      search      <- OptimisationSearchOperators.make[F](space, round.extraSeeds.map(_.strategy))
+      operators   <- OptimisationSearchOperators.make[F](space, round.extraSeeds.map(_.strategy))
       objective   <- OptimisationObjective.make[F](
         corpus = round.corpus,
         strategy = round.strategy,
@@ -74,10 +80,7 @@ object Optimisation {
         renderIndividual = renderCandidate
       )
       progressTracker = new ReportingTracker(Tracker.composite(markdown, logging), diagnostics, round)
-      algorithm <- round.parameters match
-        case params: Parameters.GA   => ga[F](round, params, space, baselines, search, objective, progressTracker, diagnostics, catalogue)
-        case params: Parameters.SCGA => scga[F](round, params, space, baselines, search, objective, progressTracker, diagnostics, catalogue)
-    yield algorithm
+    yield new Live(round, space, baselines, operators, objective, longHistoryTest, progressTracker, diagnostics, catalogue)
 
   // The base and the seeds are validated whatever they score, so a window too short for one of them would otherwise surface only as a
   // base that cannot trade once the whole search has run.
@@ -93,72 +96,6 @@ object Optimisation {
       }
       .toLeft(())
 
-  private def ga[F[_]: Async](
-      round: OptimisationRound,
-      params: Parameters.GA,
-      space: OptimisationSearchSpace,
-      baselines: FinalistAssembler.Baselines,
-      search: OptimisationSearchOperators[F],
-      objective: OptimisationObjective.Operators[F],
-      progressTracker: ReportingTracker[F],
-      diagnostics: RunDiagnostics[F],
-      catalogue: List[StrategyCatalogue.Entry]
-  ): F[Optimisation[F]] =
-    for
-      selector <- Selector.tournament[F, TestStrategy]
-      elitism  <- Elitism.simple[F, TestStrategy]
-      assembler = FinalistAssembler.ga(
-        space,
-        baselines,
-        objective.evaluator.evaluateIndividual(_, EvaluationPhase.Rescore)
-      )
-      buildAlgorithm = (evaluator: Evaluator[F, TestStrategy], validator: Validator[F, TestStrategy]) =>
-        OptimisationAlgorithm.ga[F, TestStrategy](
-          search.initialiser,
-          search.crossover,
-          search.mutator,
-          evaluator,
-          validator,
-          selector,
-          elitism,
-          progressTracker
-        )
-    yield prepared(round, params, space, objective, assembler, buildAlgorithm, progressTracker, diagnostics, catalogue)
-
-  private def scga[F[_]: Async](
-      round: OptimisationRound,
-      params: Parameters.SCGA,
-      space: OptimisationSearchSpace,
-      baselines: FinalistAssembler.Baselines,
-      search: OptimisationSearchOperators[F],
-      objective: OptimisationObjective.Operators[F],
-      progressTracker: ReportingTracker[F],
-      diagnostics: RunDiagnostics[F],
-      catalogue: List[StrategyCatalogue.Entry]
-  ): F[Optimisation[F]] =
-    for
-      species <- SpeciesOperators.make[F, TestStrategy](search.distance)
-      assembler = FinalistAssembler.scga(
-        space,
-        baselines,
-        objective.evaluator.evaluateIndividual(_, EvaluationPhase.Rescore),
-        species.speciation,
-        search.distance,
-        params.speciesRadius,
-        params.effectiveMaxSpecies
-      )
-      buildAlgorithm = (evaluator: Evaluator[F, TestStrategy], validator: Validator[F, TestStrategy]) =>
-        OptimisationAlgorithm.scga[F, TestStrategy](
-          search.initialiser,
-          search.crossover,
-          search.mutator,
-          evaluator,
-          validator,
-          species,
-          progressTracker
-        )
-    yield prepared(round, params, space, objective, assembler, buildAlgorithm, progressTracker, diagnostics, catalogue)
-
   private[optimizer] def assemblingValidator[F[_]: FlatMap](
       archive: SearchArchive[F],
       assembler: FinalistAssembler[F],
@@ -169,36 +106,114 @@ object Optimisation {
         .flatMap(assembler.assemble(population, _))
         .flatMap(validator.validate)
 
-  private def prepared[F[_]: Async, A <: Alg, P <: Parameters[A]](
+  final private class Live[F[_]](
       round: OptimisationRound,
-      params: P,
       space: OptimisationSearchSpace,
+      baselines: FinalistAssembler.Baselines,
+      operators: OptimisationSearchOperators[F],
       objective: OptimisationObjective.Operators[F],
-      assembler: FinalistAssembler[F],
-      buildAlgorithm: (Evaluator[F, TestStrategy], Validator[F, TestStrategy]) => OptimisationAlgorithm[F, A, P, TestStrategy],
+      longHistoryTest: Option[LongHistoryTest[F]],
       progressTracker: ReportingTracker[F],
       diagnostics: RunDiagnostics[F],
       catalogue: List[StrategyCatalogue.Entry]
-  ): Optimisation[F] = new Optimisation[F]:
+  )(using F: Async[F])
+      extends Optimisation[F] {
+
     override def optimise(using Random): F[OptimisationResult] =
       for
-        started   <- Async[F].monotonic
-        archive   <- SearchArchive.make[F](assembler.shortlistSize)
-        validator <- Validator.shortlisted[F, TestStrategy](assembler.shortlistSize, objective.validationObjective)
-        algorithm = buildAlgorithm(objective.evaluator.observingSearch(archive.record), assemblingValidator(archive, assembler, validator))
-        finalists <- algorithm.optimise(round.strategy, params)
-        base      <- objective.selectionEvidence(space.template)
-        evidence  <- finalists.toList.traverse(candidate => objective.selectionEvidence(candidate._1))
-        decision  <- Async[F].fromEither(UpgradePolicy.decide(base, evidence, round.upgradePolicy))
-        result = OptimisationResult(finalists, decision, base)
-        finished <- Async[F].monotonic
+        started   <- F.monotonic
+        finalists <- round.parameters match
+          case params: Parameters.GA   => ga(params)
+          case params: Parameters.SCGA => scga(params)
+        // Written before the decision, so that an error in the long-history test does not lose what a long search has found
+        _        <- reporting(progressTracker.displayCompletedRankings(finalists))
+        result   <- longHistoryTest.fold(decideOnSelectionMonths(finalists))(decideOnLongHistory(finalists, _))
+        finished <- F.monotonic
         snapshot <- diagnostics.snapshot
         builder = new OptimisationReportBuilder(round, space, objective.inspect, diagnostics, catalogue)
-        _ <- (progressTracker.displayCompletedRankings(finalists) >>
-          builder.build(result, snapshot, finished - started).flatMap(progressTracker.displayReport))
-          .handleErrorWith(error => progressTracker.displayReportFailure(error).attempt.void)
+        _ <- reporting(builder.build(result, snapshot, finished - started).flatMap(progressTracker.displayReport))
       yield result
+
+    private def ga(params: Parameters.GA)(using Random): F[ValidatedPopulation[TestStrategy]] =
+      for
+        selector  <- Selector.tournament[F, TestStrategy]
+        elitism   <- Elitism.simple[F, TestStrategy]
+        finalists <- search(FinalistAssembler.ga(space, baselines, rescore)) { (evaluator, validator) =>
+          OptimisationAlgorithm
+            .ga(operators.initialiser, operators.crossover, operators.mutator, evaluator, validator, selector, elitism, progressTracker)
+            .optimise(round.strategy, params)
+        }
+      yield finalists
+
+    private def scga(params: Parameters.SCGA)(using Random): F[ValidatedPopulation[TestStrategy]] =
+      for
+        species <- SpeciesOperators.make[F, TestStrategy](operators.distance)
+        assembler = FinalistAssembler.scga(
+          space,
+          baselines,
+          rescore,
+          species.speciation,
+          operators.distance,
+          params.speciesRadius,
+          params.effectiveMaxSpecies
+        )
+        finalists <- search(assembler) { (evaluator, validator) =>
+          OptimisationAlgorithm
+            .scga(operators.initialiser, operators.crossover, operators.mutator, evaluator, validator, species, progressTracker)
+            .optimise(round.strategy, params)
+        }
+      yield finalists
+
+    private def rescore(candidate: TestStrategy): F[(TestStrategy, Fitness)] =
+      objective.evaluator.evaluateIndividual(candidate, EvaluationPhase.Rescore)
+
+    // The finalists come from the last population and from the best candidates seen on the way there
+    private def search(assembler: FinalistAssembler[F])(
+        run: (Evaluator[F, TestStrategy], Validator[F, TestStrategy]) => F[ValidatedPopulation[TestStrategy]]
+    ): F[ValidatedPopulation[TestStrategy]] =
+      for
+        archive   <- SearchArchive.make[F](assembler.shortlistSize)
+        validator <- Validator.shortlisted[F, TestStrategy](assembler.shortlistSize, objective.validationObjective)
+        finalists <- run(objective.evaluator.observingSearch(archive.record), assemblingValidator(archive, assembler, validator))
+      yield finalists
+
+    private def decideOnSelectionMonths(finalists: ValidatedPopulation[TestStrategy]): F[OptimisationResult] =
+      for
+        base     <- objective.selectionEvidence(space.template)
+        evidence <- finalists.toList.traverse(candidate => objective.selectionEvidence(candidate._1))
+        decision <- F.fromEither(UpgradePolicy.decide(base, evidence, round.upgradePolicy))
+      yield OptimisationResult(finalists, decision, base)
+
+    /** Tests the best finalist the search found itself, not the base or the seeds, which are known strategies. One test per round is
+      * enough: every further strategy tested is another chance for luck to pass.
+      */
+    private def decideOnLongHistory(finalists: ValidatedPopulation[TestStrategy], test: LongHistoryTest[F]): F[OptimisationResult] = {
+      def evidence(candidate: TestStrategy): F[SelectionEvidence] =
+        test
+          .simulate(candidate, round.candleCount)
+          .flatMap(stats => F.fromEither(SelectionEvidence.fromStats(candidate, stats, round.scoringFunction)))
+
+      val challenger = finalists.collectFirst {
+        case (candidate, _, validation) if !baselines.candidates.contains(candidate) && Validator.passesGate(validation) => candidate
+      }
+      for
+        base     <- evidence(baselines.base)
+        decision <- challenger.fold[F[UpgradeDecision]](F.pure(UpgradeDecision.RetainBase(Nil))) { candidate =>
+          for
+            measured <- evidence(candidate)
+            tested   <- test.test(candidate, round.candleCount)
+            decision <- F.fromEither(UpgradePolicy.decideOnLongHistory(base, measured, tested))
+          yield decision
+        }
+      yield OptimisationResult(finalists, decision, base, DecisionBasis.LongHistory)
+    }
+
+    // A result that cannot be reported is still a result
+    private def reporting(output: F[Unit]): F[Unit] =
+      output.handleErrorWith(error => progressTracker.displayReportFailure(error).attempt.void)
+
     override val searchSpace: OptimisationSearchSpace                   = space
     override val tracker: Tracker[F, TestStrategy]                      = progressTracker
     override def validate(candidate: TestStrategy): F[List[OrderStats]] = objective.validate(candidate)
+  }
 }

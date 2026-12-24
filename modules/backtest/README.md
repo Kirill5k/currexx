@@ -1,14 +1,65 @@
-# Reading optimisation diagnostics
+# Backtesting and optimisation
 
-GA and SCGA runs write Markdown reports in `optimisation-results/` and console
-output. Diagnostics measure what changed relative to the
-round's starting parameters. Diagnostics observe completed selection; they do not
-supply candidate state or feed measurements back into search.
+## The long-history test
 
-See [Configure optimisation](OPTIMISATION.md) for targets, rule bounds, defaults,
-input checks and seed compatibility.
+A strategy found by searching a few years looks good on those years whether or not
+it has an edge. `LongHistoryTest` therefore judges it on years that no search reads.
+`MarketDataProvider` decides which months are used for what:
+
+| Months | Use |
+|---|---|
+| 2016-01..2021-06 | The test years. Only the long-history test reads them |
+| 2021-07..2025-06 | The searched years, twelve folds of four months |
+| 2025-08..2025-11 | The optimiser ranks its finalists on them |
+| 2025-12..2026-06 | Used to develop s10_v2 and shown in every batch since |
+
+A strategy passes only if all of these hold across the six pairs, after costs:
+
+| Rule | Requirement |
+|---|---|
+| `t-statistic` | The average month is at least 2 standard errors above zero |
+| `higher-costs` | It still makes money when every trade costs 50% more |
+| `random-prices` | It does as well on at most 1 of 40 random copies of these years |
+| `net-improvement` | It earns more than the strategy the search started from (optimiser only) |
+
+`RandomPrices` makes the copies. Each candle keeps its time, volume, body, wicks and
+gap, and a coin decides whether it goes the way it went or the other way. One coin is
+tossed per hour for all pairs, so they move with or against each other as they really
+did. Nobody can predict such prices, so whatever a strategy scores on them is luck.
+
+The 23 strategies that were in the catalogue on 2026-12-23 got to a t-statistic of 1.81 at
+best on random prices, in 40 tries each. About one strategy in 500 would reach 2 by luck.
+With 27 rounds a night that is one lucky approval in about 20 nights, so try an approved
+strategy on a demo account first.
+
+`Optimiser` tests one strategy per round: the best finalist that scored above zero in the
+selection months and is neither the base nor a seed, which are known already.
+`LongHistoryTester` tests the strategies in `StrategyCatalogue`, all of them in about half
+a minute. The random copies are only tried once the other rules are met, which takes about
+as long again for each such strategy. Results are stored nowhere.
+
+Keep the test years out of everything that is looked at while tuning, such as
+`BatchBacktester`, `StrategyAnalyser` and the search corpora. Nothing counts how often a
+strategy is tried. One that is adjusted until it passes has been fitted to these years as
+well, and passing says nothing any more.
+
+## Optimisation reports
+
+`Optimiser` runs its rounds one after another and writes to `optimisation-results/`.
+`summary-<start>.md` has one row per round: approved, base retained with the rules that
+failed, or the error that stopped the round. A failed round does not stop the others.
+Every GA and SCGA round also writes a report of its own. Diagnostics in it measure what
+changed relative to the round's starting parameters. They observe completed selection;
+they do not supply candidate state or feed measurements back into search.
+
 The default target is `Both`. `OptimisationRounds` lists the scheduled GA and SCGA
 rounds; its name lookup contains these rounds only.
+
+`Format version: 4` is the first in which the long-history test decides
+(`"version":"long-history-v1"` in the `Upgrade policy` line). Earlier versions, and
+walk-forward searches still, compare the finalists with the base on the selection months
+(`trial-v1`). Such an approval says which candidate looked best there, not that it has
+an edge.
 
 ## Candle history size
 
@@ -19,8 +70,9 @@ To compare window sizes for one strategy, set its entry's
 `batchCandleCounts = List(150, 250).map(CandleCount.fromUnsafe)`. Every batch
 period prints one row per configured count, in list order.
 
-`StrategyAnalyser.candleCount` and `OptimisationRound.candleCount` each default
-to 100. For example, an optimisation round can use 250 candles.
+`StrategyAnalyser.candleCount` defaults to 100 and `OptimisationRound.candleCount`
+to 250. A strategy found by a round belongs in the catalogue with that round's count,
+which is the one it was tested with.
 
 ```scala
 import currexx.domain.market.CandleCount
@@ -40,9 +92,8 @@ count; its prepared history and fitness caches belong to that run.
 `MarketDataProvider.read(dataset, candleCount)` emits newest-first sliding
 windows of the requested size. Earlier files can supply warm-up bars for a dated
 period. Larger counts can delay the first scored bar; simulations reject histories
-that cannot provide a priming window and a following execution window. Raw readers
-still preserve a single partial window when a short export ends naturally, and
-suppress it when a date cutoff interrupts warm-up.
+that cannot provide a priming window and a following execution window. A history
+shorter than one window emits nothing.
 
 ## Batch and analyser figures
 
@@ -57,21 +108,22 @@ is the pooled `net`, so it has no column of its own. `StrategyAnalyser` prints t
 same figure under `one account`. It comes from `OrderStats.combineAsAccount`;
 scoring, selection and upgrade thresholds still use the pooled `OrderStats.combine`.
 
-The 24-month batch section reads `majors1hSearched`, one continuous series per
-pair. The candle window stays filled and an open position is carried across the
-boundary between the two annual exports. The two 12-month sections each start with
-fresh state.
+The batch section with all the searched years reads one continuous series per pair. The
+candle window stays filled and an open position is carried from one export to the next.
+The sections with a single year each start with fresh state.
 
 Batch, analyser, optimisation and walk-forward reports print
 `PeriodSimulation.simulationVersion`. Raise it when a change makes the same
-strategy produce different results on the same data, and compare figures only
-between reports with the same value. Version 2 reports the volatility regime and
-the momentum zone on every candle; reports without a version are version 1.
+strategy produce different results on the same data, including new default costs, and
+compare figures only between reports with the same value. Its doc comment lists what
+each version changed; reports without a version are version 1.
 
 ## Package layout
 
-- `currexx.backtest` contains CLI entry points, strategy definitions, market data,
+- `currexx.backtest` contains the programs to run, strategy definitions, market data,
   and shared backtest statistics.
+- `currexx.backtest.longhistory` contains the long-history test and the random prices it
+  compares with.
 - `currexx.backtest.optimizer` contains round settings, complete candidate operators,
   shared evaluation, caches, selection, scoring, and the `Optimisation` factory.
 - `currexx.backtest.optimizer.indicator` contains indicator search spaces and
@@ -214,6 +266,6 @@ still propagate; recovery applies only to reporting after selection finishes.
 ## Chronological walk-forward evaluation
 
 Edit the settings at the top of `WalkForwardEvaluator`, then run the object from
-the IDE with no program arguments. See [the walk-forward guide](WALK_FORWARD.md)
-for the configuration defaults, chronological schedule, reports, and small
-real-data verification run.
+the IDE with no program arguments. It repeats a search on successive periods and
+measures what each choice earned in the months after it. Its searches are decided on
+their selection months, not with the long-history test.

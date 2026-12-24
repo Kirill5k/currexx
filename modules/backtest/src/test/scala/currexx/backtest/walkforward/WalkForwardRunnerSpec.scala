@@ -26,9 +26,9 @@ class WalkForwardRunnerSpec extends IOWordSpec:
     target = OptimisationTarget.Indicator,
     candleCount = CandleCount.from(150).toOption.get
   )
-  private val plan       = WalkForwardPlan.validate(WalkForwardPlan.default.toOption.get.windows.take(2)).toOption.get
-  private val experiment = WalkForwardExperiment("test-experiment", round, 42L, MarketDataProvider.dukascopy.majors1hHistory.take(1), plan)
-  private val finalists  = Vector((candidate, Fitness(2.0), Fitness(1.0)), (base, Fitness(1.0), Fitness(0.9)))
+  private val plan         = WalkForwardPlan.validate(WalkForwardPlan.default.toOption.get.windows.take(2)).toOption.get
+  private val experiment   = WalkForwardExperiment("test-experiment", round, 42L, MarketDataProvider.majors1hHistory.take(1), plan)
+  private val finalists    = Vector((candidate, Fitness(2.0), Fitness(1.0)), (base, Fitness(1.0), Fitness(0.9)))
   private val optimisation =
     OptimisationResult(finalists, UpgradeFixtures.approved(base, candidate), UpgradeFixtures.evidence(base))
   private def metrics(net: Int): ForwardMetrics = ForwardMetrics(BigDecimal(net), 0, 0, 0, None, 0, 10000)
@@ -71,9 +71,9 @@ class WalkForwardRunnerSpec extends IOWordSpec:
   "WalkForwardRunner" should {
     "reject missing history in a later window before any search, reporting the affected window" in {
       val extendedPlan = WalkForwardPlan.validate(WalkForwardPlan.default.toOption.get.windows.take(3)).toOption.get
-      val shortHistory =
-        experiment.history.map(dataset => dataset.copy(filePaths = cats.data.NonEmptyList.fromListUnsafe(dataset.filePaths.toList.init)))
-      val search = new WindowSearch[IO]:
+      // Ends in June 2025, before the third window's forward test
+      val shortHistory = MarketDataProvider.majors1h(MarketDataProvider.searchedYears).take(1).map(_.copy(range = None))
+      val search       = new WindowSearch[IO]:
         def search(request: OptimisationRound, seed: Long): IO[OptimisationResult] =
           IO.raiseError(new AssertionError("search called"))
       val forward = new ForwardEvaluator[IO]:

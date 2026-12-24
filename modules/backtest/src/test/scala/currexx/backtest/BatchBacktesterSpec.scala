@@ -42,6 +42,17 @@ class BatchBacktesterSpec extends IOWordSpec {
     }
   }
 
+  "BatchBacktester" should {
+    "never show the years the long-history test is made on" in {
+      BatchBacktester.periods.map(_._1).filter(_.overlaps(MarketDataProvider.testYears)) mustBe Nil
+    }
+
+    "show every searched year, all of them as one run, and the later months" in {
+      BatchBacktester.periods.map(_._1.toString) mustBe
+        List("2021-07..2022-06", "2022-07..2023-06", "2023-07..2024-06", "2024-07..2025-06", "2021-07..2025-06", "2025-12..2026-06")
+    }
+  }
+
   "BatchBacktester.runOne" should {
     "report the strategy name and requested candle count" in
       BatchBacktester.runOne("s2", TestStrategy.s2_optimized, datasets, CandleCount.fromUnsafe(219)).asserting { line =>

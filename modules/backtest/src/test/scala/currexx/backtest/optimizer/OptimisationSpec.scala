@@ -1,20 +1,24 @@
 package currexx.backtest.optimizer
 
 import currexx.algorithms.Parameters
-import currexx.backtest.{OrderStats, TestStrategy}
+import currexx.backtest.{DataWindow, MarketMark, OrderStats, OrderStatsCollector, RiskSettings, TestStrategy, TransactionCosts}
+import currexx.backtest.longhistory.{LongHistoryResult, LongHistoryResultFixture, LongHistoryTest}
 import currexx.backtest.MarketDataProvider.{Corpus, Dataset, DateRange}
 import currexx.backtest.optimizer.ScoringFunction
 import currexx.backtest.services.PeriodSimulation
-import currexx.core.trade.{Rule, TradeAction, TradeStrategy}
-import currexx.domain.market.CandleCount
+import currexx.backtest.types.given
+import currexx.clients.broker.{Broker, BrokerAccount}
+import currexx.core.trade.{Rule, TradeAction, TradeOrderPlacement, TradeStrategy}
+import currexx.domain.market.{CandleCount, CurrencyPair, TradeOrder}
 import currexx.domain.signal.{Indicator, ValueRole, ValueSource, ValueTransformation as VT}
-import cats.effect.IO
+import currexx.domain.user.UserId
+import cats.effect.{IO, Ref}
 import cats.syntax.traverse.*
 import fs2.io.file.{Files, Path}
 import io.circe.syntax.*
 import kirill5k.common.cats.test.IOWordSpec
 
-import java.time.{YearMonth, ZoneOffset}
+import java.time.{Instant, YearMonth, ZoneOffset}
 import java.util.UUID
 import scala.concurrent.duration.*
 import scala.util.Random
@@ -43,7 +47,7 @@ class OptimisationSpec extends IOWordSpec {
   )
 
   private def dataset(month: Int): Dataset = Dataset(
-    "dukascopy-historic-data/aud-usd-1h-1year-2023-07-2024-06.csv",
+    "oanda-historic-data/aud-usd-1h-2023-07-2024-06.csv",
     Some(DateRange(YearMonth.of(2023, month), YearMonth.of(2023, month + 1)))
   )
 
@@ -76,6 +80,121 @@ class OptimisationSpec extends IOWordSpec {
       .compile
       .toList
       .flatMap(paths => paths.traverse(path => files.readUtf8(path).compile.string.map(path -> _)))
+  }
+
+  /** Stands in for 2016-01..2021-06. The base earns 100 there and every other strategy 500, and the test ends as told. */
+  final private class StubTest(passes: Boolean, tested: Ref[IO, List[(TestStrategy, CandleCount)]]) extends LongHistoryTest[IO]:
+    override def simulate(candidate: TestStrategy, candleCount: CandleCount): IO[List[(CurrencyPair, OrderStats)]] =
+      val pair   = CurrencyPair.fromUnsafe("EURUSD")
+      val opened = Instant.parse("2016-01-04T00:00:00Z")
+      val closed = Instant.parse("2016-01-04T01:00:00Z")
+      val order  = TradeOrder.Enter(TradeOrder.Position.Buy, pair, BigDecimal(1), BigDecimal("0.01"))
+      val stats  = OrderStatsCollector.collect(
+        List(TradeOrderPlacement(UserId("test"), order, BrokerAccount(Broker.Oanda, "account", true), opened)),
+        List(MarketMark(1, opened), MarketMark(BigDecimal(if (candidate == strategy) "1.1" else "1.5"), closed)),
+        RiskSettings(transactionCosts = TransactionCosts(spreadPips = BigDecimal(0), slippagePipsPerSide = BigDecimal(0))),
+        Some(DataWindow(opened, closed))
+      )
+      IO.fromEither(stats).map(result => List(pair -> result))
+
+    override def test(candidate: TestStrategy, candleCount: CandleCount): IO[LongHistoryResult] =
+      val passed = LongHistoryResultFixture.passed
+      tested.update(_ :+ (candidate, candleCount)).as(if (passes) passed else passed.copy(tStatistic = 0.4, luckierCopies = None))
+
+  private val smallest = Parameters.GA(2, 0, 0.0, 0.0, 0.0, shuffle = false)
+
+  // The population of two is then the base and one strategy the search found itself
+  private def withoutSeeds(label: String): OptimisationRound = round(label, smallest).copy(extraSeeds = Nil)
+
+  private def decideOnLongHistory(config: OptimisationRound, passes: Boolean) = {
+    given Random = Random(17)
+    Files.forAsync[IO].tempDirectory.use { outputDirectory =>
+      for
+        tested    <- Ref.of[IO, List[(TestStrategy, CandleCount)]](Nil)
+        algorithm <- Optimisation
+          .make[IO](config, 1, outputDirectory = outputDirectory, longHistoryTest = Some(new StubTest(passes, tested)))
+        result  <- algorithm.optimise
+        tests   <- tested.get
+        reports <- readReports(outputDirectory, config.name)
+      yield (result, tests, reports.map(_._2).mkString)
+    }
+  }
+
+  "An optimisation with a long-history test" should {
+    "approve what the search found once it has passed" in
+      decideOnLongHistory(withoutSeeds("long-history-pass"), passes = true).asserting { case (result, tests, report) =>
+        val found = result.finalists.map(_._1).filterNot(_ == strategy).head
+        result.basis mustBe DecisionBasis.LongHistory
+        result.base.netProfit mustBe BigDecimal(100)
+        result.decision match
+          case UpgradeDecision.Approved(candidate, comparison, rejections) =>
+            candidate mustBe found
+            comparison.netImprovement mustBe BigDecimal(400)
+            comparison.longHistoryTest.map(_.tStatistic) mustBe Some(2.4)
+            rejections mustBe Nil
+          case other => fail(s"Expected an approval, got $other")
+        tests mustBe List((found, CandleCount.fromUnsafe(250)))
+        report must include("**UPGRADE APPROVED**")
+        report must include("long-history-v1")
+        report must include(s"Long-history test: ${LongHistoryResultFixture.passed.summary}")
+        (report must not).include("trial-v1")
+      }
+
+    "keep the base when it fails, whatever it earned in the selection months" in
+      decideOnLongHistory(withoutSeeds("long-history-fail"), passes = false).asserting { case (result, tests, report) =>
+        result.decision.rejections.map(_.candidate) mustBe tests.map(_._1)
+        result.decision.rejections.flatMap(_.failures.map(_.code)) mustBe List("t-statistic")
+        tests must have size 1
+        report must include("**BASE RETAINED**")
+      }
+
+    "not spend a test on a seed, however well it did" in
+      decideOnLongHistory(round("long-history-seed", smallest), passes = true).asserting { case (result, tests, _) =>
+        result.finalists.map(_._1.indicator).toSet mustBe Set(strategy.indicator, indicator(70))
+        result.decision mustBe UpgradeDecision.RetainBase(Nil)
+        tests mustBe Nil
+      }
+
+    "test nothing when what the search found scores zero in the selection months" in {
+      // October is the selection month
+      val nothingNew = new ScoringFunction {
+        override def score(stats: List[OrderStats]): Double = if (scoring.score(stats) == 10.0) 0.0 else scoring.score(stats)
+        override def violations(stats: List[OrderStats]): List[ScoringFunction.Violation] = Nil
+      }
+      val config = withoutSeeds("long-history-none").copy(scoringFunction = nothingNew)
+      decideOnLongHistory(config, passes = true).asserting { case (result, tests, report) =>
+        result.decision mustBe UpgradeDecision.RetainBase(Nil)
+        tests mustBe Nil
+        report must include("There was no challenger to assess.")
+        report must include("long-history-v1")
+      }
+    }
+
+    "fail when the test fails with an error, but keep the finalists in the report" in {
+      given Random    = Random(17)
+      val error       = new IllegalStateException("prices are missing")
+      val failingTest = new LongHistoryTest[IO]:
+        override def simulate(candidate: TestStrategy, candleCount: CandleCount) = IO.raiseError(error)
+        override def test(candidate: TestStrategy, candleCount: CandleCount)     = IO.raiseError(error)
+
+      Files
+        .forAsync[IO]
+        .tempDirectory
+        .use { outputDirectory =>
+          for
+            outcome <- Optimisation
+              .make[IO](withoutSeeds("no-test"), 1, outputDirectory = outputDirectory, longHistoryTest = Some(failingTest))
+              .flatMap(_.optimise)
+              .attempt
+            reports <- readReports(outputDirectory, "no-test")
+          yield (outcome, reports.map(_._2).mkString)
+        }
+        .asserting { case (outcome, report) =>
+          outcome mustBe Left(error)
+          report must include("## Final Results")
+          (report must not).include("## Upgrade decision")
+        }
+    }
   }
 
   "The round-configured optimisation dispatcher" should {

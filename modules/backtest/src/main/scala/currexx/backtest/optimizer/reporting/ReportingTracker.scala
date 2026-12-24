@@ -33,7 +33,7 @@ final class ReportingTracker[F[_]: Monad](
   override def displayFinal(population: ValidatedPopulation[TestStrategy]): F[Unit] =
     Monad[F].unit
 
-  // Generic algorithms finish before the upgrade policy runs. Delay final output until the completed decision is available.
+  // Generic algorithms finish before the upgrade policy runs. The optimisation shows the rankings itself, right before it decides.
   def displayCompletedRankings(population: ValidatedPopulation[TestStrategy]): F[Unit] =
     if (round.searchObjective == SearchObjectiveConfig.Current) delegate.displayFinal(population)
     else

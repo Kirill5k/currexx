@@ -13,7 +13,7 @@ class OptimiserSpec extends AnyWordSpec with Matchers {
   private val reportRound       = OptimisationRound(
     "verdict-test",
     TestStrategy.s10_optimized,
-    Optimiser.gaParameters,
+    OptimisationRounds.gaParameters,
     consistentScoring
   )
 
@@ -50,7 +50,7 @@ class OptimiserSpec extends AnyWordSpec with Matchers {
 
     "resolve a named preset and return an error for an unknown name" in {
       OptimisationRounds.findByName("s13_ga_refine").map(_.strategy) mustBe Right(TestStrategy.s13)
-      OptimisationRounds.roundsByName("s13_ga_refine").parameters mustBe Optimiser.gaParameters
+      OptimisationRounds.roundsByName("s13_ga_refine").parameters mustBe OptimisationRounds.gaParameters
       OptimisationRounds.findByName("s12_optimized_ga_refine").map(_.strategy) mustBe Right(TestStrategy.s12_optimized)
       OptimisationRounds.findByName("s12_optimized_ga_explore").map(_.strategy) mustBe Right(TestStrategy.s12_optimized)
       OptimisationRounds.findByName("s12_optimized_scga_explore").map(_.strategy) mustBe Right(TestStrategy.s12_optimized)
@@ -75,7 +75,7 @@ class OptimiserSpec extends AnyWordSpec with Matchers {
     "give every family two GA rounds and one SCGA round by default" in {
       val rounds                  = Optimiser.rounds
       val byStrategy              = rounds.groupBy(_.strategy)
-      val gaParametersWithShuffle = Optimiser.gaParameters.copy(shuffle = true, initialOversampling = 3)
+      val gaParametersWithShuffle = OptimisationRounds.gaParameters.copy(shuffle = true, initialOversampling = 3)
       val emptyStats              = List(OrderStats())
 
       rounds must have size 27
@@ -93,7 +93,7 @@ class OptimiserSpec extends AnyWordSpec with Matchers {
       )
       byStrategy.values.foreach { familyRounds =>
         familyRounds.map(_.parameters) mustBe List(
-          Optimiser.gaParameters,
+          OptimisationRounds.gaParameters,
           gaParametersWithShuffle,
           Parameters.SCGA.from(gaParametersWithShuffle)
         )
@@ -101,9 +101,9 @@ class OptimiserSpec extends AnyWordSpec with Matchers {
         familyRounds(1).name must endWith("_ga_explore")
         familyRounds(2).name must endWith("_scga_explore")
       }
-      Optimiser.gaParameters mustBe Parameters.GA(300, 150, 0.7, 0.1, 0.02, shuffle = false)
+      OptimisationRounds.gaParameters mustBe Parameters.GA(300, 150, 0.7, 0.1, 0.02, shuffle = false)
       rounds.foreach { round =>
-        round.corpus mustBe MarketDataProvider.oanda.majors1hCorpus
+        round.corpus mustBe MarketDataProvider.majors1hCorpus
         round.scoringFunction.score(emptyStats) mustBe consistentScoring.score(emptyStats)
         round.scoringFunction.violations(emptyStats) mustBe consistentScoring.violations(emptyStats)
         round.shortlistSize mustBe 25

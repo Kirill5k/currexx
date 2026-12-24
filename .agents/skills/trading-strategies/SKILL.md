@@ -1,6 +1,6 @@
 ---
 name: trading-strategies
-description: Design a new strategy in TestStrategy.scala, or improve an existing one by hand, measuring every change with BatchBacktester and deciding on the holdout. Use when asked to "add a strategy", "come up with a new strategy", "improve s5", "why does this strategy lose money", "tune these parameters", "sweep the band multiplier", or anything else that ends in a new or changed TestStrategy val.
+description: Design a new strategy in TestStrategy.scala, or improve an existing one by hand, measuring every change with BatchBacktester and deciding with the long-history test. Use when asked to "add a strategy", "come up with a new strategy", "improve s5", "why does this strategy lose money", "tune these parameters", "sweep the band multiplier", or anything else that ends in a new or changed TestStrategy val.
 ---
 
 # Trading Strategies
@@ -14,21 +14,23 @@ change was fitted to the years it was measured on — so settle first which of t
 |---|---|---|
 | No val does this thing yet | New strategy | Part 2 |
 | A val does this, its parameters look arbitrary | Manual sweep | Part 3 |
-| A val does this, it loses money on the holdout | Rules, not parameters | Part 2, step 6 |
+| A val does this, it failed the long-history test | Rules, not parameters | Part 2, step 6 |
 
 Both jobs end in Part 4, which is the only part that says whether anything worked.
 
-**Everything is measured by running `BatchBacktester` and reading its output.** There is no automated
-search in this workflow: a change is made by hand, registered, measured, and kept or reverted on the
-numbers. Vals named `_optimized` and comments citing `optimisation-results/*.md` are the residue of
-an earlier genetic-algorithm process; they are history, not a workflow to resume.
+**Every change is measured by running `BatchBacktester`, and the finished strategy is decided once, by the
+long-history test.** There is no automated search in this workflow: a change is made by hand, registered,
+measured, and kept or reverted on the numbers. The automated search is `Optimiser`; the skill
+`promote-ga-champions` processes what it finds. Vals named `_optimized` came from there.
 
 ## Paths
 
 | Role | Path |
 |---|---|
 | Strategy catalogue | `modules/backtest/src/main/scala/currexx/backtest/TestStrategy.scala` |
+| Registry of vals | `modules/backtest/src/main/scala/currexx/backtest/StrategyCatalogue.scala` |
 | Batch runner | `modules/backtest/src/main/scala/currexx/backtest/BatchBacktester.scala` |
+| Long-history test | `modules/backtest/src/main/scala/currexx/backtest/LongHistoryTester.scala` |
 | Single-strategy report | `modules/backtest/src/main/scala/currexx/backtest/StrategyAnalyser.scala` |
 | Corpora | `modules/backtest/src/main/scala/currexx/backtest/MarketDataProvider.scala` |
 | Indicator / transformation types | `modules/domain/src/main/scala/currexx/domain/signal/Indicator.scala` |
@@ -119,8 +121,7 @@ bag of independent detectors, not a conjunction; conjunction belongs in the rule
 relative to `line2` — and the catalogue puts the **shorter** length in `line1`, so
 `CrossoverOccurred(Upward)` means the fast line crossed up through the slow one. Follow the
 catalogue, not the comment. Reverse the two and every rule in the strategy inverts.
-`s2_optimized_v2` is the one inverted val (line1 JMA 38 against line2 JMA 23) and is out of
-`BatchBacktester` on a weak holdout.
+`s2_optimized_v2` is the one inverted val (line1 JMA 38 against line2 JMA 23).
 
 ### Events and states are different conditions
 
@@ -172,8 +173,8 @@ of four to five indicators is the catalogue's normal size.
 
 Copy the shape of the nearest existing val. Named arguments throughout, `Indicator.compositeAnyOf`,
 rules as `TradeStrategy(openRules = …, closeRules = …)`. Give it a name not already in the file;
-hand-built strategies take a bare name (`s6`), and the `_optimized` suffix is left alone as a marker
-of the old GA lineage.
+hand-built strategies take a bare name (`s6`), and the `_optimized` suffix marks the ones the optimiser
+found.
 
 Write the comment header at the same time, leaving the metrics lines until step 5. The comment is
 the only record of why the parameters are what they are — follow s6's, which is the format: thesis,
@@ -182,7 +183,7 @@ parameters were chosen, then the caveat.
 
 ### Step 4 — Register it
 
-Add `"<name>" -> TestStrategy.<name>` to `BatchBacktester.strategies`, then format:
+Add `Entry("<name>", TestStrategy.<name>)` to `StrategyCatalogue.entries`, then format:
 
 ```bash
 sbt -batch "backtest/scalafmt"
@@ -209,33 +210,33 @@ its inherited trend exit worth −824, and it is what makes the val maintainable
 reader cannot tell a load-bearing condition from decoration.
 
 Ablation is also the diagnosis when a val loses money. If one condition carries everything, or the
-family loses on the holdout regardless of parameters, the rules are the problem and no amount of
+family loses in one of the searched years regardless of parameters, the rules are the problem and no amount of
 parameter tuning will fix them. s12 is the recorded case: searchable, thoroughly searched, and still
 unprofitable, with a comment that says "needs rule redesign, not more GA".
 
 ### Step 7 — Decide
 
-Part 4. A new val that loses on the holdout is not kept just for being new.
+Part 4. A new val that fails the long-history test is not kept just for being new.
 
 ## Part 3 — Tuning an existing strategy
 
 ### Express the sweep as several vals in one run
 
-`BatchBacktester` prints one line per registered strategy, over the same four corpora, in one run.
+`BatchBacktester` prints one line per registered strategy, over the same periods, in one run.
 So a parameter sweep is not a loop of runs — it is one run over several vals that differ in the one
 parameter:
 
 1. Copy the base val once per point in the sweep, naming them so the varying parameter is obvious
    (`s6_mult24`, `s6_mult25`, `s6_mult26`). Change **one** parameter; copy the `rules` block verbatim.
-2. Register all of them in `BatchBacktester.strategies`, keeping the base val in the list as the
+2. Register all of them in `StrategyCatalogue.entries`, keeping the base val in the list as the
    control.
 3. Run once. The output section is the sweep table.
 4. Delete every val that lost, keep at most the winner, and fold the finding into the survivor's
-   comment.
+   comment. Do this before the long-history test, which tests everything that is registered.
 
-While iterating, trim `BatchBacktester.strategies` down to the family under test — the run is four
-corpora × six pairs per strategy, so runtime is roughly linear in the number registered. Restore the
-full list before the run whose numbers get written into comments.
+While iterating, narrow `BatchBacktester.strategies` to the family under test, for example with
+`StrategyCatalogue.entries.filter(_.name.startsWith("s6"))`. Restore the full list before the run whose
+numbers get written into comments.
 
 ### Change one thing at a time, and sweep around the answer
 
@@ -249,11 +250,11 @@ treat 2.6 as fitted and the rest as structural, and that sentence is worth more 
 A parameter that only works at one value is a parameter that will not survive the next year of data.
 Say so in the comment rather than quietly keeping the peak.
 
-### Score the two searched years separately
+### Score each searched year separately
 
-s6's grid required **both** searched years to be profitable, scored separately rather than pooled.
+s6's grid required **both** years searched at the time to be profitable, scored separately rather than pooled.
 That is the discipline that makes a manual sweep something other than curve-fitting: pooling lets a
-strong year pay for a weak one, and `BatchBacktester` prints the two years separately precisely so
+strong year pay for a weak one, and `BatchBacktester` prints every searched year separately precisely so
 that it cannot. Only four other vals clear that bar.
 
 ### Keep parameters inside the ranges the repo already knows are sane
@@ -264,7 +265,7 @@ forbidden, it is untested and usually degenerate.
 | Parameter | Range |
 |---|---|
 | Moving-average and standard-deviation lengths | 5..100 |
-| Oscillator lengths (RSX, JRSX, STOCH, ATR, WilliamsR) | 5..50 |
+| Oscillator lengths (RSI, JRSX, STOCH, ATR, WilliamsR) | 5..50 |
 | JMA length 5..100, phase −100..100, power 1..10 | |
 | Indicator-level `atrLength`, `stdDevLength` | 5..50 |
 | ADX 7..50, CCI 10..50, Ichimoku 9..52, CMF 10..40, NMA length and signal length 5..50 | |
@@ -281,7 +282,7 @@ bands. These are not style preferences; each was added after a violation produce
 | `bollingerStdDev` | deviation window ÷ middle band | 0.45..2.50 | the deviation stops describing the stretch the band averages |
 
 `ThresholdBounds` gives a `ThresholdCrossing`'s boundaries in the units of the transformation feeding
-them: percentage for RSX, JRSX, STOCH and ADX; −100..0 for WilliamsR; ±250 for CCI; ±1 for CMF. A
+them: percentage for RSI, JRSX, STOCH and ADX; −100..0 for WilliamsR; ±250 for CCI; ±1 for CMF. A
 boundary in the wrong units is a detector that never fires — CMF against a threshold of 50 leaves
 `Condition.thresholdCrossing` with no reachable branch, so no signal, no trade, and a net of zero.
 
@@ -302,39 +303,33 @@ checking a candidate against:
 ## Part 4 — Measuring and deciding
 
 ```bash
-sbt -batch "backtest/runMain currexx.backtest.BatchBacktester"          # rank every registered val
+sbt -batch "backtest/runMain currexx.backtest.BatchBacktester"          # compare every registered val
 sbt -batch "backtest/runMain currexx.backtest.StrategyAnalyser s6"      # explain one; no args = all
+sbt -batch "backtest/runMain currexx.backtest.LongHistoryTester"        # decide, once, at the end
 ```
 
-`StrategyAnalyser` takes keys of `BatchBacktester.strategies` and reports only over `majors1h`
-(2024-07..2025-07), which is in sample for everything. It explains *how* a result was earned; it does
-not say whether the strategy generalises. `BatchBacktester` is the one that does.
-
-`BatchBacktester` prints four sections, one line per strategy:
+`BatchBacktester` prints a section per period with one line per strategy:
 
 ```
---- holdout 2025-12..2026-06 (7 months, never selected) ---
-<name>  net=…  closed=…  forced=…  win=…%  exp=…  PF=…  DD=…%  Sharpe=…  gross=…  costs=…
+--- <first month>..<last month> (48 months, all of the above as one run) ---
+<name>  candles=…  net=…  closed=…  forced=…  win=…%  exp=…  PF=…  DD=…%  Sharpe=…  gross=…  costs=…  acctDD=…%
 ```
 
 | Section | What it is |
 |---|---|
-| `searched 2023-07..2024-06` | first in-sample year, the one most of the file loses money in |
-| `searched 2024-07..2025-07` | second in-sample year |
-| `searched 2023-07..2025-07` | both pooled — for anything tuned, this is fit to the data that tuned it |
-| `holdout 2025-12..2026-06` | seven months nothing has ever been selected against |
+| `searched by the optimiser` | one per searched year. The years before 2023-07 are searched only since 2026-12-23, so no older val was tuned on them |
+| `all of the above as one run` | for anything tuned, this is fit to the data that tuned it |
+| `reused for developing s10_v2` | later months that have been looked at in every batch since |
 
-**The holdout line is the one that means anything.** Its net figures cover seven months against the
-searched column's twenty-four, so they rank strategies against each other and are not a forecast. The
-two searched years are reported separately because the pooled figure hides which of them paid for the
-other. Note that `majors1h_202507_202606` is *not* a clean test set: its first months were used for
-selection historically, which is why the holdout starts at 2025-12.
+**None of these sections decides anything.** Strategies have been chosen on all of them, so a good figure
+there is what any well-tuned strategy shows. They serve to compare variants with each other. The
+searched years are reported separately because the pooled figure hides which of them paid for the other.
+`StrategyAnalyser` covers the last searched year only and explains *how* a result was earned.
 
-Record two lines per val in its comment, `searched 2023-07..2025-07` and `holdout 2025-12..2026-06`,
-dropping the name, `gross` and `costs` columns; add the `searched 2023-07..2024-06` line where that
-split matters to the decision. Note the double space after `holdout …:` that aligns the two. Do not
-invent metrics — these figures come from `BatchBacktester` and nowhere else, and older vals carry
-pre-cost-model numbers explicitly marked as not comparable.
+Record two lines per val in its comment, the searched years as one run and the months used to develop s10_v2,
+each with its first and last month, dropping the name, `gross` and `costs` columns; add a single searched year
+where it matters. Do not invent metrics: these figures come from `BatchBacktester` and nowhere else, and older
+vals carry pre-cost-model numbers explicitly marked as not comparable.
 
 The cost model is real: a 1.4 pip spread plus 0.1 pip slippage per side — 1.6 pips per round trip,
 charged once per completed trade at the exit price — on 0.1 lots against a 10,000 balance. It is why
@@ -350,26 +345,29 @@ trades removes the edge; `forced` says how much of the net is positions liquidat
 rather than closed by a rule; `monthly` and `per pair` say whether it worked in one regime or on one
 pair; `by side` says whether it was a directional bet wearing a strategy's clothes.
 
-Four questions decide whether a val is kept:
+Three questions decide whether a val deserves the test:
 
-1. Is holdout net positive, and holdout profit factor above 1?
-2. Does it beat the val it came from *on the holdout*? In-sample improvement is not evidence.
-3. Is the holdout profit factor close to or above the in-sample one? A wide gap the wrong way means
-   fitted. `s4_optimized_v2` is the anti-overfit example — 1.155 in sample, 1.565 out — and
-   `s12_optimized` the opposite, 1.400 against 0.809.
-4. Does `StrategyAnalyser` show the net spread across months, pairs and both sides?
+1. Is each searched year profitable on its own, with a profit factor above 1?
+2. Does it beat the val it came from in most of them?
+3. Does `StrategyAnalyser` show the net spread across months, pairs and both sides?
 
-Keep it, or delete it and say why. `TestStrategy` keeps every val a decision was ever based on, so a
-report filename still resolves to something; `BatchBacktester` holds only the ones worth the runtime,
-and a val dropped from it carries a `Not in BatchBacktester` line naming the val that dominates it.
+### The long-history test decides
 
-### In-sample rank and holdout rank disagree, routinely
+`LongHistoryTester` runs every registered val on the test years, which nothing was tuned on, and prints
+`PASSED` or `failed` with the figures behind it. `modules/backtest/README.md` explains the rules.
 
-This is the most reliable finding the repo has produced, and it is why every decision is made on the
-holdout column. `s5_optimized_v2` came ninth of the fourteen candidates it was measured against and
-breached five of the acceptance thresholds above, yet posts the best holdout profit factor (2.079)
-and Sharpe (4.131) in the catalogue. s6 leads its searched years and earns 74 per month out of
-sample against 307 in. State that gap plainly when it appears rather than smoothing it over.
+- **Finish tuning first, and delete the variants that lost.** Each val tested is another chance for luck to
+  pass.
+- **Test an idea once.** A val that is changed after it failed and then tested again is being fitted to
+  these years as well, and nothing counts the attempts. A new idea may be tested; a tweak of a failed one
+  may not.
+- **Never look at the test years while tuning**, in `BatchBacktester`, `StrategyAnalyser` or anywhere else.
+- **Expect it to fail.** On 2026-12-23 all 23 catalogue strategies did, including those with the best figures
+  in later years.
+
+Write the outcome into the val's comment: `long-history test <test years>: passed` or `failed`, with t and
+net. Keep a val that passes. Delete one that fails, unless it is the base of another val or a search seed.
+The next step for a val that passed is some months on a demo account, which the user decides.
 
 ## Traps already paid for
 
@@ -381,5 +379,6 @@ sample against 307 in. State that gap plainly when it appears rather than smooth
   `(29, SMA(6))` closed 49 trades where the catalogue's own squeezes sit between 1.2 and 4 times.
 - **A strategy that loses in 2023-07..2024-06.** Every JMA-crossover val does. It is a real regime and
   not a data problem, which is why the year is scored on its own rather than pooled away.
-- **Tuning against the holdout.** It is worth something only for as long as nothing has been chosen
-  against it. Sweep on the searched years; visit the holdout once, at the end, to decide.
+- **Choosing on the later months.** 2025-12..2026-06 was once a holdout. Strategies were picked on it in every
+  batch until it said nothing any more, and together those picks lost money on the demo accounts in
+  July to November 2026. The long history stays worth something only while nothing is chosen on it.

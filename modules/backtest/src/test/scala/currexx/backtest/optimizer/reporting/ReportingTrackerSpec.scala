@@ -81,7 +81,7 @@ class ReportingTrackerSpec extends IOWordSpec {
       }
     }
 
-    "delay a failing final sink until completed rankings are displayed after the decision" in {
+    "not call a failing final sink until the completed rankings are displayed" in {
       val failure = new RuntimeException("final sink unavailable")
       val result  = for {
         diagnostics <- RunDiagnostics.make[IO]
@@ -92,17 +92,17 @@ class ReportingTrackerSpec extends IOWordSpec {
           calls.update(_ + 1) >> IO.raiseError(failure)
         )
         tracker = new ReportingTracker(delegate, diagnostics, round)
-        beforeDecision <- tracker.displayFinal(report.finalists).attempt
-        callsBefore    <- calls.get
-        afterDecision  <- tracker.displayCompletedRankings(report.finalists).attempt
-        callsAfter     <- calls.get
-        written        <- notes.get
-      } yield (beforeDecision, callsBefore, afterDecision, callsAfter, written)
+        generic           <- tracker.displayFinal(report.finalists).attempt
+        callsAfterGeneric <- calls.get
+        completed         <- tracker.displayCompletedRankings(report.finalists).attempt
+        callsAfter        <- calls.get
+        written           <- notes.get
+      } yield (generic, callsAfterGeneric, completed, callsAfter, written)
 
-      result.asserting { case (beforeDecision, callsBefore, afterDecision, callsAfter, written) =>
-        beforeDecision mustBe Right(())
-        callsBefore mustBe 0
-        afterDecision mustBe Left(failure)
+      result.asserting { case (generic, callsAfterGeneric, completed, callsAfter, written) =>
+        generic mustBe Right(())
+        callsAfterGeneric mustBe 0
+        completed mustBe Left(failure)
         callsAfter mustBe 1
         written mustBe Nil
       }

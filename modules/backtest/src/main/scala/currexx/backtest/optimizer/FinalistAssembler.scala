@@ -47,7 +47,8 @@ final class FinalistAssembler[F[_]] private (
 object FinalistAssembler {
 
   /** Canonical target and effective seeds with their already-validated shortlist budget. */
-  final class Baselines private[FinalistAssembler] (val candidates: Vector[TestStrategy], val shortlistSize: Int) {
+  final class Baselines private[FinalistAssembler] (val base: TestStrategy, seeds: Vector[TestStrategy], val shortlistSize: Int) {
+    val candidates: Vector[TestStrategy]                              = (base +: seeds).distinct
     private[FinalistAssembler] val priorities: Map[TestStrategy, Int] = candidates.zipWithIndex.toMap
     private[FinalistAssembler] val candidateSet: Set[TestStrategy]    = candidates.toSet
   }
@@ -61,9 +62,9 @@ object FinalistAssembler {
     for
       target <- space.canonicalise(space.template)
       seeds  <- space.resolveSeeds(extraSeeds)
-      baselines = (target +: seeds.flatMap(_.effective).toVector).distinct
-      _ <- validateBudget(baselines, shortlistSize)
-    yield new Baselines(baselines, shortlistSize)
+      baselines = new Baselines(target, seeds.flatMap(_.effective).toVector, shortlistSize)
+      _ <- validateBudget(baselines.candidates, shortlistSize)
+    yield baselines
 
   def ga[F[_]: MonadThrow](
       space: OptimisationSearchSpace,

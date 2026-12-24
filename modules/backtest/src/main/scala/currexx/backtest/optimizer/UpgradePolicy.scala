@@ -4,6 +4,7 @@ import cats.syntax.foldable.*
 import currexx.backtest.types.given
 import currexx.backtest.types.{AtLeastOneBigDecimal, PositiveUnitInterval}
 import currexx.backtest.TestStrategy
+import currexx.backtest.longhistory.{LongHistoryResult, LongHistoryTest}
 import eu.timepit.refined.types.numeric.{NonNegBigDecimal, PosBigDecimal, PosInt}
 
 import java.time.YearMonth
@@ -35,7 +36,8 @@ final case class UpgradeComparison(
     monthlyNetDifferences: Map[YearMonth, BigDecimal],
     winningMonths: Int,
     stressedBaseNet: BigDecimal,
-    stressedCandidateNet: BigDecimal
+    stressedCandidateNet: BigDecimal,
+    longHistoryTest: Option[LongHistoryResult] = None
 ):
   def stressedNetImprovement: BigDecimal = stressedCandidateNet - stressedBaseNet
 
@@ -56,37 +58,61 @@ object UpgradePolicy {
       config: UpgradePolicyConfig = UpgradePolicyConfig()
   ): Either[IllegalArgumentException, UpgradeDecision] =
     evidenceInValidationOrder
-      .traverse_ { candidate =>
-        Either.cond(
-          candidate.coverage == base.coverage,
-          (),
-          new IllegalArgumentException("Candidate selection coverage or capital differs from the base")
-        )
-      }
+      .traverse_(sameCoverage(base, _))
       .map { _ =>
         val challengers = evidenceInValidationOrder.filterNot(_.candidate == base.candidate).distinctBy(_.candidate)
         challengers.foldLeft[UpgradeDecision](UpgradeDecision.RetainBase(Nil)) {
           case (approved: UpgradeDecision.Approved, _)             => approved
           case (UpgradeDecision.RetainBase(rejections), candidate) =>
-            val comparison = compare(base, candidate, config)
+            val minimum    = config.minimumImprovement(base.netProfit, base.initialBalance.value, base.monthsCovered)
+            val comparison = compare(base, candidate, minimum, config.costMultiplier.value)
             failures(comparison, config) match
               case Nil    => UpgradeDecision.Approved(candidate.candidate, comparison, rejections)
               case failed => UpgradeDecision.RetainBase(rejections :+ UpgradeRejection(candidate.candidate, comparison, failed))
         }
       }
 
-  private def compare(base: SelectionEvidence, candidate: SelectionEvidence, config: UpgradePolicyConfig): UpgradeComparison = {
+  /** The candidate has to pass the long-history test and earn more there than the base did. How much more does not matter: a pass is
+    * already far more than luck gives, and the comparison only keeps a search from replacing a strategy with a worse one.
+    */
+  def decideOnLongHistory(
+      base: SelectionEvidence,
+      candidate: SelectionEvidence,
+      tested: LongHistoryResult
+  ): Either[IllegalArgumentException, UpgradeDecision] =
+    sameCoverage(base, candidate).map { _ =>
+      val comparison =
+        compare(base, candidate, minimumNetImprovement = 0, LongHistoryTest.costMultiplier).copy(longHistoryTest = Some(tested))
+      val failed = tested.checks.filterNot(_.passed).map(check => UpgradeFailure(check.rule, check.measured, check.required)) ++
+        Option.unless(comparison.netImprovement > 0)(UpgradeFailure("net-improvement", comparison.netImprovement.toString, "> 0"))
+      if (failed.isEmpty) UpgradeDecision.Approved(candidate.candidate, comparison)
+      else UpgradeDecision.RetainBase(List(UpgradeRejection(candidate.candidate, comparison, failed)))
+    }
+
+  private def sameCoverage(base: SelectionEvidence, candidate: SelectionEvidence): Either[IllegalArgumentException, Unit] =
+    Either.cond(
+      candidate.coverage == base.coverage,
+      (),
+      new IllegalArgumentException("Candidate selection coverage or capital differs from the base")
+    )
+
+  private def compare(
+      base: SelectionEvidence,
+      candidate: SelectionEvidence,
+      minimumNetImprovement: BigDecimal,
+      costMultiplier: BigDecimal
+  ): UpgradeComparison = {
     val differences = base.monthlyProfits.value.map { case (month, profit) => month -> (candidate.monthlyProfits.value(month) - profit) }
     UpgradeComparison(
       base = base,
       candidate = candidate,
-      minimumNetImprovement = config.minimumImprovement(base.netProfit, base.initialBalance.value, base.monthsCovered),
+      minimumNetImprovement = minimumNetImprovement,
       netImprovement = candidate.netProfit - base.netProfit,
       drawdownIncreasePercentagePoints = candidate.maxDrawdownPercent.value - base.maxDrawdownPercent.value,
       monthlyNetDifferences = differences,
       winningMonths = differences.values.count(_ > 0),
-      stressedBaseNet = base.netProfit - (config.costMultiplier.value - 1) * base.costs.value,
-      stressedCandidateNet = candidate.netProfit - (config.costMultiplier.value - 1) * candidate.costs.value
+      stressedBaseNet = base.netProfit - (costMultiplier - 1) * base.costs.value,
+      stressedCandidateNet = candidate.netProfit - (costMultiplier - 1) * candidate.costs.value
     )
   }
 

@@ -16,14 +16,14 @@ object WalkForwardEvaluator extends IOApp.Simple {
     "s1_v2_optimized_ga_refine",
     "s6_optimized_v28_ga_refine",
     "s4_optimized_v20_ga_refine",
-    "s5_optimized_v3_ga_refine",
+    "s5_optimized_v3_ga_refine"
   )
   val objectives = List(
     SearchObjectiveConfig.Current,
     SearchObjectiveConfig.BaselineRelative(weight = 0.5)
   )
   val masterSeeds       = List(42L)
-  val history           = MarketDataProvider.oanda.majors1hHistory
+  val history           = MarketDataProvider.majors1hHistory
   val plan              = WalkForwardPlan.default
   val evaluatorPoolSize = Runtime.getRuntime.availableProcessors()
 

@@ -36,7 +36,8 @@ object FoldAggregation {
     *
     * At 0.01 a dead fold costs a candidate more than half its score at six folds (a clean sweep scores 1.000 where one dead fold scores
     * 0.458, two 0.207 and five 0.012), and a clean sweep still outranks a candidate scoring twice as well in five folds and nothing in the
-    * sixth. Lower makes a dead fold closer to fatal, higher makes it cheap: at 0.05 that same five-fold candidate wins.
+    * sixth. At twelve folds each weighs half as much: one dead fold leaves 0.678, and two leave the 0.458. Lower makes a dead fold closer
+    * to fatal, higher makes it cheap: at 0.05 that same five-fold candidate wins.
     *
     * Empirical, and deliberately not swept against the holdout corpus. The holdout is worth something only for as long as nothing has been
     * chosen against it, and fitting a selection rule to it spends exactly that. Pinning this number properly needs a period held back from

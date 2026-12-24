@@ -2,6 +2,7 @@ package currexx.backtest.optimizer
 
 import currexx.backtest.TestStrategy
 import currexx.backtest.DataWindow
+import currexx.backtest.longhistory.LongHistoryResultFixture
 import currexx.backtest.optimizer.ScoringFunction
 import currexx.backtest.types.given
 import currexx.backtest.types.{AtLeastOneBigDecimal, PositiveUnitInterval}
@@ -191,6 +192,58 @@ class UpgradePolicySpec extends AnyWordSpec with Matchers {
       NonNegBigDecimal.from(BigDecimal(-1)).isLeft mustBe true
       AtLeastOneBigDecimal.from(BigDecimal(1)).map(_.value) mustBe Right(BigDecimal(1))
       PositiveUnitInterval.from(1.0).map(_.value) mustBe Right(1.0)
+    }
+  }
+
+  "UpgradePolicy.decideOnLongHistory" should {
+    val tested = LongHistoryResultFixture.passed
+
+    "approve a candidate that passed the test and earned more than the base, however little" in {
+      val better   = evidence(firstIndicator, List(100, 100, BigDecimal("100.01")))
+      val decision = UpgradePolicy.decideOnLongHistory(base, better, tested).toOption.get
+
+      decision mustBe a[UpgradeDecision.Approved]
+      decision.rejections mustBe Nil
+      decision match
+        case UpgradeDecision.Approved(approved, comparison, _) =>
+          approved mustBe firstIndicator
+          comparison.longHistoryTest mustBe Some(tested)
+          comparison.netImprovement mustBe BigDecimal("0.01")
+        case other => fail(s"Expected an approval, got $other")
+    }
+
+    "leave drawdown, single months and the scoring limits out of the decision" in {
+      val uneven = evidence(
+        firstIndicator,
+        List(900, -300, -200),
+        maxDrawdownPercent = 40,
+        score = 0,
+        violations = List(ScoringFunction.Violation("closed trades", "30", ">= 120"))
+      )
+      UpgradePolicy.decideOnLongHistory(base, uneven, tested).map(_.rejections) mustBe Right(Nil)
+    }
+
+    "keep the base when the candidate failed any rule of the test" in {
+      val failed   = tested.copy(tStatistic = 1.2, stressedNetProfit = -5, luckierCopies = Some(9))
+      val decision = UpgradePolicy.decideOnLongHistory(base, candidate, failed).toOption.get
+
+      decision mustBe a[UpgradeDecision.RetainBase]
+      decision.rejections.map(_.candidate) mustBe List(firstIndicator)
+      decision.rejections.flatMap(_.failures) mustBe List(
+        UpgradeFailure("t-statistic", "1.2", "at least 2.0"),
+        UpgradeFailure("higher-costs", "-5 net with costs x1.5", "above 0"),
+        UpgradeFailure("random-prices", "luck did as well on 9 of 40 random copies", "at most 1")
+      )
+    }
+
+    "keep a base that earned as much, although the candidate passed" in {
+      val equal = evidence(firstIndicator)
+      codes(UpgradePolicy.decideOnLongHistory(base, equal, tested).toOption.get) mustBe Set("net-improvement")
+    }
+
+    "refuse to compare different years" in {
+      val shorter = evidence(firstIndicator, List(100, 100))
+      UpgradePolicy.decideOnLongHistory(base, shorter, tested).swap.toOption.get.getMessage must include("coverage")
     }
   }
 }

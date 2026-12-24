@@ -3,6 +3,7 @@ package currexx.backtest.optimizer.reporting
 import currexx.algorithms.ValidatedPopulation
 import currexx.algorithms.operators.Validator
 import currexx.backtest.optimizer.{
+  DecisionBasis,
   OptimisationRound,
   OptimisationSearchSpace,
   OptimisationTarget,
@@ -108,12 +109,15 @@ object OptimisationReportRenderer:
         ) ::: retained ::: breachLines
 
   private def upgradeLines(report: OptimisationReport): List[String] =
+    val policy = report.upgrade.map(_.basis) match
+      case Some(DecisionBasis.LongHistory) => UpgradeDecisionRenderer.longHistoryPolicy
+      case _                               => UpgradeDecisionRenderer.policy(report.upgradePolicy)
     List(
       s"Format version: ${UpgradeDecisionRenderer.formatVersion}",
       simulationVersionLine,
       s"Absolute scoring: ${report.scoringDescription}",
       s"Search objective: ${UpgradeDecisionRenderer.objective(report.searchObjective).noSpaces}",
-      s"Upgrade policy: ${UpgradeDecisionRenderer.policy(report.upgradePolicy).noSpaces}"
+      s"Upgrade policy: ${policy.noSpaces}"
     ) ::: report.upgrade.fold(List("Upgrade decision unavailable; ranking does not establish an upgrade.")) { result =>
       UpgradeDecisionRenderer.markdown(result.decision, CandidateDisplay.forTarget(report.target)) :::
         UpgradeDecisionRenderer.financialRecords(result) :::

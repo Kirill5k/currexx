@@ -62,6 +62,7 @@ The project follows a modular architecture with clear separation of concerns:
 
 6. **backtest** - Historical simulation and optimization
     - Strategy backtesting against historical data
+    - The long-history test, which decides whether a strategy has an edge
     - Genetic algorithm implementation for parameter optimization
     - Test services that simulate market conditions
 
@@ -168,9 +169,26 @@ The `backtest` module provides a genetic algorithm for discovering optimal strat
 5. **Mutation** - Introduce random variations
 6. **Evolution** - Repeat for hundreds of generations
 
-Run via Optimiser: `sbt "backtest/runMain currexx.backtest.Optimiser"`
+### The long-history test
 
-Testing a strategy against historical set of data via Backtester: `sbt "backtest/runMain currexx.backtest.BatchBacktester"`
+Only a pass of this test counts as evidence that a strategy has an edge. It simulates the strategy on the test years, 2016-01..2021-06, and asks whether its profit after costs is more than luck gives. `modules/backtest/README.md` explains the rules, and `MarketDataProvider` decides which months are used for what.
+
+Good results on later years are not evidence: they were searched, used to rank finalists or used to develop s10_v2. An approval in a report with a format version below 4 was made on four months and does not count.
+
+Test a strategy once, when its tuning is finished, and never use the test years while tuning. Nothing counts how often a strategy is tried, and one that is adjusted until it passes has been fitted to these years as well.
+
+`StrategyCatalogue` is the only list of strategies. Test results are worked out when they are needed and stored nowhere; do not add a file for them.
+
+### Programs
+
+All of them run from the IDE without arguments. Settings are `val`s at the top of each object.
+- `Optimiser` - runs its rounds one after another, usually overnight, and tests the best new strategy of each. `optimisation-results/summary-*.md` has a row per round; every round has its own report beside it
+- `BatchBacktester` - compares all catalogue strategies on the years after the test years
+- `LongHistoryTester` - tells which catalogue strategies pass the long-history test
+- `StrategyAnalyser` - explains how one strategy earned its result
+- `WalkForwardEvaluator` - compares search settings on a chronological schedule. It decides on selection months, not with the long-history test
+
+With sbt: `sbt "backtest/runMain currexx.backtest.Optimiser"`
 
 ## Key Technologies
 

@@ -1,8 +1,8 @@
 package currexx.backtest.services
 
-import cats.effect.Temporal
+import cats.effect.{Async, Temporal}
 import cats.syntax.flatMap.*
-import currexx.backtest.{OrderStats, RiskSettings}
+import currexx.backtest.{OrderStats, RiskSettings, TestSettings, TestStrategy}
 import currexx.core.signal.SignalDetector
 import currexx.domain.market.{CurrencyPair, MarketTimeSeriesData}
 import fs2.{Pull, Stream}
@@ -20,6 +20,17 @@ object PeriodSimulation:
     * trade accounting.
     */
   val simulationVersion: Int = 3
+
+  /** Runs one strategy on one pair, starting from a fresh account and reading one window at a time. */
+  def runStrategy[F[_]: Async](
+      strategy: TestStrategy,
+      currencyPair: CurrencyPair,
+      windows: Stream[F, MarketTimeSeriesData],
+      riskSettings: RiskSettings = RiskSettings()
+  ): F[OrderStats] =
+    TestServices
+      .make[F](TestSettings.make(currencyPair, strategy.rules, List(strategy.indicator)))
+      .flatMap(runStream(_, windows, SignalDetector.pure, riskSettings))
 
   def run[F[_]: Temporal](
       services: TestServices[F],

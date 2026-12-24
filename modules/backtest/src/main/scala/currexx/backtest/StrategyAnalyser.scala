@@ -1,11 +1,11 @@
 package currexx.backtest
 
+import cats.effect.syntax.concurrent.*
 import cats.effect.{ExitCode, IO, IOApp}
 import cats.syntax.traverse.*
-import currexx.backtest.services.{PeriodSimulation, TestServices}
-import currexx.core.signal.SignalDetector
+import currexx.backtest.MarketDataProvider.DateRange
+import currexx.backtest.services.PeriodSimulation
 import currexx.domain.market.{CandleCount, CurrencyPair, TradeOrder as TO}
-import fs2.Stream
 import org.typelevel.log4cats.Logger
 import org.typelevel.log4cats.slf4j.Slf4jLogger
 
@@ -30,27 +30,18 @@ object StrategyAnalyser extends IOApp {
 
   val riskSettings: RiskSettings = RiskSettings()
   val candleCount: CandleCount   = CandleCount.Default
+  val period: DateRange          = DateRange.inclusive("2024-07", "2025-06")
 
   private val topTradeCounts = List(5, 10)
 
   def statsPerPair(ts: TestStrategy, candleCount: CandleCount = StrategyAnalyser.candleCount): IO[List[(CurrencyPair, OrderStats)]] =
-    Stream
-      .emits(MarketDataProvider.oanda.majors1h_202407_202506)
-      .parEvalMap(6) { dataset =>
-        val cp       = dataset.currencyPair
-        val settings = TestSettings.make(cp, ts.rules, List(ts.indicator))
-        for
-          services <- TestServices.make[IO](settings)
-          stats    <- PeriodSimulation.runStream(
-            services,
-            MarketDataProvider.read[IO](dataset, candleCount),
-            SignalDetector.pure,
-            riskSettings
-          )
-        yield cp -> stats
+    MarketDataProvider
+      .majors1h(period)
+      .parTraverseN(6) { dataset =>
+        PeriodSimulation
+          .runStrategy(ts, dataset.currencyPair, MarketDataProvider.read[IO](dataset, candleCount), riskSettings)
+          .map(dataset.currencyPair -> _)
       }
-      .compile
-      .toList
       .map(_.sortBy(_._1.toString))
 
   /** The win rate below which this payoff ratio stops covering its losses, i.e. the distance the hit rate may fall before the edge is gone.
@@ -169,11 +160,10 @@ object StrategyAnalyser extends IOApp {
         .flatTraverse { entry =>
           entry.batchCandleCounts.traverse(count => statsPerPair(entry.strategy, count).map(stats => report(entry.name, stats, count)))
         }
-        .flatMap(reports =>
-          IO.println(
-            s"\n===== STRATEGY ANALYSIS (simulation version ${PeriodSimulation.simulationVersion}) =====\n" + reports.mkString("\n\n")
-          )
-        )
+        .flatMap { reports =>
+          val title = s"===== STRATEGY ANALYSIS ($period, simulation version ${PeriodSimulation.simulationVersion}) ====="
+          IO.println(s"\n$title\n${reports.mkString("\n\n")}")
+        }
         .as(ExitCode.Success)
     }
   }

@@ -8,7 +8,9 @@ import currexx.algorithms.{EvaluationPhase, Fitness, Parameters, ValidatedPopula
 import currexx.backtest.{DataWindow, StrategyCatalogue, TestStrategy}
 import currexx.backtest.optimizer.ScoringFunction
 import currexx.backtest.services.PeriodSimulation
+import currexx.backtest.longhistory.LongHistoryResultFixture
 import currexx.backtest.optimizer.{
+  DecisionBasis,
   NamedStrategy,
   OptimisationResult,
   OptimisationRound,
@@ -551,7 +553,7 @@ class OptimisationReportSpec extends IOWordSpec {
       )
       val text = OptimisationReportRenderer.sections(report).flatMap(_._2).mkString("\n")
       text must include("UPGRADE APPROVED")
-      text must include("Format version: 3")
+      text must include("Format version: 4")
       text must include(s"Simulation version: ${PeriodSimulation.simulationVersion}")
       text must include("BaselineRelative")
       text must include("trial-v1")
@@ -560,6 +562,45 @@ class OptimisationReportSpec extends IOWordSpec {
       // The completed decision, not the first finalist's identity, determines approval.
       text must include(candidate.indicator.toString)
       text must include("Approved upgrade vs target")
+    }
+
+    "state the rules and the figures of the long-history test when it made the decision" in {
+      val candidate = indicator(20)
+      val base      = evidence(round.strategy)
+      val tested    = LongHistoryResultFixture.passed
+      val decision  = UpgradePolicy.decideOnLongHistory(base, evidence(candidate, 200), tested).toOption.get
+      val report    = OptimisationReport(
+        round.name,
+        round.corpus,
+        Vector((candidate, Fitness(1), Fitness(1))),
+        Nil,
+        Map.empty,
+        Map.empty,
+        RunDiagnostics.Snapshot(),
+        RunDiagnostics.Workload(),
+        1.second,
+        1.second,
+        upgrade = Some(OptimisationResult(Vector((candidate, Fitness(1), Fitness(1))), decision, base, DecisionBasis.LongHistory)),
+        target = round.target,
+        baseCandidate = round.strategy,
+        fixedIndicators = Set.empty,
+        ruleBounds = RuleParameterBounds(),
+        candleCount = round.candleCount
+      )
+      val lines               = OptimisationReportRenderer.sections(report).toMap.apply("Upgrade decision")
+      def json(label: String) =
+        io.circe.parser.parse(lines.find(_.startsWith(s"$label: ")).get.stripPrefix(s"$label: ")).toOption.get.hcursor
+
+      val policy = json("Upgrade policy")
+      policy.get[String]("version") mustBe Right("long-history-v1")
+      policy.get[Double]("minTStatistic") mustBe Right(2.0)
+      lines must contain(s"Long-history test: ${tested.summary}")
+
+      val recorded = json("Recorded decision").downField("comparison").downField("longHistoryTest")
+      recorded.get[Double]("tStatistic") mustBe Right(2.4)
+      recorded.get[Int]("luckierCopies") mustBe Right(1)
+      recorded.downField("profitByYear").get[BigDecimal]("2016") mustBe Right(BigDecimal("4100.25"))
+      json("Recorded decision").get[TestStrategy]("candidate") mustBe Right(candidate)
     }
 
     "retain monthly financial evidence and coverage alongside complete candidate records" in {
