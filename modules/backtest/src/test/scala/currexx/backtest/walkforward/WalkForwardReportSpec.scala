@@ -39,7 +39,7 @@ class WalkForwardReportSpec extends IOWordSpec {
     "report",
     strategy,
     Parameters.GA(2, 0, 0.7, 0.1, 0.02, false),
-    ScoringFunction.Consistent(),
+    ScoringFunction.TStatistic(),
     target = OptimisationTarget.Indicator
   )
   private val source     = "eur-usd-1h-walk-forward-full.csv"
@@ -101,7 +101,7 @@ class WalkForwardReportSpec extends IOWordSpec {
       manifest.get[String]("seedDerivation") mustBe Right(WalkForwardWindow.seedVersion)
       manifest.downField("baseStrategy").focus mustBe Some(strategy.asJson)
       manifest.downField("search").downField("parameters").get[Int]("populationSize") mustBe Right(2)
-      manifest.downField("search").get[String]("scoring").toOption.get must include("Consistent")
+      manifest.downField("search").get[String]("scoring").toOption.get must include("TStatistic")
       manifest.downField("simulation").get[BigDecimal]("initialBalancePerPair") mustBe Right(BigDecimal(10000))
       manifest.downField("simulation").get[BigDecimal]("spreadPips") mustBe Right(BigDecimal("1.4"))
       manifest.downField("schedule").focus.flatMap(_.asArray).get must have size 5

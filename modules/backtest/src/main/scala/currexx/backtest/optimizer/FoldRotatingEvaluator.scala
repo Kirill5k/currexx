@@ -18,7 +18,7 @@ import cats.syntax.traverse.*
   * only works because of one regime loses the generations where that regime is the one held back.
   *
   * Cheap because the withholding is in the aggregation and not in the backtest: `foldScores` is expected to be memoised and to return every
-  * fold, so a rotation costs a geometric mean over a shorter list and an elite that survives twenty generations is still backtested once.
+  * fold, so a rotation costs an average over a shorter list and an elite that survives twenty generations is still backtested once.
   * `EvaluationPhase.Rescore` counts every fold, which is what makes the figure a run finally reports comparable with another run's.
   */
 final class FoldRotatingEvaluator[F[_]: MonadThrow](

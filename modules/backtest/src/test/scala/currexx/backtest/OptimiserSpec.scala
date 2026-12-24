@@ -9,12 +9,11 @@ import org.scalatest.matchers.must.Matchers
 import org.scalatest.wordspec.AnyWordSpec
 
 class OptimiserSpec extends AnyWordSpec with Matchers {
-  private val consistentScoring = ScoringFunction.Consistent()
-  private val reportRound       = OptimisationRound(
+  private val reportRound = OptimisationRound(
     "verdict-test",
     TestStrategy.s10_optimized,
     OptimisationRounds.gaParameters,
-    consistentScoring
+    ScoringFunction.TStatistic()
   )
 
   private def verdict(validation: Double, breaches: List[ScoringFunction.Violation]): List[String] =
@@ -76,7 +75,6 @@ class OptimiserSpec extends AnyWordSpec with Matchers {
       val rounds                  = Optimiser.rounds
       val byStrategy              = rounds.groupBy(_.strategy)
       val gaParametersWithShuffle = OptimisationRounds.gaParameters.copy(shuffle = true, initialOversampling = 3)
-      val emptyStats              = List(OrderStats())
 
       rounds must have size 27
       rounds.map(_.name).distinct must have size 27
@@ -104,8 +102,7 @@ class OptimiserSpec extends AnyWordSpec with Matchers {
       OptimisationRounds.gaParameters mustBe Parameters.GA(300, 150, 0.7, 0.1, 0.02, shuffle = false)
       rounds.foreach { round =>
         round.corpus mustBe MarketDataProvider.majors1hCorpus
-        round.scoringFunction.score(emptyStats) mustBe consistentScoring.score(emptyStats)
-        round.scoringFunction.violations(emptyStats) mustBe consistentScoring.violations(emptyStats)
+        round.scoringFunction mustBe ScoringFunction.TStatistic()
         round.shortlistSize mustBe 25
         round.fixedIndicators mustBe Set.empty
       }

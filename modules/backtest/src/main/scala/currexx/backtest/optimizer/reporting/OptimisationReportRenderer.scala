@@ -225,7 +225,7 @@ object OptimisationReportRenderer:
       s"constraint breaches=${target.violations.size} -> ${fold.violations.size}"
 
   private def delta(value: Double, baseline: Double): String =
-    val relative = if (baseline > 0.0) f"${(value - baseline) / baseline * 100}%+.2f%%" else "n/a (baseline is zero)"
+    val relative = if (baseline > 0.0) f"${(value - baseline) / baseline * 100}%+.2f%%" else "n/a (baseline is not above zero)"
     f"${value - baseline}%+.6f ($relative)"
 
   private def leaderLines(report: OptimisationReport): List[String] =

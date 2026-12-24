@@ -68,8 +68,8 @@ object OptimisationObjective {
       evaluator <- FoldRotatingEvaluator.cachedScores[F](
         backtests.searchFoldsWithPairs(RunDiagnostics.Stage.Search).zipWithIndex.map { case (run, fold) =>
           candidate =>
-            // Nothing a simulation could add: the candidate scores zero whatever it trades.
-            if candleWindowViolation(candidate, candleCount, otherIndicators).nonEmpty then Async[F].pure(0.0)
+            // Nothing a simulation could add: the candidate is ruled out whatever it trades.
+            if candleWindowViolation(candidate, candleCount, otherIndicators).nonEmpty then Async[F].pure(ScoringFunction.lowestScore)
             else run(candidate).flatMap(stats => Async[F].fromEither(objective.searchScore(candidate, stats, fold)))
         },
         objective.canonicalise,
@@ -99,8 +99,8 @@ object OptimisationObjective {
       ScoringFunction.Violation("candle count", candleCount.value.toString, s"at least $required for the volatility regime")
     )
 
-  /** The round's scoring, or one that scores zero and reports why when the round's window cannot hold the candidate's regime. A zero score
-    * also fails the upgrade policy, so such a candidate is never approved.
+  /** The round's scoring, or one that gives the lowest score and reports why when the round's window cannot hold the candidate's regime.
+    * Such a candidate also fails the upgrade policy, so it is never approved.
     */
   private def scoringWithinWindow(
       scoring: ScoringFunction,
@@ -111,13 +111,13 @@ object OptimisationObjective {
     candleWindowViolation(candidate, candleCount, otherIndicators).fold(scoring) { violation =>
       new ScoringFunction {
         override val description: String                                                  = scoring.description
-        override def score(stats: List[OrderStats]): Double                               = 0.0
+        override def score(stats: List[OrderStats]): Double                               = ScoringFunction.lowestScore
         override def violations(stats: List[OrderStats]): List[ScoringFunction.Violation] = violation :: scoring.violations(stats)
       }
     }
 
   // The base is scored as any candidate is: the evaluator answers for it from these scores, so a base that the window cannot hold must
-  // score zero here as well.
+  // get the lowest score here as well.
   private def prepareBaseline[F[_]: Async](
       backtests: OptimisationBacktest[F],
       scoringFor: TestStrategy => ScoringFunction,

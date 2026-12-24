@@ -22,7 +22,7 @@ class WalkForwardRunnerSpec extends IOWordSpec:
     "test",
     base,
     Parameters.GA(2, 0, 0.0, 0.0, 0.0, shuffle = false),
-    ScoringFunction.Consistent(),
+    ScoringFunction.TStatistic(),
     target = OptimisationTarget.Indicator,
     candleCount = CandleCount.from(150).toOption.get
   )

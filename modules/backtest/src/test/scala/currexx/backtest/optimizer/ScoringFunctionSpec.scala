@@ -134,39 +134,36 @@ class ScoringFunctionSpec extends AnyWordSpec with Matchers {
       Some(DataWindow(start, Instant.parse("2025-04-30T23:00:00Z")))
     )
 
-  List(
-    ("Robust", ScoringFunction.Robust(), ScoringFunction.Robust(ScoringFunction.Robust.Config(minTradesPerMonth = 10))),
-    ("Consistent", ScoringFunction.Consistent(), ScoringFunction.Consistent(ScoringFunction.Consistent.Config(minTradesPerMonth = 10)))
-  ).foreach { case (name, fullConfidence, halfConfidence) =>
-    s"ScoringFunction.$name ratio boundaries" should
-      List("full" -> fullConfidence, "half" -> halfConfidence).foreach { case (confidence, scoring) =>
-        s"approach zero downside continuously at $confidence sample confidence without rewarding a tiny loss" in {
-          val zero       = fourMonthStats(BigDecimal(0))
-          val gain       = fourMonthStats(BigDecimal("0.01"))
-          val losses     = List("-0.01", "-0.0001", "-0.000001").map(value => fourMonthStats(BigDecimal(value)))
-          val zeroScore  = scoring.score(List(zero))
-          val gainScore  = scoring.score(List(gain))
-          val lossScores = losses.map(stats => scoring.score(List(stats)))
-
-          zero.sortinoRatio mustBe RiskRatio.ZeroDeviation
-          losses.foreach(_.sortinoRatio mustBe a[RiskRatio.Defined])
-          losses.head.totalProfit must be < gain.totalProfit
-          (lossScores :+ zeroScore :+ gainScore).foreach { score =>
-            score.isFinite mustBe true
-            score must be > 0.0
-            score must be <= 3.0
-          }
-          lossScores mustBe lossScores.sorted
-          lossScores.foreach(_ must be < zeroScore)
-          gainScore must be >= zeroScore
-          (zeroScore - lossScores.last) must be < 0.000001
-          // Changing the sign of this tiny month must not change acceptance or introduce another penalty.
-          losses.foreach(stats => scoring.violations(List(stats)) mustBe scoring.violations(List(gain)))
-        }
-      }
-  }
-
   "ScoringFunction.Robust" should {
+    List(
+      "full" -> ScoringFunction.Robust(),
+      "half" -> ScoringFunction.Robust(ScoringFunction.Robust.Config(minTradesPerMonth = 10))
+    ).foreach { case (confidence, scoring) =>
+      s"approach zero downside continuously at $confidence sample confidence without rewarding a tiny loss" in {
+        val zero       = fourMonthStats(BigDecimal(0))
+        val gain       = fourMonthStats(BigDecimal("0.01"))
+        val losses     = List("-0.01", "-0.0001", "-0.000001").map(value => fourMonthStats(BigDecimal(value)))
+        val zeroScore  = scoring.score(List(zero))
+        val gainScore  = scoring.score(List(gain))
+        val lossScores = losses.map(stats => scoring.score(List(stats)))
+
+        zero.sortinoRatio mustBe RiskRatio.ZeroDeviation
+        losses.foreach(_.sortinoRatio mustBe a[RiskRatio.Defined])
+        losses.head.totalProfit must be < gain.totalProfit
+        (lossScores :+ zeroScore :+ gainScore).foreach { score =>
+          score.isFinite mustBe true
+          score must be > 0.0
+          score must be <= 3.0
+        }
+        lossScores mustBe lossScores.sorted
+        lossScores.foreach(_ must be < zeroScore)
+        gainScore must be >= zeroScore
+        (zeroScore - lossScores.last) must be < 0.000001
+        // Changing the sign of this tiny month must not change acceptance or introduce another penalty.
+        losses.foreach(stats => scoring.violations(List(stats)) mustBe scoring.violations(List(gain)))
+      }
+    }
+
     "return zero for no datasets" in {
       ScoringFunction.Robust().score(Nil) mustBe 0.0
     }
@@ -349,35 +346,94 @@ class ScoringFunctionSpec extends AnyWordSpec with Matchers {
     }
   }
 
-  "ScoringFunction.Consistent" should {
-    // One a month, which the fixtures below meet by trading once a month, so the sample-size and period-count ramps
-    // stay out of the way and whichever consistency constraint a case is about is the only thing moving the score.
-    // Cases that widen the window past the months traded have to trade denser than this to keep that true, since the
-    // added months raise the floor.
-    val permissive = ScoringFunction.Consistent.Config(
-      minTradesPerMonth = 1,
-      minMonthsCovered = 1,
-      minProfitableDatasetRatio = 1.0,
-      maxDrawdownPercent = 100.0
-    )
+  "ScoringFunction.TStatistic" should {
+    // The fixtures trade once a month in every pair, so at this rate the number of trades does not lower a score
+    val scoring = ScoringFunction.TStatistic(minTradesPerMonth = 1)
+
+    def monthly(profits: Int*): OrderStats = statsFor(pairs.head, profits.map(BigDecimal(_)).toList)
 
     "return zero for no datasets" in {
-      ScoringFunction.Consistent().score(Nil) mustBe 0.0
+      scoring.score(Nil) mustBe 0.0
     }
 
-    "assign positive fitness to a candidate that earns steadily" in {
-      val stats = pairs.map(pair => statsFor(pair, List.fill(50)(BigDecimal(10))))
+    "divide the average month of all pairs together by its standard error" in {
+      val first  = statsFor(pairs(0), List[BigDecimal](30, -15, 25, 0))
+      val second = statsFor(pairs(1), List[BigDecimal](-20, 10, -5, 3))
 
-      ScoringFunction.Consistent().score(stats) must be > 0.0
+      // Together the months made 10, -5, 20 and 3: 7 on average, with a standard error of 5.3072
+      scoring.score(List(first, second)) mustBe 1.319
     }
 
-    "withhold Sortino credit when only one period was measured" in {
-      val stats = statsFor(pairs.head, List.fill(10)(BigDecimal(10)), spacing = 1.hour)
+    "score a loss below zero, and a steady loss below an uneven one" in {
+      val uneven = scoring.score(List(monthly(20, -30, 10, -20)))
+      val steady = scoring.score(List(monthly(-10, -5, -8, 3)))
 
-      stats.sortinoRatio mustBe RiskRatio.InsufficientData
-      // Median return contributes 0.354545; period profit factor, recovery and edge contribute 0.6 + 0.6 + 0.45.
-      // The unmeasurable Sortino contributes nothing, unlike a measured series without losing periods.
-      ScoringFunction.Consistent(permissive).score(List(stats)) mustBe 2.0045454545 +- 0.000000001
+      uneven must be < 0.0
+      steady must be < uneven
+    }
+
+    "prefer the steadier of two candidates that earned the same total" in {
+      scoring.score(List(monthly(20, 30, 10, 20, 15, 25))) must be > scoring.score(List(monthly(-20, -20, 160, -20, 40, -20)))
+    }
+
+    "limit what similar months are worth" in {
+      scoring.score(List(monthly(100, 101, 100, 99))) mustBe 3.0
+      scoring.score(List(monthly(-100, -101, -100, -99))) mustBe ScoringFunction.lowestScore
+    }
+
+    "reduce a profit made with too few trades in proportion, but not a loss" in {
+      val profit = List(monthly(10, -5, 20, 3))
+      val loss   = List(monthly(-10, 5, -20, -3))
+      val dense  = ScoringFunction.TStatistic(minTradesPerMonth = 4)
+
+      dense.score(profit) mustBe scoring.score(profit) / 4 +- 0.0001
+      dense.score(loss) mustBe scoring.score(loss)
+    }
+
+    "count the months that the data covered but the candidate sat out" in {
+      val profits    = List[BigDecimal](40, -10, 50, -20, 40, 30)
+      val sixMonths  = statsFor(pairs.head, profits)
+      val satOutEnds = statsFor(pairs.head, profits, dataWindow = fullYear)
+
+      satOutEnds.profitByMonth must have size 12
+      // It made half of the trades asked for as well, which halves its score. The idle months lower it further
+      scoring.score(List(satOutEnds)) * 2 must be < scoring.score(List(sixMonths))
+    }
+
+    "rank calendar equity gains before a trade closes rather than attributing all profit to its closing month" in {
+      def path(february: String) = statsMarkedAt(
+        List("2025-01-31T23:00:00Z" -> "1.01", "2025-02-28T23:00:00Z" -> february, "2025-03-31T23:00:00Z" -> "1.03")
+      )
+      val steady  = path("1.021")
+      val stalled = path("1.01")
+
+      stalled.completedTrades mustBe steady.completedTrades
+      steady.profitByMonth mustBe Map("2025-01" -> BigDecimal(100), "2025-02" -> BigDecimal(110), "2025-03" -> BigDecimal(90))
+      stalled.profitByMonth mustBe Map("2025-01" -> BigDecimal(100), "2025-02" -> BigDecimal(0), "2025-03" -> BigDecimal(200))
+      scoring.score(List(steady)) must be > scoring.score(List(stalled))
+    }
+
+    "rule out a candidate with invalid orders" in {
+      val stats = statsFor(pairs.head, List[BigDecimal](10, -5, 20, 3), invalidOrderCount = 1)
+
+      scoring.score(List(stats)) mustBe ScoringFunction.lowestScore
+      scoring.violations(List(stats)).map(_.constraint) mustBe List("invalid order count")
+    }
+
+    "rule out a candidate that never traded, which at zero would beat every losing one" in {
+      val idle = pairs.map(pair => statsFor(pair, Nil, dataWindow = fullYear))
+
+      scoring.score(idle) mustBe ScoringFunction.lowestScore
+      scoring.violations(idle).map(_.constraint) mustBe List("closed trades", "net profit")
+    }
+
+    "judge a candidate by the pair it traded when another pair stayed idle" in {
+      val window = Some(DataWindow(start, Instant.parse("2025-04-30T23:00:00Z")))
+      val traded = statsFor(pairs(0), List[BigDecimal](10, -5, 20, 3), dataWindow = window)
+      val idle   = statsFor(pairs(1), Nil, dataWindow = window)
+
+      // The idle pair doubles the number of trades asked for, which halves the score
+      scoring.score(List(traded, idle)) mustBe scoring.score(List(traded)) / 2 +- 0.0001
     }
 
     // Every fixture trades once per pair-month, below the configured rate of two. Changing the run length and
@@ -388,257 +444,29 @@ class ScoringFunctionSpec extends AnyWordSpec with Matchers {
       ("triple the trade floor when the corpus grows to three pairs", 6, 3, ">= 36 (2 per pair-month over 6 months x 3 pairs)")
     ).foreach { case (description, months, pairCount, expected) =>
       description in {
-        val scoring = ScoringFunction.Consistent(permissive.copy(minTradesPerMonth = 2))
-        val stats   = pairs.take(pairCount).map(pair => statsFor(pair, List.fill(months)(BigDecimal(40))))
+        val stats = pairs.take(pairCount).map(pair => statsFor(pair, List.fill(months)(BigDecimal(40))))
 
-        scoring.violations(stats).find(_.constraint == "closed trades").map(_.required) mustBe Some(expected)
+        ScoringFunction.TStatistic(minTradesPerMonth = 2).violations(stats).map(v => v.constraint -> v.required) mustBe
+          List("closed trades" -> expected)
       }
     }
 
-    "reject a candidate whose one profitable period pays for several losing ones" in {
-      // Eleven months losing 10 each and a twelfth making 500: net profit of 390 across the year, a profit factor
-      // above 4, and every pooled figure Robust reads looks healthy. Judged period by period it is one win against
-      // eleven losses, which is the shape this scoring function exists to refuse. The median period is what refuses it —
-      // concentration only discounts, so a single winning month cannot be disqualifying on its own.
-      val compensated = List(statsFor(pairs.head, List.fill(11)(BigDecimal(-10)) :+ BigDecimal(500)))
-      val steady      = List(statsFor(pairs.head, List.fill(12)(BigDecimal(30))))
-
-      ScoringFunction.Robust(permissiveConfig).score(compensated) must be > 0.0
-      ScoringFunction.Consistent(permissive).score(compensated) mustBe 0.0
-      ScoringFunction.Consistent(permissive).score(steady) must be > 0.0
-    }
-
-    "prefer the steadier of two candidates that earned the same total" in {
-      // Both net 240 over twelve months. The lumpy one makes it in three months and gives some back in nine.
-      val steady = List(statsFor(pairs.head, List.fill(12)(BigDecimal(20))))
-      val lumpy  = List(statsFor(pairs.head, List.fill(9)(BigDecimal(-20)) ::: List.fill(3)(BigDecimal(140))))
-
-      val scoring = ScoringFunction.Consistent(permissive)
-      scoring.score(steady) must be > scoring.score(lumpy)
-    }
-
-    "rank calendar equity gains before a trade closes rather than attributing all profit to its closing month" in {
-      val steady = statsMarkedAt(
-        List(
-          "2025-01-31T23:00:00Z" -> "1.01",
-          "2025-02-28T23:00:00Z" -> "1.02",
-          "2025-03-31T23:00:00Z" -> "1.03"
-        )
-      )
-      val stalled = statsMarkedAt(
-        List(
-          "2025-01-31T23:00:00Z" -> "1.01",
-          "2025-02-28T23:00:00Z" -> "1.01",
-          "2025-03-31T23:00:00Z" -> "1.03"
-        )
-      )
-      val scoring = ScoringFunction.Consistent(permissive.copy(minProfitablePeriodRatio = 0.9))
-
-      stalled.completedTrades mustBe steady.completedTrades
-      stalled.totalProfit mustBe steady.totalProfit
-      stalled.maxDrawdown mustBe steady.maxDrawdown
-      steady.profitByMonth mustBe Map("2025-01" -> BigDecimal(100), "2025-02" -> BigDecimal(100), "2025-03" -> BigDecimal(100))
-      stalled.profitByMonth mustBe Map("2025-01" -> BigDecimal(100), "2025-02" -> BigDecimal(0), "2025-03" -> BigDecimal(200))
-      scoring.score(List(steady)) must be > scoring.score(List(stalled))
-      scoring.violations(List(steady)).map(_.constraint) must not contain "profitable pair-months"
-      scoring.violations(List(stalled)).map(_.constraint) must contain("profitable pair-months")
-    }
-
-    "disqualify a candidate whose typical period loses money" in {
-      // Seven losing months against five winners that more than pay for them: the total is positive but the median
-      // period is not, so there is no edge here to have found.
-      val stats = List(statsFor(pairs.head, List.fill(7)(BigDecimal(-10)) ::: List.fill(5)(BigDecimal(50))))
-
-      ScoringFunction.Consistent(permissive).score(stats) mustBe 0.0
-      ScoringFunction.Consistent(permissive).violations(stats).map(_.constraint) must contain("median period profit")
-    }
-
-    "penalise profit concentrated in a single period" in {
-      // Nine profitable months out of twelve either way, so the profitable-period ratio and the median are identical;
-      // the only difference is how much of the winnings the best month accounts for. It discounts and never disqualifies:
-      // total concentration costs half the score, not all of it.
-      val spread       = List(statsFor(pairs.head, List.fill(3)(BigDecimal(-5)) ::: List.fill(9)(BigDecimal(40))))
-      val concentrated = List(statsFor(pairs.head, List.fill(3)(BigDecimal(-5)) ::: (List.fill(8)(BigDecimal(5)) :+ BigDecimal(320))))
-      val scoring      = ScoringFunction.Consistent(permissive)
-
-      scoring.score(concentrated) must be > 0.0
-      scoring.score(concentrated) must be < scoring.score(spread)
-      scoring.violations(concentrated).map(_.constraint) must contain("most concentrated pair's best month")
-    }
-
-    "discount rather than annihilate a candidate carried by one period in one pair" in {
-      // The shape that made every promoted strategy score exactly zero. A pair with one winning period has a share of
-      // 1.0 and no way to do better, so zeroing there wiped the whole fold on the strength of one pair out of six — and
-      // through the product over folds, the whole run.
-      val scoring  = ScoringFunction.Consistent(permissive)
-      val steady   = pairs.take(2).map(pair => statsFor(pair, List.fill(6)(BigDecimal(40))))
-      val oneMonth =
-        statsFor(pairs(2), List(BigDecimal(-1), BigDecimal(-1), BigDecimal(30), BigDecimal(-1), BigDecimal(-1), BigDecimal(-1)))
-
-      scoring.score(steady :+ oneMonth) must be > 0.0
-      scoring.violations(steady :+ oneMonth).map(_.constraint) must contain("most concentrated pair's best month")
-    }
-
-    "scale the concentration limit to the periods there were" in {
-      // The same 0.75 share of the winnings in the best period. Over twelve months that is one month carrying the pair;
-      // over three it is barely worse than the 0.333 an even split forces, and a limit calibrated on a year would reject
-      // every candidate a three-month fold could produce.
-      val scoring      = ScoringFunction.Consistent(permissive)
-      val threeMonths  = List(statsFor(pairs.head, List(BigDecimal(10), BigDecimal(30), BigDecimal(-1))))
-      val twelveMonths = List(statsFor(pairs.head, List.fill(5)(BigDecimal(-2)) ::: (List.fill(6)(BigDecimal(20)) :+ BigDecimal(360))))
-
-      scoring.violations(threeMonths).map(_.constraint) must not contain "most concentrated pair's best month"
-      scoring.violations(twelveMonths).map(_.constraint) must contain("most concentrated pair's best month")
-    }
-
-    "count the periods a candidate traded through, not the ones it traded in" in {
-      // Identical trades and identical profit. One spreads three wins across three consecutive months, the other
-      // across a year — so the second sat out nine months that the breakdown has to carry as zeros, or a candidate
-      // that trades in a burst reads as perfectly consistent.
-      val scoring    = ScoringFunction.Consistent(permissive)
-      val continuous = List(statsFor(pairs.head, List.fill(3)(BigDecimal(30))))
-      val sporadic   = List(statsFor(pairs.head, List.fill(3)(BigDecimal(30)), spacing = 160.days))
-
-      scoring.score(sporadic) must be < scoring.score(continuous)
-      scoring.violations(sporadic).map(_.constraint) must contain("profitable pair-months")
-    }
-
-    "count the months at either end that the data covered but the candidate sat out" in {
-      // Six winning months and nothing else either way. The first was given exactly those six months; the second was
-      // given a full year and opened nothing in the six months at the ends of it. Reading the months off the trades
-      // makes the two indistinguishable, and avoiding an unfavourable stretch of a fixed sample is one of the cheapest
-      // things for a search to fit.
-      val scoring    = ScoringFunction.Consistent(permissive)
-      val sixMonths  = List(statsFor(pairs.head, List.fill(6)(BigDecimal(40))))
-      val satOutEnds = List(statsFor(pairs.head, List.fill(6)(BigDecimal(40)), dataWindow = fullYear))
-
-      scoring.violations(sixMonths).map(_.constraint) must not contain "profitable pair-months"
-      scoring.violations(satOutEnds).map(_.constraint) must contain("profitable pair-months")
-      scoring.score(satOutEnds) must be < scoring.score(sixMonths)
-    }
-
-    "measure downside across the months the data covered, not only the months it traded" in {
-      // A losing month and seven winners, and a window that adds four flat ones. There has to be a losing month for
-      // there to be any downside to measure — with none, the ratio is credited rather than computed and four more
-      // zeros change nothing about it.
-      //
-      // Everything else is held equal: the pooled figures are identical, the median is too because the four zeros land
-      // below it, the concentration share and pair-month profit factor are unchanged, and the profitable-month ratio is
-      // configured out of the way. So the only axis left to separate these is the risk-adjusted one. Both scoring
-      // functions and the reported Sortino must account for the four flat months in the same way.
-      //
-      // Two trades a month rather than one, so that the four months the window adds cannot take the sample-size ramp
-      // down with them: at one a month the ramp would fall in the same direction as the axis under test and the
-      // assertion would hold without the Sortino difference contributing anything.
-      val trades    = List.fill(2)(BigDecimal(-10)) ::: List.fill(14)(BigDecimal(40))
-      val scoring   = ScoringFunction.Consistent(permissive.copy(minProfitablePeriodRatio = 0.01))
-      val eightBusy = List(statsFor(pairs.head, trades, spacing = 16.days))
-      val fourIdle  = List(statsFor(pairs.head, trades, spacing = 16.days, dataWindow = fullYear))
-
-      eightBusy.head.profitByMonth must have size 8
-      fourIdle.head.profitByMonth must have size 12
-      fourIdle.head.sortinoRatio.toOption.get mustBe eightBusy.head.sortinoRatio.toOption.get * math.sqrt(8.0 / 12.0) +- 0.0001
-      scoring.score(fourIdle) must be < scoring.score(eightBusy)
-      ScoringFunction.Robust(permissiveConfig).score(fourIdle) must be < ScoringFunction.Robust(permissiveConfig).score(eightBusy)
-    }
-
-    "count a position liquidated after the data ran out in the month it was liquidated" in {
-      // A position still open at the end is closed at a mark stamped one interval past the final bar, so a run whose
-      // last bar is the last hour of a month realises that profit in the next one — which is what every hourly dataset
-      // ending at 23:00 on the last of the month does. Bounding the months by the window alone drops that trade from the
-      // evidence while totalProfit keeps counting it, so the two disagree about what the run earned.
-      val window  = Some(DataWindow(start, Instant.parse("2025-03-31T23:00:00Z")))
-      val scoring = ScoringFunction.Consistent(permissive.copy(minProfitablePeriodRatio = 0.9))
-      val winners = List(
-        BigDecimal(40) -> Instant.parse("2025-01-15T00:00:00Z"),
-        BigDecimal(40) -> Instant.parse("2025-02-15T00:00:00Z"),
-        BigDecimal(40) -> Instant.parse("2025-03-15T00:00:00Z")
-      )
-      val closedInside  = List(statsClosingAt(pairs.head, winners, window))
-      val liquidatedOut =
-        List(statsClosingAt(pairs.head, winners :+ (BigDecimal(-30) -> Instant.parse("2025-04-01T00:01:40Z")), window))
-
-      scoring.violations(closedInside).map(_.constraint) must not contain "profitable pair-months"
-      scoring.violations(liquidatedOut).map(_.constraint) must contain("profitable pair-months")
-    }
-
     "bill the trade floor for the months of data, not the month a final position spilled into" in {
-      // The other half of the case above. The profit series has to span April, because that is where the liquidated
-      // position realised its loss; the trade floor must not, or three months of data are billed for a fourth month's
-      // trades. The second assertion is the one that matters: it pins that "months covered" still reads the union, so the
-      // two month counts cannot later be collapsed back into one.
-      val window  = Some(DataWindow(start, Instant.parse("2025-03-31T23:00:00Z")))
-      val scoring = ScoringFunction.Consistent(permissive.copy(minTradesPerMonth = 10, minMonthsCovered = 20))
-      val trades  = List(
+      val window = Some(DataWindow(start, Instant.parse("2025-03-31T23:00:00Z")))
+      val trades = List(
         BigDecimal(40)  -> Instant.parse("2025-01-15T00:00:00Z"),
         BigDecimal(40)  -> Instant.parse("2025-02-15T00:00:00Z"),
-        BigDecimal(40)  -> Instant.parse("2025-03-15T00:00:00Z"),
         BigDecimal(-30) -> Instant.parse("2025-04-01T00:01:40Z")
       )
-      val stats = List(statsClosingAt(pairs.head, trades, window))
+      val stats = statsClosingAt(pairs.head, trades, window)
 
-      scoring.violations(stats).find(_.constraint == "closed trades").map(_.required) mustBe
-        Some(">= 30 (10 per pair-month over 3 months x 1 pairs)")
-      scoring.violations(stats).find(_.constraint == "months covered").map(_.actual) mustBe Some("4 months")
+      stats.profitByMonth must have size 4
+      scoring.violations(List(stats)) mustBe empty
     }
 
-    "merge a part-period remainder into the last full period rather than scoring it as a period" in {
-      // Thirteen months at three months to the period leaves one month over. Standing alone that month is a period
-      // holding a third of the profit a period is measured against, and here it is also the only losing month: as its
-      // own period it makes one period in five a loser, while merged into the period before it leaves every period
-      // profitable, which is what a single bad month inside a good quarter actually is. Coverage is the other half of
-      // it — five periods of three months would be reported as fifteen months of data that do not exist.
-      val scoring  = ScoringFunction.Consistent(permissive.copy(periodMonths = 3, minMonthsCovered = 20, minProfitablePeriodRatio = 0.9))
-      val thirteen = List(statsFor(pairs.head, List.fill(12)(BigDecimal(40)) :+ BigDecimal(-100)))
-
-      scoring.violations(thirteen).map(_.constraint) must not contain "profitable pair-months"
-      scoring.violations(thirteen).find(_.constraint == "months covered").map(_.actual) mustBe Some("13 months")
-    }
-
-    "not let one pair's good month pay for another pair's bad month" in {
-      // Pooled, every month of the year made 10 and the record is spotless. Pair by pair, half of the twenty-four
-      // pair-months lost money: one pair earned steadily and the other bled steadily, and pooling before splitting into
-      // months is what hides it. The dataset constraint does not catch this, because it only asks whether each pair's
-      // year was profitable overall, which is a much weaker question. The bleeding pair never won a month, so it has no
-      // concentration to report — an absence of winnings is not a concentrated one.
-      val scoring    = ScoringFunction.Consistent(permissive.copy(minProfitableDatasetRatio = 0.5))
-      val offsetting = List(
-        statsFor(pairs(0), List.fill(12)(BigDecimal(50))),
-        statsFor(pairs(1), List.fill(12)(BigDecimal(-40)))
-      )
-      val bothSteady = List(
-        statsFor(pairs(0), List.fill(12)(BigDecimal(50))),
-        statsFor(pairs(1), List.fill(12)(BigDecimal(10)))
-      )
-
-      scoring.score(offsetting) must be > 0.0
-      scoring.score(offsetting) must be < scoring.score(bothSteady)
-      scoring.violations(offsetting).map(_.constraint) must contain("profitable pair-months")
-      scoring.violations(offsetting).map(_.constraint) must not contain "most concentrated pair's best month"
-      scoring.violations(bothSteady).map(_.constraint) must not contain "profitable pair-months"
-    }
-
-    "penalise winning periods that only just outweigh the losing ones" in {
-      val scoring = ScoringFunction.Consistent(permissive)
-      val narrow  = List(statsFor(pairs.head, List.fill(5)(BigDecimal(-20)) ::: List.fill(7)(BigDecimal(16))))
-      val wide    = List(statsFor(pairs.head, List.fill(5)(BigDecimal(-20)) ::: List.fill(7)(BigDecimal(60))))
-
-      scoring.score(narrow) must be > 0.0
-      scoring.score(narrow) must be < scoring.score(wide)
-      scoring.violations(narrow).map(_.constraint) must contain("pair-month profit factor")
-    }
-
-    "still apply every pooled constraint Robust applies" in {
-      val scoring = ScoringFunction.Consistent(permissive.copy(maxDrawdownPercent = 15.0))
-      val stats   = List(
-        statsFor(pairs.head, List(BigDecimal(100), BigDecimal(-300), BigDecimal(400)), initialBalance = BigDecimal(1000))
-      )
-
-      scoring.violations(stats).map(_.constraint) must contain("max drawdown")
-    }
-
-    "report an empty result set" in {
-      ScoringFunction.Consistent().violations(Nil).map(_.constraint) mustBe List("dataset count")
+    "report a loss and an empty result set" in {
+      scoring.violations(List(monthly(-10, 5, -20, -3))).map(_.constraint) mustBe List("net profit")
+      scoring.violations(Nil).map(_.constraint) mustBe List("dataset count")
     }
   }
 

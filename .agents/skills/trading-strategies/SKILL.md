@@ -288,9 +288,10 @@ boundary in the wrong units is a detector that never fires — CMF against a thr
 
 ### Know what a good result looks like before you start
 
-`ScoringFunction.Consistent.Config` is this repo's own written-down acceptance bar. It is not part of
-the manual loop, but it is the list of thresholds the catalogue was built against, and it is worth
-checking a candidate against:
+The optimiser ranks candidates by the t-statistic of monthly profit after costs, averaged over four-month
+folds. The long-history test takes one t over all of its months and asks for at least 2, which is only
+about 0.6 on the optimiser's scale. Until 2026-12-24 the optimiser used the limits below, and the catalogue
+was built against them. The code no longer checks them, but breaking several is a warning sign:
 
 - profit factor ≥ 1.2, and pair-month profit factor ≥ 1.3
 - more than 55% of pair-months profitable, and at least two thirds of the six pairs profitable

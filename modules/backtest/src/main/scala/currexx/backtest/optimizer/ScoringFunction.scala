@@ -1,7 +1,7 @@
 package currexx.backtest.optimizer
 
 import currexx.backtest.{OrderStats, RiskRatio}
-import currexx.backtest.syntax.*
+import currexx.backtest.longhistory.LongHistoryTest.{profitByMonth, tStatistic}
 import currexx.backtest.types.{GreaterThanOne, PositiveUnitInterval}
 import currexx.backtest.types.given
 import eu.timepit.refined.types.numeric.{PosDouble, PosInt}
@@ -17,17 +17,20 @@ trait ScoringFunction:
   /** Stable report label. Custom scorers with configuration should override this to include their settings. */
   def description: String = getClass.getName
 
+  /** Higher is better. A candidate that has to be ruled out scores [[ScoringFunction.lowestScore]], and none scores below it. */
   def score(stats: List[OrderStats]): Double
 
   /** Re-checks a result against the thresholds it was scored against, as pass or fail.
     *
-    * Scoring ramps rather than gates so selection has a gradient to climb, which makes it a poor acceptance test: a candidate breaching
-    * every threshold still scores above zero and still wins a round that turned up nothing better.
+    * A score is a poor acceptance test: a candidate that misses a threshold is only marked down for it, so it can still score above zero
+    * and win a round that turned up nothing better.
     */
   def violations(stats: List[OrderStats]): List[ScoringFunction.Violation]
 
 object ScoringFunction {
-  val scoringVersion: Int = 2
+  val scoringVersion: Int = 3
+
+  val lowestScore: Double = -3.0
 
   // Bound each component so one lucky metric cannot outweigh every balanced candidate.
   private val maxComponentScore = 3.0
@@ -99,7 +102,7 @@ object ScoringFunction {
       }
 
     private def quality(portfolio: OrderStats, dataMonths: Int, datasetCount: Int, config: Config): Double = {
-      val confidence       = sampleConfidence(portfolio, config.minTradesPerMonth, dataMonths, datasetCount)
+      val confidence       = sampleConfidence(portfolio.total, config.minTradesPerMonth, dataMonths, datasetCount)
       val netReturn        = (portfolio.totalProfit / portfolio.initialBalance).toDouble
       val recovery         = ratioScore(portfolio.recoveryFactor.map(_.toDouble), config.targetRecoveryFactor.value, confidence)
       val sortino          = ratioScore(portfolio.sortinoRatio, config.targetSortinoRatio.value, confidence)
@@ -134,7 +137,7 @@ object ScoringFunction {
           "closed trades",
           portfolio.total.toString,
           tradeFloorDescription(config.minTradesPerMonth, dataMonths, datasetCount),
-          sampleConfidence(portfolio, config.minTradesPerMonth, dataMonths, datasetCount)
+          sampleConfidence(portfolio.total, config.minTradesPerMonth, dataMonths, datasetCount)
         ),
         Constraint(
           "net profit",
@@ -177,298 +180,48 @@ object ScoringFunction {
 
   }
 
-  object Consistent {
-    final case class Config(
-        // Per pair per month, multiplied up by `tradeFloor` into the pooled total the run has to reach, so the threshold
-        // keeps its meaning however long the window and however many datasets the corpus holds. Five, because every
-        // constraint below reads the record a period at a time and the sign of a pair-month holding two trades is close
-        // to a coin flip; far above it the only candidates left are the ones trading often enough for costs to consume
-        // the edge, which is what maxCostToPreCostProfitRatio pulls against.
-        minTradesPerMonth: PosInt = 5,
-        // Calendar months per period. One: swept over 1..6 against every trade floor, monthly wins everywhere and
-        // three-month periods turn the rank correlation negative. It is the number of periods the counting statistics
-        // are made of, so fewer, denser samples lose more than they gain.
-        periodMonths: PosInt = 1,
-        // Months of data the run has to cover before its consistency has been measured at all, counted in months rather
-        // than periods so that it keeps its meaning when `periodMonths` changes.
-        minMonthsCovered: PosInt = 3,
-        minProfitableDatasetRatio: PositiveUnitInterval = 2.0 / 3.0,
-        // More than half the pair-months have to make money: the constraint that counts losing months instead of netting
-        // them off against the winners. Unvalidated — sweeping 0.3..0.65 moves the rank correlation by 0.02 — but it is
-        // the direct encoding of the requirement.
-        minProfitablePeriodRatio: PositiveUnitInterval = 0.55,
-        // Ceiling on how much of one pair's winnings may come from its single best period, over a full year of them;
-        // `singlePeriodProfitShareLimit` rescales it to the periods actually judged.
-        //
-        // Loose on purpose: tightening it costs predictive power (sweeping 0.25..1.0 raises the rank correlation from
-        // +0.46 to +0.59), because a trend follower earning in bursts is the nature of the edge and not evidence against
-        // it. Winners paying for losers is what the profitable-period ratio and the period profit factor measure; this is
-        // left to catch the pathological end, where one period is most of everything a pair ever made.
-        maxSinglePeriodProfitShare: PositiveUnitInterval = 0.7,
-        minPeriodProfitFactor: GreaterThanOne = 1.3,
-        targetPeriodProfitFactor: PosDouble = 2.0,
-        minProfitFactor: GreaterThanOne = 1.2,
-        maxDrawdownPercent: PosDouble = 15.0,
-        maxCostToPreCostProfitRatio: PosDouble = 0.4,
-        targetNetReturn: PosDouble = 0.1,
-        targetRecoveryFactor: PosDouble = 3.0,
-        targetSortinoRatio: PosDouble = 2.0,
-        targetExpectancyToLossRatio: PosDouble = 0.2
-    ) {
+  /** Scores a candidate with the statistic that the long-history test decides on: the average month divided by its standard error, for all
+    * pairs together and after costs. Uneven months lower it, and a loss scores below zero, so losing candidates can still be told apart.
+    *
+    * A candidate that made no trades gets the lowest score. At zero it would beat every losing one, and the search would settle on
+    * strategies that do nothing.
+    *
+    * @param minTradesPerMonth
+    *   per pair. A profit made with fewer trades scores proportionally less: a single winning trade already gives a t of 1
+    */
+  final case class TStatistic(minTradesPerMonth: PosInt = 5) extends ScoringFunction {
+    override def description: String = describe("TStatistic", this)
 
-      /** Divides the annual return target into the per-period target, annualises the risk ratio, and anchors the concentration limit.
-        * Derived rather than configured so that it cannot disagree with `periodMonths`.
-        */
-      val periodsPerYear: Double = 12.0 / periodMonths.value
-
-      /** `maxSinglePeriodProfitShare` rescaled from the year it was calibrated on to the `periods` actually being judged.
-        *
-        * The best period's share of a pair's winnings cannot fall below an even split, so a limit fixed at the annual value is a
-        * near-certain breach on a short window: over three periods the fairest possible split is already 0.333, and a pair with one winning
-        * period scores exactly 1.0 with no way to do better. Interpolating between the even split and 1.0 keeps the configured value at a
-        * full year of periods (0.700 at twelve monthly ones) and relaxes as periods run out: 0.754 at four, 0.782 at three, 1.000 at one,
-        * where a single period is by definition all of the winnings and there is nothing left to measure.
-        */
-      def singlePeriodProfitShareLimit(periods: Int): Double =
-        if (periods <= 1 || periodsPerYear <= 1.0) 1.0
-        else {
-          val evenSplit   = 1.0 / periods
-          val annualSplit = 1.0 / periodsPerYear
-          val slope       = (maxSinglePeriodProfitShare.value - annualSplit) / (1.0 - annualSplit)
-          math.max(evenSplit, evenSplit + slope * (1.0 - evenSplit))
-        }
-    }
-
-    /** One dataset's net equity change per period, including unrealized gains and losses and every flat calendar month it covered. */
-    final private case class Series(profits: List[BigDecimal]) {
-      val count: Int         = profits.size
-      private val gains      = profits.filter(_ > 0)
-      private val grossGain  = gains.sum
-      val median: BigDecimal = profits.median
-
-      /** The best period's share of what this dataset's winning periods made, or `None` when none of them won: there was nothing to divide
-        * up, so there is no concentration to measure, and a dataset that never won is already caught by net profit, expectancy, the
-        * profitable-pair-month ratio and the median.
-        */
-      val bestShare: Option[Double] = Option.when(grossGain > 0)((gains.max / grossGain).toDouble)
-    }
-
-    /** A candidate's record read at both the granularities that can hide compensation, because neither alone catches it.
-      *
-      * Pooling pairs before splitting into periods lets one pair's good March pay for another's bad March, so the counting statistics are
-      * taken across every pair-month separately. Concentration stays per dataset, where a share of the winnings still means "one period
-      * carried this pair"; the typical-period figure stays pooled, which is what a portfolio-level typical period is asking about.
-      */
-    final private case class Evidence(
-        perDataset: List[Series],
-        pooled: Series,
-        pooledBalance: BigDecimal,
-        monthsCovered: Int,
-        dataMonths: Int
-    ) {
-
-      /** How many datasets the pooled figures cover, which the trade floor needs so that widening the corpus cannot weaken it. */
-      val datasetCount: Int = perDataset.size
-
-      private val pairMonths: List[BigDecimal] = perDataset.flatMap(_.profits)
-      private val gain: BigDecimal             = pairMonths.filter(_ > 0).sum
-      private val loss: BigDecimal             = pairMonths.filter(_ < 0).map(_.abs).sum
-
-      /** Share of pair-months that made money. Every dataset contributes every period it covered, so a pair that was flat all year drags
-        * this down instead of being invisible.
-        */
-      val profitableRatio: Double = if (pairMonths.isEmpty) 0.0 else pairMonths.count(_ > 0).toDouble / pairMonths.size
-
-      /** What the winning pair-months made against what the losing ones cost. `None` when none lost, the same undefined-because-good case
-        * `OrderStats.profitFactor` reports.
-        */
-      val profitFactor: Option[BigDecimal] = Option.when(loss != 0)(gain / loss)
-
-      /** The most concentrated dataset's share, since a candidate carried by one period in one pair is the thing being flagged. `None` when
-        * no dataset had a winning period at all — those drop out rather than pinning the max at the worst possible value.
-        */
-      val worstBestShare: Option[Double] = perDataset.flatMap(_.bestShare).maxOption
-
-      val medianPeriodReturn: Double =
-        if (pooledBalance == 0) 0.0 else (pooled.median / pooledBalance).toDouble
-
-      /** The same return calculation used by reported risk ratios, annualized for the configured period length. */
-      def sortino(periodsPerYear: Double): RiskRatio =
-        OrderStats.riskRatios(pooled.profits, pooledBalance, periodsPerYear)._2
-    }
-
-    /** Scores candidates on how consistently they earn across the run rather than on what they earned over it.
-      *
-      * A pooled total is a sum: a candidate that lost for eight months and made it all back in the ninth can report the same net profit as
-      * one that earned steadily, and `scaled` floors at zero, so a losing period can only dilute a positive total and never count against
-      * it. That is the shape a search converges on when it is free to, and the shape that does not survive a different year. So the unit of
-      * evidence is the period a dataset covered: 30% median period return, 20% pair-month profit factor, 20% recovery factor, 15% Sortino
-      * over the calendar equity series, 15% expectancy over average loss.
-      *
-      * Constraints then attack compensation from each direction it comes from — too few profitable pair-months, too much of one pair's
-      * winnings in its best period, winning periods that do not outweigh losing ones — and a median period that loses money is
-      * disqualifying outright. Everything `Robust` checks is still checked, on the pooled portfolio.
-      */
-    def apply(config: Config = Config()): ScoringFunction =
-      new ScoringFunction {
-        override val description: String = describe("Consistent", config)
-
-        override def score(stats: List[OrderStats]): Double =
-          if (stats.isEmpty) 0.0
-          else {
-            val portfolio = OrderStats.combine(stats)
-            val evidence  = evidenceOf(stats, portfolio, config)
-            val discount  = constraints(portfolio, evidence, profitableRatio(stats), config).map(_.satisfaction).product
-            if (discount == 0.0) 0.0 else quality(portfolio, evidence, config) * discount
-          }
-
-        override def violations(stats: List[OrderStats]): List[Violation] =
-          if (stats.isEmpty) List(Violation("dataset count", "0", "at least 1"))
-          else {
-            val portfolio = OrderStats.combine(stats)
-            constraints(portfolio, evidenceOf(stats, portfolio, config), profitableRatio(stats), config).flatMap(_.violation)
-          }
+    override def score(stats: List[OrderStats]): Double =
+      if (stats.isEmpty) 0.0
+      else if (stats.exists(_.invalidOrderCount > 0) || stats.forall(_.total == 0)) lowestScore
+      else {
+        // A few similar months can give any value, so what one fold is worth is limited
+        val t = tStatistic(profitByMonth(stats.map(_.profitByMonth)).values).max(lowestScore).min(-lowestScore)
+        if (t > 0) t * confidence(stats) else t
       }
 
-    private def evidenceOf(stats: List[OrderStats], portfolio: OrderStats, config: Config): Evidence = {
-      // Coverage is counted in months off the ungrouped series, never as periods times period length: grouping merges a
-      // remainder into the last period, so multiplying back would overstate a run whose month count is not a whole
-      // number of periods.
-      val pooledMonths = monthlyProfits(portfolio)
-      Evidence(
-        perDataset = stats.map(dataset => Series(intoPeriods(monthlyProfits(dataset), config))),
-        pooled = Series(intoPeriods(pooledMonths, config)),
-        pooledBalance = portfolio.initialBalance,
-        monthsCovered = pooledMonths.size,
-        dataMonths = monthsOfData(portfolio)
-      )
-    }
+    override def violations(stats: List[OrderStats]): List[Violation] =
+      if (stats.isEmpty) List(Violation("dataset count", "0", "at least 1"))
+      else {
+        val invalidOrders = stats.map(_.invalidOrderCount).sum
+        val netProfit     = stats.map(_.totalProfit).sum
+        List(
+          Constraint("invalid order count", invalidOrders.toString, "0", if (invalidOrders > 0) 0.0 else 1.0),
+          Constraint(
+            "closed trades",
+            stats.map(_.total).sum.toString,
+            tradeFloorDescription(minTradesPerMonth, dataMonths(stats), stats.size),
+            confidence(stats)
+          ),
+          Constraint("net profit", netProfit.toString, "> 0", if (netProfit <= 0) 0.0 else 1.0)
+        ).flatMap(_.violation)
+      }
 
-    private def quality(portfolio: OrderStats, evidence: Evidence, config: Config): Double = {
-      val confidence         = sampleConfidence(portfolio, config.minTradesPerMonth, evidence.dataMonths, evidence.datasetCount)
-      val targetPeriodReturn = config.targetNetReturn.value / config.periodsPerYear
-      val periodProfitFactor = ratioScore(evidence.profitFactor.map(_.toDouble), config.targetPeriodProfitFactor.value, confidence)
-      val recovery           = ratioScore(portfolio.recoveryFactor.map(_.toDouble), config.targetRecoveryFactor.value, confidence)
-      val sortino            = ratioScore(evidence.sortino(config.periodsPerYear), config.targetSortinoRatio.value, confidence)
-      val expectancyToLoss   =
-        ratioScore(portfolio.expectancyToLossRatio.map(_.toDouble), config.targetExpectancyToLossRatio.value, confidence)
+    private def confidence(stats: List[OrderStats]): Double =
+      sampleConfidence(stats.map(_.total).sum, minTradesPerMonth, dataMonths(stats), stats.size)
 
-      (0.300 * scaled(evidence.medianPeriodReturn, targetPeriodReturn, maxScore = maxComponentScore)) +
-        (0.200 * periodProfitFactor) + (0.200 * recovery) + (0.150 * sortino) + (0.150 * expectancyToLoss)
-    }
-
-    private def profitableRatio(stats: List[OrderStats]): Double =
-      stats.count(_.totalProfit > 0).toDouble / stats.size
-
-    /** Groups a monthly series into periods of `periodMonths` from the start of the window, so every dataset's periods line up.
-      *
-      * A short remainder is merged into the last full period rather than standing as one of its own: a stub would be scored against a full
-      * period's return target and counted as a full period by anything measuring coverage — a weak period manufactured by arithmetic.
-      * Merging keeps every month's profit in the evidence, which dropping the remainder would not.
-      */
-    private def intoPeriods(months: List[BigDecimal], config: Config): List[BigDecimal] = {
-      val size   = config.periodMonths.value
-      val groups = months.grouped(size).toList
-      val merged =
-        if (groups.sizeIs > 1 && groups.last.sizeIs < size) groups.dropRight(2) :+ (groups(groups.size - 2) ++ groups.last)
-        else groups
-      merged.map(_.sum)
-    }
-
-    /** Net equity changes in calendar order. Accounting supplies all covered months, including the ones with no equity change. */
-    private def monthlyProfits(stats: OrderStats): List[BigDecimal] =
-      stats.profitByMonth.toList.sortBy(_._1).map(_._2)
-
-    private def constraints(portfolio: OrderStats, evidence: Evidence, profitableRatio: Double, config: Config): List[Constraint] = {
-      val costRatio  = if (portfolio.preCostProfit <= 0) BigDecimal(1) else portfolio.totalCosts / portfolio.preCostProfit
-      val shareLimit = config.singlePeriodProfitShareLimit(evidence.pooled.count)
-      List(
-        Constraint(
-          "invalid order count",
-          portfolio.invalidOrderCount.toString,
-          "0",
-          if (portfolio.invalidOrderCount > 0) 0.0 else 1.0
-        ),
-        Constraint(
-          "closed trades",
-          portfolio.total.toString,
-          tradeFloorDescription(config.minTradesPerMonth, evidence.dataMonths, evidence.datasetCount),
-          sampleConfidence(portfolio, config.minTradesPerMonth, evidence.dataMonths, evidence.datasetCount)
-        ),
-        // Equity coverage may extend past the data window when a final position is liquidated later.
-        Constraint(
-          "months covered",
-          s"${evidence.monthsCovered} months",
-          s">= ${config.minMonthsCovered.value} months",
-          rampUp(evidence.monthsCovered.toDouble, 0.0, config.minMonthsCovered.value.toDouble)
-        ),
-        Constraint(
-          "net profit",
-          portfolio.totalProfit.toString,
-          "> 0",
-          if (portfolio.totalProfit <= 0) 0.0 else 1.0
-        ),
-        Constraint(
-          "expectancy",
-          portfolio.expectancy.toString,
-          "> 0",
-          if (portfolio.expectancy <= 0) 0.0 else 1.0
-        ),
-        // Disqualifying rather than discounted, and on the same footing as a negative expectancy: a candidate whose
-        // typical period loses money has not found an edge, however well the total reads.
-        Constraint(
-          "median period profit",
-          evidence.pooled.median.toString,
-          "> 0",
-          if (evidence.pooled.median <= 0) 0.0 else 1.0
-        ),
-        Constraint(
-          "profitable pair-months",
-          f"${evidence.profitableRatio}%.3f",
-          f">= ${config.minProfitablePeriodRatio.value}%.3f",
-          rampUp(evidence.profitableRatio, 0.0, config.minProfitablePeriodRatio.value)
-        ),
-        Constraint(
-          "most concentrated pair's best month",
-          evidence.worstBestShare.fold("N/A")(share => f"$share%.3f"),
-          f"<= $shareLimit%.3f (${config.maxSinglePeriodProfitShare.value}%.3f scaled to ${evidence.pooled.count} periods)",
-          // Concentration is weak evidence, not a disqualification, so the hard limit sits above every attainable share:
-          // a share of 1.0 costs half the score rather than all of it. Zeroing here wiped whole folds, and through the
-          // product over folds, whole runs — a pair with one winning period has no way to score better than 1.0.
-          evidence.worstBestShare.fold(1.0)(share => rampDown(share, shareLimit, 2.0 - shareLimit))
-        ),
-        Constraint(
-          "pair-month profit factor",
-          evidence.profitFactor.fold("N/A")(_.toString),
-          s">= ${config.minPeriodProfitFactor.value}",
-          evidence.profitFactor.fold(1.0)(pf => rampUp(pf.toDouble, 1.0, config.minPeriodProfitFactor.value))
-        ),
-        Constraint(
-          "profit factor",
-          portfolio.profitFactor.fold("N/A")(_.toString),
-          s">= ${config.minProfitFactor.value}",
-          portfolio.profitFactor.fold(1.0)(pf => rampUp(pf.toDouble, 1.0, config.minProfitFactor.value))
-        ),
-        Constraint(
-          "max drawdown",
-          f"${portfolio.maxDrawdownPercent}%.2f%%",
-          f"<= ${config.maxDrawdownPercent.value}%.2f%%",
-          rampDown(portfolio.maxDrawdownPercent.toDouble, config.maxDrawdownPercent.value, config.maxDrawdownPercent.value * 2)
-        ),
-        Constraint(
-          "costs as a share of gross profit",
-          f"$costRatio%.3f",
-          f"<= ${config.maxCostToPreCostProfitRatio.value}%.3f",
-          rampDown(costRatio.toDouble, config.maxCostToPreCostProfitRatio.value, 1.0)
-        ),
-        Constraint(
-          "profitable datasets",
-          f"$profitableRatio%.3f",
-          f">= ${config.minProfitableDatasetRatio.value}%.3f",
-          rampUp(profitableRatio, 0.0, config.minProfitableDatasetRatio.value)
-        )
-      )
-    }
+    private def dataMonths(stats: List[OrderStats]): Int = stats.map(monthsOfData).max
   }
 
   /** Calendar months of market data the run was given, which is what the trade floor scales by: a run cannot be asked to trade through
@@ -496,8 +249,8 @@ object ScoringFunction {
   private def tradeFloor(minTradesPerMonth: PosInt, dataMonths: Int, datasetCount: Int): Double =
     minTradesPerMonth.value.toDouble * dataMonths * datasetCount
 
-  private def sampleConfidence(portfolio: OrderStats, minTradesPerMonth: PosInt, dataMonths: Int, datasetCount: Int): Double =
-    rampUp(portfolio.total.toDouble, 0.0, tradeFloor(minTradesPerMonth, dataMonths, datasetCount))
+  private def sampleConfidence(trades: Int, minTradesPerMonth: PosInt, dataMonths: Int, datasetCount: Int): Double =
+    rampUp(trades.toDouble, 0.0, tradeFloor(minTradesPerMonth, dataMonths, datasetCount))
 
   /** Quality is evaluated only after positive-performance gates pass. `None` means zero downside, so it earns the limit of the same curve
     * used for measured ratios. Applying confidence to both cases prevents a tiny loss from bypassing the sparse-sample discount.

@@ -82,11 +82,11 @@ object LongHistoryTest:
         }
   }
 
-  private def profitByMonth(pairs: List[Map[String, BigDecimal]]): Map[String, BigDecimal] =
+  private[backtest] def profitByMonth(pairs: List[Map[String, BigDecimal]]): Map[String, BigDecimal] =
     pairs.flatten.groupMapReduce(_._1)(_._2)(_ + _)
 
   /** The average month divided by its standard error, or 0 when every month is the same. */
-  private[longhistory] def tStatistic(months: Iterable[BigDecimal]): Double = {
+  private[backtest] def tStatistic(months: Iterable[BigDecimal]): Double = {
     val profits  = months.map(_.toDouble).toList
     val mean     = profits.sum / profits.size
     val variance = profits.map(profit => math.pow(profit - mean, 2)).sum / (profits.size - 1)

@@ -8,22 +8,22 @@ import org.scalatest.wordspec.AnyWordSpec
 class ScoringFunctionDescriptionSpec extends AnyWordSpec with Matchers {
   "Scoring descriptions" should {
     "record the scorer identity and every named configuration value" in {
-      val robustConfig     = ScoringFunction.Robust.Config(minTradesPerMonth = 7)
-      val consistentConfig = ScoringFunction.Consistent.Config(periodMonths = 2)
-      val scorers          = List(
+      val robustConfig = ScoringFunction.Robust.Config(minTradesPerMonth = 7)
+      val tStatistic   = ScoringFunction.TStatistic(minTradesPerMonth = 7)
+      val scorers      = List(
         ("Robust", robustConfig, ScoringFunction.Robust(robustConfig)),
-        ("Consistent", consistentConfig, ScoringFunction.Consistent(consistentConfig))
+        ("TStatistic", tStatistic, tStatistic)
       )
 
       scorers.foreach { case (name, config, scoring) =>
         scoring.description must startWith(s"$name(")
-        scoring.description must include("scoringVersion=2")
+        scoring.description must include("scoringVersion=3")
         config.productElementNames.zip(config.productIterator).foreach { case (key, value) =>
           scoring.description must include(s"$key=$value")
         }
       }
       ScoringFunction.Robust().description must not be ScoringFunction.Robust(robustConfig).description
-      ScoringFunction.Consistent().description must not be ScoringFunction.Consistent(consistentConfig).description
+      ScoringFunction.TStatistic().description must not be tStatistic.description
     }
 
     "remain compatible with custom scorers that do not supply a description" in {

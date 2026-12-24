@@ -19,7 +19,8 @@ enum SearchObjectiveConfig {
   ): Double = this match
     case Current                  => qualityScore
     case BaselineRelative(weight) =>
-      if (qualityScore <= 0) 0.0
+      // A loss is not made better or worse by how the baseline did
+      if (qualityScore <= 0) qualityScore
       else {
         val margin = policyConfig.minimumImprovement(baseline.netProfit, baseline.initialBalance.value, baseline.monthsCovered)
         qualityScore * (1 + weight.value * math.tanh(((candidateNet - baseline.netProfit) / margin).toDouble))

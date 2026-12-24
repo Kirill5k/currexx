@@ -12,16 +12,12 @@ object types {
     def from[K, V](value: Map[K, V]): Either[String, NonEmptyMap[K, V]] = refineV[NonEmpty](value)
   }
 
-  final case class FiniteNonNegative()
-  object FiniteNonNegative {
-    given Validate[Double, FiniteNonNegative] = Validate.fromPredicate(
-      value => value.isFinite && value >= 0,
-      value => s"$value must be finite and non-negative",
-      FiniteNonNegative()
-    )
+  final case class Finite()
+  object Finite {
+    given Validate[Double, Finite] = Validate.fromPredicate(_.isFinite, value => s"$value must be finite", Finite())
   }
-  type FiniteNonNegDouble = Double Refined FiniteNonNegative
-  object FiniteNonNegDouble extends RefinedTypeOps[FiniteNonNegDouble, Double]
+  type FiniteDouble = Double Refined Finite
+  object FiniteDouble extends RefinedTypeOps[FiniteDouble, Double]
 
   type PositiveUnitInterval = Double Refined Interval.OpenClosed[0.0, 1.0]
   object PositiveUnitInterval extends RefinedTypeOps[PositiveUnitInterval, Double]

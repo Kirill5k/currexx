@@ -30,9 +30,8 @@ class SearchObjectiveConfigSpec extends AnyWordSpec with Matchers {
       (score(BigDecimal("300.01")) - score(BigDecimal("299.99"))) must be < 0.01
     }
 
-    "preserve a disqualifying zero score even for large profit improvement" in {
-      score(1000000, 0) mustBe 0.0
-    }
+    "leave a score that is not above zero as it is, whatever the profit improvement" in
+      List(0.0, -0.4, ScoringFunction.lowestScore).foreach(quality => score(1000000, quality) mustBe quality)
 
     "use each fold's own capital and months for the margin" in {
       val shorter    = UpgradeFixtures.evidence(profits = List(100))

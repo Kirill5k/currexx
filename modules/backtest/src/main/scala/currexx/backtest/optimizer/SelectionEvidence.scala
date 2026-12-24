@@ -1,7 +1,7 @@
 package currexx.backtest.optimizer
 
 import currexx.backtest.{DataWindow, EquityCurve, OrderStats}
-import currexx.backtest.types.{FiniteNonNegDouble, NonEmptyMap}
+import currexx.backtest.types.{FiniteDouble, NonEmptyMap}
 import currexx.domain.market.CurrencyPair
 import currexx.backtest.TestStrategy
 import cats.syntax.traverse.*
@@ -20,7 +20,7 @@ final class SelectionEvidence private (
     val costs: NonNegBigDecimal,
     val maxDrawdownPercent: NonNegBigDecimal,
     val monthlyProfits: NonEmptyMap[YearMonth, BigDecimal],
-    val score: FiniteNonNegDouble,
+    val score: FiniteDouble,
     val violations: List[ScoringFunction.Violation],
     val closedTrades: NonNegInt,
     val forcedClosures: NonNegInt
@@ -72,7 +72,7 @@ object SelectionEvidence {
       paidCosts     <- NonNegBigDecimal.from(costs).left.map(invalid("selection costs"))
       drawdown      <- NonNegBigDecimal.from(maxDrawdownPercent).left.map(invalid("selection drawdown"))
       months        <- NonEmptyMap.from(monthlyProfits).left.map(invalid("selection months"))
-      absoluteScore <- FiniteNonNegDouble.from(score).left.map(invalid("absolute selection score"))
+      absoluteScore <- FiniteDouble.from(score).left.map(invalid("absolute selection score"))
       trades        <- NonNegInt.from(closedTrades).left.map(invalid("closed trade count"))
       closures      <- NonNegInt.from(forcedClosures).left.map(invalid("forced closure count"))
       _             <- check(coverage.values.forall(c => !c.dataWindow.to.isBefore(c.dataWindow.from)), "Reversed selection coverage")

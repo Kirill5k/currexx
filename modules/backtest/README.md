@@ -111,7 +111,8 @@ trading the same pairs would see.
 same trades, at the same sizes, on every pair of the section. That account's net
 is the pooled `net`, so it has no column of its own. `StrategyAnalyser` prints the
 same figure under `one account`. It comes from `OrderStats.combineAsAccount`;
-scoring, selection and upgrade thresholds still use the pooled `OrderStats.combine`.
+upgrade thresholds use the pooled `OrderStats.combine`, and the search score does not
+depend on the balance.
 
 The batch section with all the searched years reads one continuous series per pair. The
 candle window stays filled and an open position is carried from one export to the next.
@@ -184,6 +185,20 @@ as selection failures rather than incomplete diagnostics.
 
 ## Fitness and candidate identity
 
+The score of a fold is the t-statistic of its months: the average monthly profit of all
+pairs together, after costs, divided by its standard error (`ScoringFunction.TStatistic`).
+A fold counts for at most 3 and at least -3, because a few similar months can give any
+value. A positive score is reduced in proportion when there were fewer than 5 trades per
+pair and month. The fitness is the average over the folds, and a losing fold counts with
+its negative score. A fold without trades scores -3, because at 0 doing nothing would beat
+every losing strategy. A candidate that cannot be judged scores -3 as well, for example when
+it needs more candles than the round reads. Scores in reports with `scoringVersion=2` were
+made with other rules and cannot be compared.
+
+The long-history test uses the same formula, but over all of its months at once, which puts
+its t on another scale: a steady strategy that just reaches the 2 it asks for scores only
+about 0.6 here.
+
 Generation progress uses rotating search folds: one fold is excluded from each
 generation's selection score. Compare the separately labelled **all-fold fitness**
 across generations. Candidates lost from the final population can remain eligible
@@ -226,8 +241,8 @@ are not retained in the search cache.
 
 Fold measurements keep each fold's resets and terminal liquidations. They are
 not a replacement for a continuous multi-year portfolio backtest. Missing
-validation measurements and percentage changes from a zero baseline are shown
-as unavailable, not zero.
+validation measurements and percentage changes from a baseline of zero or less
+are shown as unavailable, not zero.
 
 Workload is split into search plus rescoring, validation, reporting, and direct
 backtests. Both validation for selection and explicit validation replays belong

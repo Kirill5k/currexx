@@ -51,7 +51,7 @@ object OptimisationRounds:
         name = s"${name}_${params.name.toLowerCase}_$mode",
         strategy = strategy,
         parameters = params,
-        scoringFunction = ScoringFunction.Consistent(),
+        scoringFunction = ScoringFunction.TStatistic(),
         extraSeeds = extraSeeds
       )
 

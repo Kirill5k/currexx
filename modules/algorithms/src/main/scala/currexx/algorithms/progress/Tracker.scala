@@ -68,19 +68,19 @@ trait Tracker[F[_], I]:
 
   /** What the validated population says about the run as a whole, before anything is said about any one candidate.
     *
-    * The count of candidates that scored zero is the diagnosis rather than a detail: finalists holding most of their training score mean
-    * the search found something and the remaining question is which, and finalists collapsing to zero mean it found nothing however good
-    * the training figures look. The displacement line says whether validating changed the answer at all, which is the cheapest evidence
-    * that the holdout is doing any work — it reports a placing in the final ranking, which is the held-out score except where two
+    * The count of candidates that scored zero or less is the diagnosis rather than a detail: finalists holding most of their training score
+    * mean the search found something and the remaining question is which, and finalists falling to zero or below mean it found nothing
+    * however good the training figures look. The displacement line says whether validating changed the answer at all, which is the cheapest
+    * evidence that the holdout is doing any work — it reports a placing in the final ranking, which is the held-out score except where two
     * candidates were too close on it to separate, so a training-ranked #1 at the top either led out of sample or was inside the tie band of
     * whatever did.
     */
   protected def validationSummaryMsg(population: ValidatedPopulation[I]): String =
     if (population.isEmpty) "No candidates were validated."
     else
-      val zeroes  = population.count(_._3.value <= 0.0)
+      val failed  = population.count(_._3.value <= 0.0)
       val placed  = population.indexWhere(_._1 == trainingOrder(population).head) + 1
-      val summary = s"${population.size} finalist(s) validated, $zeroes of which scored zero on evidence the search never saw."
+      val summary = s"${population.size} finalist(s) validated, $failed of which scored zero or less on evidence the search never saw."
       if (placed == 1) summary
       else s"$summary\nThe training-ranked #1 placed $placed of ${population.size} in the final ranking."
 

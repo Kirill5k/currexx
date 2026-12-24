@@ -90,10 +90,10 @@ class SelectionEvidenceSpec extends AnyWordSpec with Matchers {
       checked(closedTrades = -1).isLeft mustBe true
       checked(forcedClosures = -1).isLeft mustBe true
       checked(forcedClosures = valid.closedTrades.value + 1).isLeft mustBe true
-      List(-1.0, Double.NaN, Double.PositiveInfinity, Double.NegativeInfinity).foreach { score =>
+      List(Double.NaN, Double.PositiveInfinity, Double.NegativeInfinity).foreach { score =>
         checked(score = score).isLeft mustBe true
       }
-      checked(score = Double.MaxValue).isRight mustBe true
+      List(-1.0, Double.MaxValue).foreach(score => checked(score = score).isRight mustBe true)
       checked(costs = 0, maxDrawdownPercent = 0, score = 0, closedTrades = 0, forcedClosures = 0).isRight mustBe true
     }
 

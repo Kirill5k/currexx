@@ -43,13 +43,7 @@ class FoldRotatingEvaluatorSpec extends IOWordSpec {
 
       result.asserting { evaluated =>
         evaluated.map(_._1).distinct mustBe List(indicator)
-        val expected = List(
-          math.sqrt(0.51 * 0.81) - 0.01,
-          math.sqrt(0.21 * 0.81) - 0.01,
-          math.sqrt(0.21 * 0.51) - 0.01,
-          math.sqrt(0.51 * 0.81) - 0.01,
-          math.pow(0.21 * 0.51 * 0.81, 1.0 / 3.0) - 0.01
-        )
+        val expected = List(0.65, 0.5, 0.35, 0.65, 0.5)
         evaluated.map(_._2.value).zip(expected).foreach { case (actual, expectedScore) =>
           actual mustBe expectedScore +- 1e-12
         }
@@ -254,7 +248,7 @@ class FoldRotatingEvaluatorSpec extends IOWordSpec {
 
     "remember the best full-fold candidate even when rotating selection favours another and later loses it" in {
       val steady    = List(0.5, 0.5, 0.5)
-      val brittle   = List(0.0, 1.0, 1.0)
+      val brittle   = List(-1.0, 1.0, 1.0)
       val backtests = steady.indices.toList.map { fold => (candidate: TestStrategy) =>
         IO.pure(stats(if (candidate == indicator) steady(fold) else brittle(fold)))
       }

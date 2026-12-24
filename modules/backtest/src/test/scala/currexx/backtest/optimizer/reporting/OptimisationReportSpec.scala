@@ -46,7 +46,7 @@ class OptimisationReportSpec extends IOWordSpec {
     "report-test",
     indicator(10),
     Parameters.GA(4, 1, 0.7, 0.1, 0.02, false),
-    ScoringFunction.Consistent(),
+    ScoringFunction.TStatistic(),
     target = OptimisationTarget.Indicator
   )
   private def fold(score: Double): FoldDiagnostics = FoldDiagnostics(score, BigDecimal(100), 20, 1, BigDecimal(3), BigDecimal("0.5"), Nil)
@@ -706,7 +706,7 @@ class OptimisationReportSpec extends IOWordSpec {
       text must include("strongest seed on validation (validation seed): -0.400000")
       text must include("Shortlist training leader vs strongest seed on training (training seed): +1.000000")
       text must include("Shortlist training leader vs strongest seed on validation (validation seed): -0.500000")
-      text must include("n/a (baseline is zero)")
+      text must include("n/a (baseline is not above zero)")
       text must include("#1: first seen=7")
       text must include("retained (exact)")
       text must include("closed=20; forced=1; costs=3")

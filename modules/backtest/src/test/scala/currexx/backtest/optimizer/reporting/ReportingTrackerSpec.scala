@@ -19,7 +19,7 @@ class ReportingTrackerSpec extends IOWordSpec {
     "report-test",
     indicator,
     OptimisationRounds.gaParameters,
-    ScoringFunction.Consistent(),
+    ScoringFunction.TStatistic(),
     corpus = Corpus(Nil),
     target = OptimisationTarget.Indicator
   )
