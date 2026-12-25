@@ -82,7 +82,7 @@ class OptimisationSpec extends IOWordSpec {
       .flatMap(paths => paths.traverse(path => files.readUtf8(path).compile.string.map(path -> _)))
   }
 
-  /** Stands in for 2016-01..2021-06. The base earns 100 there and every other strategy 500, and the test ends as told. */
+  /** Stands in for 2005-01..2021-06. The base earns 100 there and every other strategy 500, and the test ends as told. */
   final private class StubTest(passes: Boolean, tested: Ref[IO, List[(TestStrategy, CandleCount)]]) extends LongHistoryTest[IO]:
     override def simulate(candidate: TestStrategy, candleCount: CandleCount): IO[List[(CurrencyPair, OrderStats)]] =
       val pair   = CurrencyPair.fromUnsafe("EURUSD")
@@ -135,7 +135,7 @@ class OptimisationSpec extends IOWordSpec {
           case other => fail(s"Expected an approval, got $other")
         tests mustBe List((found, CandleCount.fromUnsafe(250)))
         report must include("**UPGRADE APPROVED**")
-        report must include("long-history-v1")
+        report must include("long-history-v2")
         report must include(s"Long-history test: ${LongHistoryResultFixture.passed.summary}")
         (report must not).include("trial-v1")
       }
@@ -166,7 +166,7 @@ class OptimisationSpec extends IOWordSpec {
         result.decision mustBe UpgradeDecision.RetainBase(Nil)
         tests mustBe Nil
         report must include("There was no challenger to assess.")
-        report must include("long-history-v1")
+        report must include("long-history-v2")
       }
     }
 

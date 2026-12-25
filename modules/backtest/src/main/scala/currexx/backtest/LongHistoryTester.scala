@@ -7,8 +7,8 @@ import currexx.backtest.longhistory.LongHistoryTest
 
 import scala.concurrent.duration.Duration
 
-/** Tells which strategies pass the long-history test. The whole catalogue takes about half a minute, and every strategy that gets as far as
-  * the random prices about as long again.
+/** Tells which strategies pass the long-history test. Each takes about two seconds, and one that gets as far as the random prices another
+  * minute.
   *
   * Tune a strategy with BatchBacktester and come here once, at the end. One that is adjusted until it passes has only been fitted to the
   * test years as well.

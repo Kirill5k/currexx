@@ -614,9 +614,8 @@ object OrderStatsCollector {
     accountCosts(currencyPair, variableQuoteCost(currencyPair, units, settings), exitPrice, settings)
 
   private def variableQuoteCost(currencyPair: CurrencyPair, units: BigDecimal, settings: RiskSettings): BigDecimal = {
-    val pipSize          = if (currencyPair.quote.code == "JPY") BigDecimal("0.01") else BigDecimal("0.0001")
     val variableCostPips = settings.transactionCosts.spreadPips.value + (settings.transactionCosts.slippagePipsPerSide.value * 2)
-    variableCostPips * pipSize * units
+    variableCostPips * currencyPair.pipSize * units
   }
 
   private def accountCosts(

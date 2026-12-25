@@ -10,7 +10,7 @@ import fs2.io.readClassResource
 import fs2.{Stream, text}
 
 import java.security.MessageDigest
-import java.time.{Instant, OffsetDateTime, YearMonth, ZoneOffset}
+import java.time.{DayOfWeek, Instant, OffsetDateTime, YearMonth, ZoneId, ZoneOffset}
 import java.util.HexFormat
 
 /** Oanda hourly prices for six US dollar pairs, and which dates each program may read. */
@@ -99,7 +99,7 @@ object MarketDataProvider:
   /** The years that decide whether a strategy has an edge. Only the long-history test may read them: once a search has seen them, they can
     * no longer tell whether what it found was luck.
     */
-  val testYears: DateRange = DateRange.inclusive("2016-01", "2021-06")
+  val testYears: DateRange = DateRange.inclusive("2005-01", "2021-06")
 
   /** What the optimiser searches. */
   val searchedYears: DateRange = DateRange.inclusive("2021-07", "2025-06")
@@ -111,6 +111,18 @@ object MarketDataProvider:
 
   /** The months held by each export. */
   private val exports: List[DateRange] = List(
+    "2005-01" -> "2005-06",
+    "2005-07" -> "2006-06",
+    "2006-07" -> "2007-06",
+    "2007-07" -> "2008-06",
+    "2008-07" -> "2009-06",
+    "2009-07" -> "2010-06",
+    "2010-07" -> "2011-06",
+    "2011-07" -> "2012-06",
+    "2012-07" -> "2013-06",
+    "2013-07" -> "2014-06",
+    "2014-07" -> "2015-06",
+    "2015-07" -> "2015-12",
     "2016-01" -> "2016-06",
     "2016-07" -> "2017-06",
     "2017-07" -> "2018-06",
@@ -148,7 +160,7 @@ object MarketDataProvider:
     Stream.eval(candles[F](dataset)).flatMap(windows(dataset, _, candleCount))
 
   /** A dataset's traded candles in time order, from the start of its first export to the end of its dates. Candles from before those dates
-    * are kept because they fill the first windows.
+    * are kept because they fill the first windows. Weekend quotes are left out.
     */
   def candles[F[_]: Async](dataset: Dataset): F[Vector[PriceRange]] =
     for
@@ -160,7 +172,7 @@ object MarketDataProvider:
         .compile
         .toVector
       _ <- Async[F].fromEither(validateOrder(dataset, rows))
-      traded = rows.filter(_.volume > 0)
+      traded = rows.filter(candle => candle.volume > 0 && !isWeekendQuote(candle.time))
       _ <- Async[F].fromEither(validateCoverage(dataset, traded))
     yield traded
 
@@ -199,6 +211,23 @@ object MarketDataProvider:
         traded.groupMapReduce(candle => monthOf(candle.time))(_ => 1L)(_ + _)
       )
       Async[F].fromOption(coverage, new IllegalArgumentException(s"History contains no trading bars: $dataset"))
+    }
+
+  private val newYork: ZoneId           = ZoneId.of("America/New_York")
+  private val weekendQuotesEnd: Instant = Instant.parse("2014-01-01T00:00:00Z")
+
+  /** Until 2013 Oanda also quoted between Friday and Sunday 17:00 New York, when the market is closed. Live trading no longer sees such
+    * candles, and they would fill the windows with hours in which nothing happened.
+    */
+  private def isWeekendQuote(time: Instant): Boolean =
+    time.isBefore(weekendQuotesEnd) && {
+      val local = time.atZone(newYork)
+      local.getDayOfWeek match {
+        case DayOfWeek.FRIDAY   => local.getHour >= 17
+        case DayOfWeek.SATURDAY => true
+        case DayOfWeek.SUNDAY   => local.getHour < 17
+        case _                  => false
+      }
     }
 
   private def monthOf(time: Instant): YearMonth = YearMonth.from(time.atOffset(ZoneOffset.UTC))

@@ -30,7 +30,7 @@ object UpgradeDecisionRenderer:
   )
 
   val longHistoryPolicy: Json = Json.obj(
-    "version"               -> "long-history-v1".asJson,
+    "version"               -> "long-history-v2".asJson,
     "period"                -> s"${MarketDataProvider.testYears}, not read by any search".asJson,
     "minTStatistic"         -> LongHistoryTest.minTStatistic.asJson,
     "randomCopies"          -> LongHistoryTest.randomCopies.asJson,

@@ -82,7 +82,8 @@ final case class TestStrategy(
   *
   * The 2026-12-24..25 rounds searched 2021-07..2025-06 with 250-candle windows, 26 of them with the old score and 27 with the t-statistic
   * score. None was approved by the long-history test. The batch adds 61 reference-only candidates: the final rank 1 and the highest search
-  * score of every report, without those that behave exactly like a strategy that is already here.
+  * score of every report, without those that behave exactly like a strategy that is already here. Their comments quote t-statistics of the
+  * test years of that time, 2016-01..2021-06.
   *
   * Register every public strategy val in `StrategyCatalogue`, which controls batch membership and order. Its completeness test catches
   * omitted definitions. All remaining definitions are included in batch evaluation; removed candidates retain their report provenance in

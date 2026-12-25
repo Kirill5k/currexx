@@ -10,7 +10,7 @@ description: Process the reports of an Optimiser run - say what every round came
 the catalogue. The user then compares them with `BatchBacktester` and decides which one to try on
 a demo account. Adding a strategy to the catalogue does not deploy it.
 
-**Only `UPGRADE APPROVED` under the policy `long-history-v1` counts.** It means that the strategy
+**Only `UPGRADE APPROVED` under the policy `long-history-v2` counts.** It means that the strategy
 passed the long-history test: in the test years, which no search has read, it earned more than
 luck gives. `modules/backtest/README.md` explains the test and lists which months are used for what.
 
@@ -51,7 +51,7 @@ were searched.
 
 Read the section `Upgrade decision` of the round's report:
 
-- `Upgrade policy:` must have `"version":"long-history-v1"`.
+- `Upgrade policy:` must have `"version":"long-history-v2"`.
 - `Recorded decision:` is JSON. `candidate` is the complete strategy, indicator and rules.
   `comparison.longHistoryTest` has the figures of the test, and `comparison.base` what the base
   strategy earned in the same years.

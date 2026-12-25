@@ -8,10 +8,13 @@ it has an edge. `LongHistoryTest` therefore judges it on years that no search re
 
 | Months | Use |
 |---|---|
-| 2016-01..2021-06 | The test years. Only the long-history test reads them |
+| 2005-01..2021-06 | The test years. Only the long-history test reads them |
 | 2021-07..2025-06 | The searched years, twelve folds of four months |
 | 2025-08..2025-11 | The optimiser ranks its finalists on them |
 | 2025-12..2026-06 | Used to develop s10_v2 and shown in every batch since |
+
+The files hold one mid price per candle and no spread, so a round trip is charged the same
+1.6 pips in every year. Weekend quotes, which Oanda gave until 2013, are left out.
 
 A strategy passes only if all of these hold across the six pairs, after costs:
 
@@ -27,16 +30,16 @@ gap, and a coin decides whether it goes the way it went or the other way. One co
 tossed per hour for all pairs, so they move with or against each other as they really
 did. Nobody can predict such prices, so whatever a strategy scores on them is luck.
 
-The 23 strategies that were in the catalogue on 2026-12-23 got to a t-statistic of 1.81 at
-best on random prices, in 40 tries each. About one strategy in 500 would reach 2 by luck.
+The 23 strategies that were in the catalogue on 2026-12-23 got to a t-statistic of 1.19 at
+best on random prices, in 10 tries each. About one strategy in 500 would reach 2 by luck.
 With 27 rounds a night that is one lucky approval in about 20 nights, so try an approved
 strategy on a demo account first.
 
 `Optimiser` tests one strategy per round: the best finalist that scored above zero in the
 selection months and is neither the base nor a seed, which are known already.
-`LongHistoryTester` tests the strategies in `StrategyCatalogue`, all of them in about half
-a minute. The random copies are only tried once the other rules are met, which takes about
-as long again for each such strategy. Results are stored nowhere.
+`LongHistoryTester` tests the strategies in `StrategyCatalogue`, about two seconds each. The
+random copies are only tried once the other rules are met, which takes about a minute for
+each such strategy. Results are stored nowhere.
 
 Keep the test years out of everything that is looked at while tuning, such as
 `BatchBacktester`, `StrategyAnalyser` and the search corpora. Nothing counts how often a
@@ -56,7 +59,8 @@ The default target is `Both`. `OptimisationRounds` lists the scheduled GA and SC
 rounds; its name lookup contains these rounds only.
 
 `Format version: 4` is the first in which the long-history test decides
-(`"version":"long-history-v1"` in the `Upgrade policy` line). Earlier versions, and
+(`"version":"long-history-v2"` in the `Upgrade policy` line; `v1` tested on
+2016-01..2021-06 only). Earlier versions, and
 walk-forward searches still, compare the finalists with the base on the selection months
 (`trial-v1`). Such an approval says which candidate looked best there, not that it has
 an edge.

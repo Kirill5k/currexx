@@ -10,7 +10,7 @@ import currexx.domain.market.{CurrencyPair, Interval, PriceRange}
 import kirill5k.common.cats.test.IOWordSpec
 
 import java.time.temporal.ChronoUnit
-import java.time.{Instant, YearMonth, ZoneOffset}
+import java.time.{DayOfWeek, Instant, YearMonth, ZoneId, ZoneOffset}
 
 class MarketDataProviderSpec extends IOWordSpec {
 
@@ -34,6 +34,7 @@ class MarketDataProviderSpec extends IOWordSpec {
   final private case class Export(filePath: String, firstBar: Instant, firstClose: Double, bars: Int)
 
   private val exports = List(
+    Export("oanda-historic-data/eur-usd-1h-2014-07-2015-06.csv", Instant.parse("2014-07-01T00:00:00Z"), 1.36936, 6210),
     Export("oanda-historic-data/eur-usd-1h-2016-01-2016-06.csv", Instant.parse("2016-01-03T22:00:00Z"), 1.08670, 3099),
     Export("oanda-historic-data/eur-usd-1h-2023-07-2024-06.csv", Instant.parse("2023-07-02T21:00:00Z"), 1.09084, 6195),
     Export("oanda-historic-data/eur-usd-1h-2025-07-2026-06.csv", Instant.parse("2025-07-01T00:00:00Z"), 1.17976, 6216)
@@ -281,9 +282,27 @@ class MarketDataProviderSpec extends IOWordSpec {
       val others      = majors1hCorpus.searchFolds.flatten ::: majors1hCorpus.validationFold ::: majors1hHistory :::
         BatchBacktester.periods.flatMap((period, _) => majors1h(period))
 
-      longHistory must have size 36
+      longHistory must have size 108
       longHistory.toSet.intersect(others.flatMap(_.filePaths.toList).toSet) mustBe empty
     }
+  }
+
+  "MarketDataProvider.candles" should {
+    "leave out the weekend quotes that Oanda gave until 2013" in
+      MarketDataProvider.candles[IO](Dataset("oanda-historic-data/eur-usd-1h-2010-07-2011-06.csv")).asserting { candles =>
+        val newYork = candles.map(_.time.atZone(ZoneId.of("America/New_York")))
+
+        candles must have size 6264
+        newYork.map(_.getDayOfWeek) must not contain DayOfWeek.SATURDAY
+        newYork.filter(_.getDayOfWeek == DayOfWeek.SUNDAY).map(_.getHour).min mustBe 17
+        newYork.filter(_.getDayOfWeek == DayOfWeek.FRIDAY).map(_.getHour).max mustBe 16
+      }
+
+    "keep every candle of later years, so that earlier results stay the same" in
+      MarketDataProvider.candles[IO](Dataset("oanda-historic-data/nzd-usd-1h-2021-07-2022-06.csv")).asserting { candles =>
+        candles must have size 6256
+        candles.map(_.time) must contain(Instant.parse("2021-12-05T18:00:00Z"))
+      }
   }
 
   "MarketDataProvider.inspectHistory" should {
@@ -299,8 +318,8 @@ class MarketDataProviderSpec extends IOWordSpec {
       }
     }
 
-    "find all 66 months of the long history for every pair" in {
-      val months = Iterator.iterate(YearMonth.of(2016, 1))(_.plusMonths(1)).take(66).toSet
+    "find all 198 months of the long history for every pair" in {
+      val months = Iterator.iterate(YearMonth.of(2005, 1))(_.plusMonths(1)).take(198).toSet
       majors1h(testYears).traverse(MarketDataProvider.inspectHistory[IO]).asserting { coverages =>
         coverages.map(_.currencyPair) mustBe majorPairs
         coverages.map(_.perMonth.keySet).distinct mustBe List(months)

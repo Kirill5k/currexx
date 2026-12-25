@@ -171,7 +171,7 @@ The `backtest` module provides a genetic algorithm for discovering optimal strat
 
 ### The long-history test
 
-Only a pass of this test counts as evidence that a strategy has an edge. It simulates the strategy on the test years, 2016-01..2021-06, and asks whether its profit after costs is more than luck gives. `modules/backtest/README.md` explains the rules, and `MarketDataProvider` decides which months are used for what.
+Only a pass of this test counts as evidence that a strategy has an edge. It simulates the strategy on the test years, 2005-01..2021-06, and asks whether its profit after costs is more than luck gives. `modules/backtest/README.md` explains the rules, and `MarketDataProvider` decides which months are used for what.
 
 Good results on later years are not evidence: they were searched, used to rank finalists or used to develop s10_v2. An approval in a report with a format version below 4 was made on four months and does not count.
 

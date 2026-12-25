@@ -21,7 +21,7 @@ trait LongHistoryTest[F[_]]:
   def test(strategy: TestStrategy, candleCount: CandleCount): F[LongHistoryResult]
 
 object LongHistoryTest:
-  /** On random copies of the test years the 23 strategies that were in the catalogue on 2026-12-23 got to 1.81 at best, in 40 tries each.
+  /** On random copies of the test years the 23 strategies that were in the catalogue on 2026-12-23 got to 1.19 at best, in 10 tries each.
     * About one in 500 would get to 2 by luck.
     */
   val minTStatistic: Double      = 2.0

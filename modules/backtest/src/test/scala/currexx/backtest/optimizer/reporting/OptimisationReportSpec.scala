@@ -592,7 +592,7 @@ class OptimisationReportSpec extends IOWordSpec {
         io.circe.parser.parse(lines.find(_.startsWith(s"$label: ")).get.stripPrefix(s"$label: ")).toOption.get.hcursor
 
       val policy = json("Upgrade policy")
-      policy.get[String]("version") mustBe Right("long-history-v1")
+      policy.get[String]("version") mustBe Right("long-history-v2")
       policy.get[Double]("minTStatistic") mustBe Right(2.0)
       lines must contain(s"Long-history test: ${tested.summary}")
 

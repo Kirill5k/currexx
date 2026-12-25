@@ -82,7 +82,9 @@ permanently false and the rule is dead code that still compiles.
 | `lastClosePrice` | `ValueTracking(Price)` | `ValueIs(Price, …)`, `PriceMovedAgainstEntry` |
 
 `NoPosition`, `PositionIs` and `PositionOpenFor` are the exceptions: they read
-`MarketState.currentPosition` and need no indicator at all.
+`MarketState.currentPosition` and need no indicator at all. Rules are only checked on a candle where
+some reading changed, though. An exit that depends on time alone therefore needs an indicator that
+changes on every candle, such as a `ValueTracking`, or it can come weeks late.
 
 `VolatilityRegimeDetection` writes the regime and **not** `lastVolatilityValue`, so a
 `PriceMovedAgainstEntry` stop needs its own `ValueTracking(Volatility, _, ATR(n))` alongside a
