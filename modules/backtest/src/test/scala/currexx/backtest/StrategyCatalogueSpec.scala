@@ -38,20 +38,27 @@ class StrategyCatalogueSpec extends AnyWordSpec with Matchers {
       }
     }
 
-    "use the 14 ATR price stop as an independent exit in the s1 and s5 families" in {
-      val familyEntries = StrategyCatalogue.entries.filter { entry =>
+    "use an ATR price stop as an independent exit in the s1 and s5 families" in {
+      // The stop was added to these by hand at 14 ATR; later candidates had it searched along with everything else
+      val consolidatedBases = Set("s1_v2_optimized", "s1_v2_optimized_v2", "s5_optimized_v2", "s5_optimized_v3", "s5_optimized_v19")
+      val familyEntries     = StrategyCatalogue.entries.filter { entry =>
         entry.name.startsWith("s1_v2_optimized") || entry.name.startsWith("s5_optimized")
       }
       familyEntries.foreach { entry =>
         withClue(s"${entry.name}: ") {
-          (entry.strategy.indicator.leaves must contain).allOf(
-            Indicator.ValueTracking(ValueRole.Volatility, ValueSource.Close, ValueTransformation.ATR(14)),
-            Indicator.ValueTracking(ValueRole.Price, ValueSource.Close, ValueTransformation.SMA(1))
-          )
+          val leaves = entry.strategy.indicator.leaves
+          leaves must contain(Indicator.ValueTracking(ValueRole.Price, ValueSource.Close, ValueTransformation.SMA(1)))
+          val atrTrackers = leaves.collect {
+            case Indicator.ValueTracking(ValueRole.Volatility, ValueSource.Close, ValueTransformation.ATR(length)) => length
+          }
+          atrTrackers.size mustBe 1
           val stops = entry.strategy.rules.closeRules.collect { case Rule(TradeAction.ClosePosition, Rule.Condition.AnyOf(conditions)) =>
             conditions.collect { case stop: Rule.Condition.PriceMovedAgainstEntry => stop }
           }.flatten
-          stops mustBe List(Rule.Condition.PriceMovedAgainstEntry(nAtr = 14.0))
+          stops.size mustBe 1
+          if (consolidatedBases.contains(entry.name))
+            (atrTrackers -> stops) mustBe (List(14) -> List(Rule.Condition.PriceMovedAgainstEntry(nAtr = 14.0)))
+          else succeed
         }
       }
     }

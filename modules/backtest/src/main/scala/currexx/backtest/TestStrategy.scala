@@ -80,6 +80,10 @@ final case class TestStrategy(
   * and `s10_v2_optimized_v31` remain in batch evaluation; the other 37 candidates (including the approved `s1_v2_optimized_v31`, which lost
   * 2357.97 over 2025-12..2026-06) were removed.
   *
+  * The 2026-12-24..25 rounds searched 2021-07..2025-06 with 250-candle windows, 26 of them with the old score and 27 with the t-statistic
+  * score. None was approved by the long-history test. The batch adds 61 reference-only candidates: the final rank 1 and the highest search
+  * score of every report, without those that behave exactly like a strategy that is already here.
+  *
   * Register every public strategy val in `StrategyCatalogue`, which controls batch membership and order. Its completeness test catches
   * omitted definitions. All remaining definitions are included in batch evaluation; removed candidates retain their report provenance in
   * the promotion documents.
@@ -102,7 +106,6 @@ object TestStrategy {
     Indicator.ValueTracking(role = ValueRole.Volatility, source = ValueSource.Close, transformation = ValueTransformation.ATR(length = 14))
   private val priceStopClose =
     Indicator.ValueTracking(role = ValueRole.Price, source = ValueSource.Close, transformation = ValueTransformation.SMA(length = 1))
-  private val priceStop = Rule.Condition.PriceMovedAgainstEntry(nAtr = 14.0)
 
   // S10 v2: Require a band re-entry to coincide with RSI entering neutral; use the production s5 volatility regime.
   //
@@ -314,6 +317,188 @@ object TestStrategy {
     rules = s10V2Rules(atrStop = 10.5)
   )
 
+  // Found by ga-optimisation-2026-12-24-1841-s10_v2_ga_refine.md (GA, starting from s10_v2). Changed: trend line, band average, deviation
+  // length, band multiplier, regime ATR, regime average, stop ATR, RSI length, upper RSI bound, lower RSI bound and stop distance.
+  // Reference only: not tested. Final rank 1 and highest search score: old score 0.613166 on the searched years, 0.000000 on
+  // 2025-08..2025-11.
+  // 2021-07..2025-06, searched: net=11159.17827, closed=1619, forced=4, win=69.61%, exp=6.892636, PF=1.490, DD=1.47%, Sharpe=2.552
+  // 2025-12..2026-06, used to develop s10_v2: net=1425.51474, closed=256, forced=0, win=67.19%, exp=5.568417, PF=1.502, DD=0.94%, Sharpe=3.145
+  val s10_v2_optimized_v34 = TestStrategy(
+    indicator = Indicator.compositeAnyOf(
+      Indicator
+        .TrendChangeDetection(source = ValueSource.HLC3, transformation = ValueTransformation.JMA(length = 89, phase = 25, power = 2)),
+      Indicator.BollingerBands(
+        source = ValueSource.Close,
+        middleBand = ValueTransformation.SMA(length = 64),
+        stdDevLength = 48,
+        stdDevMultiplier = 2.5
+      ),
+      Indicator.VolatilityRegimeDetection(atrLength = 29, smoothingType = ValueTransformation.SMA(length = 38)),
+      Indicator
+        .ValueTracking(role = ValueRole.Volatility, source = ValueSource.Close, transformation = ValueTransformation.ATR(length = 25)),
+      Indicator.ValueTracking(role = ValueRole.Price, source = ValueSource.Close, transformation = ValueTransformation.SMA(length = 1)),
+      Indicator.ThresholdCrossing(
+        source = ValueSource.Close,
+        transformation = ValueTransformation.RSI(length = 8),
+        upperBoundary = 67.0,
+        lowerBoundary = 29.0
+      )
+    ),
+    rules = s10V2Rules(atrStop = 8.5)
+  )
+
+  // Found by ga-optimisation-2026-12-24-1856-s10_v2_ga_explore.md (GA, starting from s10_v2). Changed: trend line, band average, deviation
+  // length, band multiplier, regime ATR, regime average, stop ATR, RSI length, upper RSI bound, lower RSI bound and stop distance.
+  // Reference only: not tested. Final rank 1 and highest search score: old score 0.652312 on the searched years, 0.000000 on
+  // 2025-08..2025-11.
+  // 2021-07..2025-06, searched: net=11067.11192, closed=1640, forced=3, win=69.51%, exp=6.748239, PF=1.521, DD=1.46%, Sharpe=2.404
+  // 2025-12..2026-06, used to develop s10_v2: net=1404.97010, closed=251, forced=0, win=68.53%, exp=5.597490, PF=1.468, DD=0.97%, Sharpe=5.204
+  val s10_v2_optimized_v35 = TestStrategy(
+    indicator = Indicator.compositeAnyOf(
+      Indicator
+        .TrendChangeDetection(source = ValueSource.HLC3, transformation = ValueTransformation.JMA(length = 91, phase = -11, power = 2)),
+      Indicator.BollingerBands(
+        source = ValueSource.Close,
+        middleBand = ValueTransformation.SMA(length = 64),
+        stdDevLength = 48,
+        stdDevMultiplier = 2.5
+      ),
+      Indicator.VolatilityRegimeDetection(atrLength = 20, smoothingType = ValueTransformation.SMA(length = 45)),
+      Indicator
+        .ValueTracking(role = ValueRole.Volatility, source = ValueSource.Close, transformation = ValueTransformation.ATR(length = 27)),
+      Indicator.ValueTracking(role = ValueRole.Price, source = ValueSource.Close, transformation = ValueTransformation.SMA(length = 1)),
+      Indicator.ThresholdCrossing(
+        source = ValueSource.Close,
+        transformation = ValueTransformation.RSI(length = 8),
+        upperBoundary = 67.0,
+        lowerBoundary = 31.0
+      )
+    ),
+    rules = s10V2Rules(atrStop = 10.0)
+  )
+
+  // Found by scga-optimisation-2026-12-24-1910-s10_v2_scga_explore.md (SCGA, starting from s10_v2). Changed: trend line, band average,
+  // deviation length, band multiplier, regime ATR, regime average, stop ATR, RSI length, upper RSI bound, lower RSI bound and stop
+  // distance.
+  // Reference only: not tested. Final rank 1 and highest search score: old score 0.757114 on the searched years, 0.000000 on
+  // 2025-08..2025-11.
+  // 2021-07..2025-06, searched: net=10534.06389, closed=1626, forced=2, win=68.08%, exp=6.478514, PF=1.606, DD=1.02%, Sharpe=3.504
+  // 2025-12..2026-06, used to develop s10_v2: net=-473.47220, closed=231, forced=5, win=62.34%, exp=-2.049663, PF=0.844, DD=1.65%, Sharpe=-0.771
+  val s10_v2_optimized_v36 = TestStrategy(
+    indicator = Indicator.compositeAnyOf(
+      Indicator
+        .TrendChangeDetection(source = ValueSource.HLC3, transformation = ValueTransformation.JMA(length = 41, phase = -38, power = 1)),
+      Indicator.BollingerBands(
+        source = ValueSource.Close,
+        middleBand = ValueTransformation.SMA(length = 76),
+        stdDevLength = 49,
+        stdDevMultiplier = 2.4
+      ),
+      Indicator.VolatilityRegimeDetection(atrLength = 14, smoothingType = ValueTransformation.SMA(length = 13)),
+      Indicator
+        .ValueTracking(role = ValueRole.Volatility, source = ValueSource.Close, transformation = ValueTransformation.ATR(length = 16)),
+      Indicator.ValueTracking(role = ValueRole.Price, source = ValueSource.Close, transformation = ValueTransformation.SMA(length = 1)),
+      Indicator.ThresholdCrossing(
+        source = ValueSource.Close,
+        transformation = ValueTransformation.RSI(length = 9),
+        upperBoundary = 69.0,
+        lowerBoundary = 44.0
+      )
+    ),
+    rules = s10V2Rules(atrStop = 12.5)
+  )
+
+  // Found by ga-optimisation-2026-12-25-0034-s10_v2_ga_refine.md (GA, starting from s10_v2). Changed: trend line, band average, deviation
+  // length, regime ATR, regime average, stop ATR, RSI length, upper RSI bound, lower RSI bound and stop distance.
+  // Reference only: not tested. Final rank 1 and highest search score: t-statistic score 2.059444 on the searched years, -3.000000 on
+  // 2025-08..2025-11.
+  // 2021-07..2025-06, searched: net=9153.34158, closed=1297, forced=2, win=67.77%, exp=7.057318, PF=1.498, DD=1.69%, Sharpe=2.739
+  // 2025-12..2026-06, used to develop s10_v2: net=999.90356, closed=207, forced=1, win=67.63%, exp=4.830452, PF=1.408, DD=0.90%, Sharpe=2.554
+  val s10_v2_optimized_v37 = TestStrategy(
+    indicator = Indicator.compositeAnyOf(
+      Indicator
+        .TrendChangeDetection(source = ValueSource.HLC3, transformation = ValueTransformation.JMA(length = 97, phase = 43, power = 2)),
+      Indicator.BollingerBands(
+        source = ValueSource.Close,
+        middleBand = ValueTransformation.SMA(length = 63),
+        stdDevLength = 50,
+        stdDevMultiplier = 2.6
+      ),
+      Indicator.VolatilityRegimeDetection(atrLength = 22, smoothingType = ValueTransformation.SMA(length = 51)),
+      Indicator
+        .ValueTracking(role = ValueRole.Volatility, source = ValueSource.Close, transformation = ValueTransformation.ATR(length = 36)),
+      Indicator.ValueTracking(role = ValueRole.Price, source = ValueSource.Close, transformation = ValueTransformation.SMA(length = 1)),
+      Indicator.ThresholdCrossing(
+        source = ValueSource.Close,
+        transformation = ValueTransformation.RSI(length = 8),
+        upperBoundary = 67.0,
+        lowerBoundary = 29.0
+      )
+    ),
+    rules = s10V2Rules(atrStop = 8.5)
+  )
+
+  // Found by ga-optimisation-2026-12-25-0047-s10_v2_ga_explore.md (GA, starting from s10_v2). Changed: trend line, band average, deviation
+  // length, regime ATR, regime average, stop ATR, RSI length, upper RSI bound, lower RSI bound and stop distance.
+  // Reference only: not tested. Final rank 1 and highest search score: t-statistic score 2.067296 on the searched years, -3.000000 on
+  // 2025-08..2025-11.
+  // 2021-07..2025-06, searched: net=9815.38133, closed=1299, forced=2, win=68.59%, exp=7.556106, PF=1.546, DD=1.63%, Sharpe=2.899
+  // 2025-12..2026-06, used to develop s10_v2: net=1005.84200, closed=205, forced=1, win=67.32%, exp=4.906546, PF=1.414, DD=0.90%, Sharpe=2.910
+  val s10_v2_optimized_v38 = TestStrategy(
+    indicator = Indicator.compositeAnyOf(
+      Indicator
+        .TrendChangeDetection(source = ValueSource.HLC3, transformation = ValueTransformation.JMA(length = 93, phase = -6, power = 2)),
+      Indicator.BollingerBands(
+        source = ValueSource.Close,
+        middleBand = ValueTransformation.SMA(length = 63),
+        stdDevLength = 50,
+        stdDevMultiplier = 2.6
+      ),
+      Indicator.VolatilityRegimeDetection(atrLength = 23, smoothingType = ValueTransformation.SMA(length = 45)),
+      Indicator
+        .ValueTracking(role = ValueRole.Volatility, source = ValueSource.Close, transformation = ValueTransformation.ATR(length = 23)),
+      Indicator.ValueTracking(role = ValueRole.Price, source = ValueSource.Close, transformation = ValueTransformation.SMA(length = 1)),
+      Indicator.ThresholdCrossing(
+        source = ValueSource.Close,
+        transformation = ValueTransformation.RSI(length = 8),
+        upperBoundary = 67.0,
+        lowerBoundary = 29.0
+      )
+    ),
+    rules = s10V2Rules(atrStop = 8.5)
+  )
+
+  // Found by scga-optimisation-2026-12-25-0101-s10_v2_scga_explore.md (SCGA, starting from s10_v2). Changed: trend line, band average,
+  // deviation length, band multiplier, regime ATR, regime average, stop ATR, RSI length, upper RSI bound, lower RSI bound and stop
+  // distance.
+  // Reference only: not tested. Final rank 1 and highest search score: t-statistic score 2.166688 on the searched years, -3.000000 on
+  // 2025-08..2025-11.
+  // 2021-07..2025-06, searched: net=10306.04284, closed=1611, forced=2, win=68.84%, exp=6.397295, PF=1.452, DD=1.63%, Sharpe=2.836
+  // 2025-12..2026-06, used to develop s10_v2: net=1340.91451, closed=255, forced=1, win=69.80%, exp=5.258488, PF=1.429, DD=1.06%, Sharpe=2.821
+  val s10_v2_optimized_v39 = TestStrategy(
+    indicator = Indicator.compositeAnyOf(
+      Indicator
+        .TrendChangeDetection(source = ValueSource.HLC3, transformation = ValueTransformation.JMA(length = 95, phase = 53, power = 3)),
+      Indicator.BollingerBands(
+        source = ValueSource.Close,
+        middleBand = ValueTransformation.SMA(length = 63),
+        stdDevLength = 50,
+        stdDevMultiplier = 2.4
+      ),
+      Indicator.VolatilityRegimeDetection(atrLength = 17, smoothingType = ValueTransformation.SMA(length = 60)),
+      Indicator
+        .ValueTracking(role = ValueRole.Volatility, source = ValueSource.Close, transformation = ValueTransformation.ATR(length = 22)),
+      Indicator.ValueTracking(role = ValueRole.Price, source = ValueSource.Close, transformation = ValueTransformation.SMA(length = 1)),
+      Indicator.ThresholdCrossing(
+        source = ValueSource.Close,
+        transformation = ValueTransformation.RSI(length = 8),
+        upperBoundary = 68.0,
+        lowerBoundary = 31.0
+      )
+    ),
+    rules = s10V2Rules(atrStop = 12.0)
+  )
+
   // GA-optimized indicator params for s10 (rules unchanged). Top #1 and training fitness leader from
   // ga-optimisation-2026-09-17-0315-s10_shuffle.md
   // training 0.784496 -> validation 0.000000, retaining 0.0%, shuffled GA.
@@ -456,6 +641,198 @@ object TestStrategy {
     rules = s10OptimizedRules(atrStop = 8.5)
   )
 
+  // Found by ga-optimisation-2026-12-24-1553-s10_optimized_v21_ga_refine.md (GA, starting from s10_optimized_v21). Changed: trend line,
+  // band average, deviation length, band multiplier, regime ATR, regime average, stop ATR, RSI length, upper RSI bound, lower RSI bound
+  // and stop distance.
+  // Reference only: not tested. Final rank 1 and highest search score: old score 0.719297 on the searched years, 0.000000 on
+  // 2025-08..2025-11.
+  // 2021-07..2025-06, searched: net=13834.13555, closed=1738, forced=4, win=66.92%, exp=7.959802, PF=1.508, DD=2.15%, Sharpe=2.254
+  // 2025-12..2026-06, used to develop s10_v2: net=813.95107, closed=246, forced=3, win=68.70%, exp=3.308744, PF=1.209, DD=1.67%, Sharpe=1.281
+  val s10_optimized_v32 = TestStrategy(
+    indicator = Indicator.compositeAnyOf(
+      Indicator
+        .TrendChangeDetection(source = ValueSource.HLC3, transformation = ValueTransformation.JMA(length = 66, phase = 60, power = 1)),
+      Indicator.BollingerBands(
+        source = ValueSource.Close,
+        middleBand = ValueTransformation.SMA(length = 47),
+        stdDevLength = 48,
+        stdDevMultiplier = 2.5
+      ),
+      Indicator.VolatilityRegimeDetection(atrLength = 23, smoothingType = ValueTransformation.SMA(length = 52)),
+      Indicator
+        .ValueTracking(role = ValueRole.Volatility, source = ValueSource.Close, transformation = ValueTransformation.ATR(length = 21)),
+      Indicator.ValueTracking(role = ValueRole.Price, source = ValueSource.Close, transformation = ValueTransformation.SMA(length = 1)),
+      Indicator.ThresholdCrossing(
+        source = ValueSource.Close,
+        transformation = ValueTransformation.RSI(length = 11),
+        upperBoundary = 58.0,
+        lowerBoundary = 33.0
+      ),
+      Indicator.ValueTracking(role = ValueRole.Momentum, source = ValueSource.Close, transformation = ValueTransformation.RSI(length = 12))
+    ),
+    rules = s10OptimizedRules(atrStop = 20.0)
+  )
+
+  // Found by ga-optimisation-2026-12-24-1609-s10_optimized_v21_ga_explore.md (GA, starting from s10_optimized_v21). Changed: trend line,
+  // band average, deviation length, band multiplier, regime ATR, regime average, stop ATR, RSI length, upper RSI bound, lower RSI bound,
+  // momentum RSI and stop distance.
+  // Reference only: not tested. Final rank 1 and highest search score: old score 0.718505 on the searched years, 0.000000 on
+  // 2025-08..2025-11.
+  // 2021-07..2025-06, searched: net=13884.28306, closed=1763, forced=4, win=67.16%, exp=7.875373, PF=1.509, DD=2.33%, Sharpe=2.585
+  // 2025-12..2026-06, used to develop s10_v2: net=278.87012, closed=245, forced=3, win=66.12%, exp=1.138245, PF=1.067, DD=1.81%, Sharpe=0.436
+  val s10_optimized_v33 = TestStrategy(
+    indicator = Indicator.compositeAnyOf(
+      Indicator
+        .TrendChangeDetection(source = ValueSource.HLC3, transformation = ValueTransformation.JMA(length = 68, phase = 100, power = 1)),
+      Indicator.BollingerBands(
+        source = ValueSource.Close,
+        middleBand = ValueTransformation.SMA(length = 47),
+        stdDevLength = 47,
+        stdDevMultiplier = 2.5
+      ),
+      Indicator.VolatilityRegimeDetection(atrLength = 19, smoothingType = ValueTransformation.SMA(length = 46)),
+      Indicator
+        .ValueTracking(role = ValueRole.Volatility, source = ValueSource.Close, transformation = ValueTransformation.ATR(length = 20)),
+      Indicator.ValueTracking(role = ValueRole.Price, source = ValueSource.Close, transformation = ValueTransformation.SMA(length = 1)),
+      Indicator.ThresholdCrossing(
+        source = ValueSource.Close,
+        transformation = ValueTransformation.RSI(length = 11),
+        upperBoundary = 58.0,
+        lowerBoundary = 33.0
+      ),
+      Indicator.ValueTracking(role = ValueRole.Momentum, source = ValueSource.Close, transformation = ValueTransformation.RSI(length = 7))
+    ),
+    rules = s10OptimizedRules(atrStop = 18.5)
+  )
+
+  // Found by scga-optimisation-2026-12-24-1624-s10_optimized_v21_scga_explore.md (SCGA, starting from s10_optimized_v21). Changed: trend
+  // line, band average, deviation length, band multiplier, regime ATR, regime average, stop ATR, RSI length, upper RSI bound, lower RSI
+  // bound, momentum RSI and stop distance.
+  // Reference only: not tested. Final rank 1 and highest search score: old score 0.675519 on the searched years, 0.000000 on
+  // 2025-08..2025-11.
+  // 2021-07..2025-06, searched: net=11192.48819, closed=1536, forced=4, win=71.16%, exp=7.286776, PF=1.672, DD=1.31%, Sharpe=3.043
+  // 2025-12..2026-06, used to develop s10_v2: net=-155.94774, closed=187, forced=1, win=63.64%, exp=-0.833945, PF=0.930, DD=1.27%, Sharpe=-0.260
+  val s10_optimized_v34 = TestStrategy(
+    indicator = Indicator.compositeAnyOf(
+      Indicator
+        .TrendChangeDetection(source = ValueSource.HLC3, transformation = ValueTransformation.JMA(length = 41, phase = 81, power = 1)),
+      Indicator.BollingerBands(
+        source = ValueSource.Close,
+        middleBand = ValueTransformation.SMA(length = 78),
+        stdDevLength = 42,
+        stdDevMultiplier = 3.3
+      ),
+      Indicator.VolatilityRegimeDetection(atrLength = 7, smoothingType = ValueTransformation.SMA(length = 11)),
+      Indicator
+        .ValueTracking(role = ValueRole.Volatility, source = ValueSource.Close, transformation = ValueTransformation.ATR(length = 7)),
+      Indicator.ValueTracking(role = ValueRole.Price, source = ValueSource.Close, transformation = ValueTransformation.SMA(length = 1)),
+      Indicator.ThresholdCrossing(
+        source = ValueSource.Close,
+        transformation = ValueTransformation.RSI(length = 6),
+        upperBoundary = 73.0,
+        lowerBoundary = 37.0
+      ),
+      Indicator.ValueTracking(role = ValueRole.Momentum, source = ValueSource.Close, transformation = ValueTransformation.RSI(length = 9))
+    ),
+    rules = s10OptimizedRules(atrStop = 18.0)
+  )
+
+  // Found by ga-optimisation-2026-12-24-2201-s10_optimized_v21_ga_refine.md (GA, starting from s10_optimized_v21). Changed: trend line,
+  // band average, deviation length, band multiplier, regime average, stop ATR, RSI length, upper RSI bound, lower RSI bound, momentum RSI
+  // and stop distance.
+  // Reference only: not tested. Final rank 1 and highest search score: t-statistic score 2.042508 on the searched years, -1.971100 on
+  // 2025-08..2025-11.
+  // 2021-07..2025-06, searched: net=7373.20513, closed=1739, forced=4, win=63.77%, exp=4.239911, PF=1.353, DD=2.64%, Sharpe=1.965
+  // 2025-12..2026-06, used to develop s10_v2: net=1268.96029, closed=240, forced=2, win=70.00%, exp=5.287335, PF=1.583, DD=1.08%, Sharpe=2.475
+  val s10_optimized_v35 = TestStrategy(
+    indicator = Indicator.compositeAnyOf(
+      Indicator
+        .TrendChangeDetection(source = ValueSource.HLC3, transformation = ValueTransformation.JMA(length = 77, phase = 56, power = 2)),
+      Indicator.BollingerBands(
+        source = ValueSource.Close,
+        middleBand = ValueTransformation.SMA(length = 35),
+        stdDevLength = 41,
+        stdDevMultiplier = 2.6
+      ),
+      Indicator.VolatilityRegimeDetection(atrLength = 22, smoothingType = ValueTransformation.SMA(length = 48)),
+      Indicator
+        .ValueTracking(role = ValueRole.Volatility, source = ValueSource.Close, transformation = ValueTransformation.ATR(length = 9)),
+      Indicator.ValueTracking(role = ValueRole.Price, source = ValueSource.Close, transformation = ValueTransformation.SMA(length = 1)),
+      Indicator.ThresholdCrossing(
+        source = ValueSource.Close,
+        transformation = ValueTransformation.RSI(length = 5),
+        upperBoundary = 62.0,
+        lowerBoundary = 26.0
+      ),
+      Indicator.ValueTracking(role = ValueRole.Momentum, source = ValueSource.Close, transformation = ValueTransformation.RSI(length = 6))
+    ),
+    rules = s10OptimizedRules(atrStop = 11.5)
+  )
+
+  // Found by ga-optimisation-2026-12-24-2215-s10_optimized_v21_ga_explore.md (GA, starting from s10_optimized_v21). Changed: trend line,
+  // band average, deviation length, band multiplier, regime ATR, stop ATR, RSI length, upper RSI bound, lower RSI bound, momentum RSI and
+  // stop distance.
+  // Reference only: not tested. Final rank 1 and highest search score: t-statistic score 2.042570 on the searched years, -2.432200 on
+  // 2025-08..2025-11.
+  // 2021-07..2025-06, searched: net=7598.84601, closed=1769, forced=4, win=63.71%, exp=4.295560, PF=1.351, DD=2.81%, Sharpe=1.969
+  // 2025-12..2026-06, used to develop s10_v2: net=1107.16492, closed=254, forced=2, win=68.90%, exp=4.358917, PF=1.421, DD=0.97%, Sharpe=2.154
+  val s10_optimized_v36 = TestStrategy(
+    indicator = Indicator.compositeAnyOf(
+      Indicator
+        .TrendChangeDetection(source = ValueSource.HLC3, transformation = ValueTransformation.JMA(length = 79, phase = 69, power = 2)),
+      Indicator.BollingerBands(
+        source = ValueSource.Close,
+        middleBand = ValueTransformation.SMA(length = 37),
+        stdDevLength = 41,
+        stdDevMultiplier = 2.6
+      ),
+      Indicator.VolatilityRegimeDetection(atrLength = 21, smoothingType = ValueTransformation.SMA(length = 49)),
+      Indicator
+        .ValueTracking(role = ValueRole.Volatility, source = ValueSource.Close, transformation = ValueTransformation.ATR(length = 16)),
+      Indicator.ValueTracking(role = ValueRole.Price, source = ValueSource.Close, transformation = ValueTransformation.SMA(length = 1)),
+      Indicator.ThresholdCrossing(
+        source = ValueSource.Close,
+        transformation = ValueTransformation.RSI(length = 5),
+        upperBoundary = 62.0,
+        lowerBoundary = 26.0
+      ),
+      Indicator.ValueTracking(role = ValueRole.Momentum, source = ValueSource.Close, transformation = ValueTransformation.RSI(length = 13))
+    ),
+    rules = s10OptimizedRules(atrStop = 8.0)
+  )
+
+  // Found by scga-optimisation-2026-12-24-2229-s10_optimized_v21_scga_explore.md (SCGA, starting from s10_optimized_v21). Changed: trend
+  // line, band average, deviation length, band multiplier, regime ATR, regime average, stop ATR, RSI length, lower RSI bound, momentum RSI
+  // and stop distance.
+  // Reference only: not tested. Final rank 1 and highest search score: t-statistic score 2.200833 on the searched years, -1.239800 on
+  // 2025-08..2025-11.
+  // 2021-07..2025-06, searched: net=8312.84238, closed=1424, forced=4, win=67.28%, exp=5.837670, PF=1.455, DD=1.61%, Sharpe=2.928
+  // 2025-12..2026-06, used to develop s10_v2: net=-201.28637, closed=187, forced=2, win=62.03%, exp=-1.076398, PF=0.930, DD=1.70%, Sharpe=-0.369
+  val s10_optimized_v37 = TestStrategy(
+    indicator = Indicator.compositeAnyOf(
+      Indicator
+        .TrendChangeDetection(source = ValueSource.HLC3, transformation = ValueTransformation.JMA(length = 70, phase = 58, power = 1)),
+      Indicator.BollingerBands(
+        source = ValueSource.Close,
+        middleBand = ValueTransformation.SMA(length = 60),
+        stdDevLength = 50,
+        stdDevMultiplier = 2.8
+      ),
+      Indicator.VolatilityRegimeDetection(atrLength = 11, smoothingType = ValueTransformation.SMA(length = 21)),
+      Indicator
+        .ValueTracking(role = ValueRole.Volatility, source = ValueSource.Close, transformation = ValueTransformation.ATR(length = 34)),
+      Indicator.ValueTracking(role = ValueRole.Price, source = ValueSource.Close, transformation = ValueTransformation.SMA(length = 1)),
+      Indicator.ThresholdCrossing(
+        source = ValueSource.Close,
+        transformation = ValueTransformation.RSI(length = 6),
+        upperBoundary = 64.0,
+        lowerBoundary = 27.0
+      ),
+      Indicator.ValueTracking(role = ValueRole.Momentum, source = ValueSource.Close, transformation = ValueTransformation.RSI(length = 9))
+    ),
+    rules = s10OptimizedRules(atrStop = 13.0)
+  )
+
   // SCGA-optimized params for the previous s1_v2_optimized (rules unchanged); retained research candidate.
   // Replaces the previous definition at the user's request on 2026-10-11; originally named s1_v2_optimized_v10.
   // The replaced definition and all batch comparisons are archived in docs/ga-promotions-2026-10-11.md.
@@ -499,41 +876,43 @@ object TestStrategy {
       priceStopAtr,
       priceStopClose
     ),
-    rules = TradeStrategy(
-      openRules = List(
-        Rule(
-          action = TradeAction.OpenLong,
-          conditions = Rule.Condition.allOf(
-            Rule.Condition.upwardCrossover,
-            Rule.Condition.volatilityIsLow,
-            Rule.Condition.MomentumIs(Direction.Upward),
-            Rule.Condition.Not(Rule.Condition.momentumIsInOverbought)
-          )
-        ),
-        Rule(
-          action = TradeAction.OpenShort,
-          conditions = Rule.Condition.allOf(
-            Rule.Condition.downwardCrossover,
-            Rule.Condition.volatilityIsLow,
-            Rule.Condition.MomentumIs(Direction.Downward),
-            Rule.Condition.Not(Rule.Condition.momentumIsInOversold)
-          )
+    rules = s1V2OptimizedRules(atrStop = 14.0)
+  )
+
+  private def s1V2OptimizedRules(atrStop: Double): TradeStrategy = TradeStrategy(
+    openRules = List(
+      Rule(
+        action = TradeAction.OpenLong,
+        conditions = Rule.Condition.allOf(
+          Rule.Condition.upwardCrossover,
+          Rule.Condition.volatilityIsLow,
+          Rule.Condition.MomentumIs(Direction.Upward),
+          Rule.Condition.Not(Rule.Condition.momentumIsInOverbought)
         )
       ),
-      closeRules = List(
-        Rule(
-          action = TradeAction.ClosePosition,
-          conditions = Rule.Condition.anyOf(
-            Rule.Condition.allOf(
-              Rule.Condition.positionIsBuy,
-              Rule.Condition.momentumEnteredOverbought
-            ),
-            Rule.Condition.allOf(
-              Rule.Condition.positionIsSell,
-              Rule.Condition.momentumEnteredOversold
-            ),
-            priceStop
-          )
+      Rule(
+        action = TradeAction.OpenShort,
+        conditions = Rule.Condition.allOf(
+          Rule.Condition.downwardCrossover,
+          Rule.Condition.volatilityIsLow,
+          Rule.Condition.MomentumIs(Direction.Downward),
+          Rule.Condition.Not(Rule.Condition.momentumIsInOversold)
+        )
+      )
+    ),
+    closeRules = List(
+      Rule(
+        action = TradeAction.ClosePosition,
+        conditions = Rule.Condition.anyOf(
+          Rule.Condition.allOf(
+            Rule.Condition.positionIsBuy,
+            Rule.Condition.momentumEnteredOverbought
+          ),
+          Rule.Condition.allOf(
+            Rule.Condition.positionIsSell,
+            Rule.Condition.momentumEnteredOversold
+          ),
+          Rule.Condition.PriceMovedAgainstEntry(nAtr = atrStop)
         )
       )
     )
@@ -576,6 +955,201 @@ object TestStrategy {
       priceStopClose
     ),
     rules = s1_v2_optimized.rules
+  )
+
+  // Found by ga-optimisation-2026-12-24-2009-s1_v2_optimized_ga_refine.md (GA, starting from s1_v2_optimized). Changed: first line, second
+  // line, RSI length, upper RSI bound, lower RSI bound, momentum RSI, regime ATR, regime average and stop ATR.
+  // Reference only: not tested. Highest search score, final rank 3: old score 0.208202 on the searched years, 0.000000 on
+  // 2025-08..2025-11.
+  // 2021-07..2025-06, searched: net=4596.19958, closed=1860, forced=4, win=48.07%, exp=2.471075, PF=1.109, DD=6.33%, Sharpe=0.651
+  // 2025-12..2026-06, used to develop s10_v2: net=220.67408, closed=231, forced=5, win=46.75%, exp=0.955299, PF=1.042, DD=1.96%, Sharpe=0.226
+  val s1_v2_optimized_v36 = TestStrategy(
+    indicator = Indicator.compositeAnyOf(
+      Indicator.LinesCrossing(
+        source = ValueSource.HLC3,
+        line1Transformation = ValueTransformation.JMA(length = 19, phase = 6, power = 9),
+        line2Transformation = ValueTransformation.JMA(length = 6, phase = 27, power = 7)
+      ),
+      Indicator.ThresholdCrossing(
+        source = ValueSource.Close,
+        transformation = ValueTransformation.RSI(length = 38),
+        upperBoundary = 59.0,
+        lowerBoundary = 24.0
+      ),
+      Indicator.ValueTracking(role = ValueRole.Momentum, source = ValueSource.Close, transformation = ValueTransformation.RSI(length = 32)),
+      Indicator.VolatilityRegimeDetection(atrLength = 28, smoothingType = ValueTransformation.SMA(length = 52)),
+      Indicator
+        .ValueTracking(role = ValueRole.Volatility, source = ValueSource.Close, transformation = ValueTransformation.ATR(length = 9)),
+      priceStopClose
+    ),
+    rules = s1V2OptimizedRules(atrStop = 14.0)
+  )
+
+  // Found by ga-optimisation-2026-12-24-2029-s1_v2_optimized_ga_explore.md (GA, starting from s1_v2_optimized). Changed: first line,
+  // second line, RSI length, upper RSI bound, lower RSI bound, momentum RSI, regime ATR, regime average, stop ATR and stop distance.
+  // Reference only: not tested. Highest search score, final rank 3: old score 0.459907 on the searched years, 0.000000 on
+  // 2025-08..2025-11.
+  // 2021-07..2025-06, searched: net=8665.86304, closed=1407, forced=1, win=72.14%, exp=6.159107, PF=1.465, DD=2.45%, Sharpe=2.090
+  // 2025-12..2026-06, used to develop s10_v2: net=-27.10056, closed=203, forced=1, win=69.95%, exp=-0.133500, PF=0.991, DD=1.32%, Sharpe=-0.034
+  val s1_v2_optimized_v37 = TestStrategy(
+    indicator = Indicator.compositeAnyOf(
+      Indicator.LinesCrossing(
+        source = ValueSource.HLC3,
+        line1Transformation = ValueTransformation.JMA(length = 80, phase = -61, power = 6),
+        line2Transformation = ValueTransformation.JMA(length = 32, phase = 81, power = 1)
+      ),
+      Indicator.ThresholdCrossing(
+        source = ValueSource.Close,
+        transformation = ValueTransformation.RSI(length = 11),
+        upperBoundary = 67.0,
+        lowerBoundary = 33.0
+      ),
+      Indicator.ValueTracking(role = ValueRole.Momentum, source = ValueSource.Close, transformation = ValueTransformation.RSI(length = 50)),
+      Indicator.VolatilityRegimeDetection(atrLength = 30, smoothingType = ValueTransformation.SMA(length = 27)),
+      Indicator
+        .ValueTracking(role = ValueRole.Volatility, source = ValueSource.Close, transformation = ValueTransformation.ATR(length = 11)),
+      priceStopClose
+    ),
+    rules = s1V2OptimizedRules(atrStop = 19.0)
+  )
+
+  // Found by scga-optimisation-2026-12-24-2048-s1_v2_optimized_scga_explore.md (SCGA, starting from s1_v2_optimized). Changed: first line,
+  // second line, RSI length, upper RSI bound, lower RSI bound, momentum RSI, regime ATR, regime average, stop ATR and stop distance.
+  // Reference only: failed the long-history test (t=-1.43). Final rank 1: old score 0.511539 on the searched years, 0.093168 on
+  // 2025-08..2025-11.
+  // 2021-07..2025-06, searched: net=8541.37232, closed=1622, forced=4, win=67.82%, exp=5.265951, PF=1.340, DD=2.75%, Sharpe=1.693
+  // 2025-12..2026-06, used to develop s10_v2: net=-561.53077, closed=223, forced=1, win=66.37%, exp=-2.518075, PF=0.867, DD=2.02%, Sharpe=-1.140
+  val s1_v2_optimized_v38 = TestStrategy(
+    indicator = Indicator.compositeAnyOf(
+      Indicator.LinesCrossing(
+        source = ValueSource.HLC3,
+        line1Transformation = ValueTransformation.JMA(length = 30, phase = 59, power = 3),
+        line2Transformation = ValueTransformation.JMA(length = 88, phase = 82, power = 8)
+      ),
+      Indicator.ThresholdCrossing(
+        source = ValueSource.Close,
+        transformation = ValueTransformation.RSI(length = 13),
+        upperBoundary = 67.0,
+        lowerBoundary = 36.0
+      ),
+      Indicator.ValueTracking(role = ValueRole.Momentum, source = ValueSource.Close, transformation = ValueTransformation.RSI(length = 25)),
+      Indicator.VolatilityRegimeDetection(atrLength = 8, smoothingType = ValueTransformation.SMA(length = 8)),
+      Indicator
+        .ValueTracking(role = ValueRole.Volatility, source = ValueSource.Close, transformation = ValueTransformation.ATR(length = 24)),
+      priceStopClose
+    ),
+    rules = s1V2OptimizedRules(atrStop = 17.0)
+  )
+
+  // Found by scga-optimisation-2026-12-24-2048-s1_v2_optimized_scga_explore.md (SCGA, starting from s1_v2_optimized). Changed: first line,
+  // second line, RSI length, upper RSI bound, lower RSI bound, momentum RSI, regime ATR, regime average and stop distance.
+  // Reference only: not tested. Highest search score, final rank 9: old score 0.519866 on the searched years, 0.000000 on
+  // 2025-08..2025-11.
+  // 2021-07..2025-06, searched: net=9385.06866, closed=1608, forced=5, win=68.60%, exp=5.836485, PF=1.398, DD=2.51%, Sharpe=1.690
+  // 2025-12..2026-06, used to develop s10_v2: net=-211.84801, closed=226, forced=1, win=66.81%, exp=-0.937381, PF=0.947, DD=1.53%, Sharpe=-0.376
+  val s1_v2_optimized_v39 = TestStrategy(
+    indicator = Indicator.compositeAnyOf(
+      Indicator.LinesCrossing(
+        source = ValueSource.HLC3,
+        line1Transformation = ValueTransformation.JMA(length = 30, phase = 59, power = 3),
+        line2Transformation = ValueTransformation.JMA(length = 88, phase = 82, power = 8)
+      ),
+      Indicator.ThresholdCrossing(
+        source = ValueSource.Close,
+        transformation = ValueTransformation.RSI(length = 13),
+        upperBoundary = 66.0,
+        lowerBoundary = 36.0
+      ),
+      Indicator.ValueTracking(role = ValueRole.Momentum, source = ValueSource.Close, transformation = ValueTransformation.RSI(length = 23)),
+      Indicator.VolatilityRegimeDetection(atrLength = 7, smoothingType = ValueTransformation.SMA(length = 7)),
+      priceStopAtr,
+      priceStopClose
+    ),
+    rules = s1V2OptimizedRules(atrStop = 18.0)
+  )
+
+  // Found by ga-optimisation-2026-12-25-0155-s1_v2_optimized_ga_refine.md (GA, starting from s1_v2_optimized). Changed: first line, second
+  // line, RSI length, upper RSI bound, lower RSI bound, regime ATR, regime average, stop ATR and stop distance.
+  // Reference only: not tested. Highest search score, final rank 3: t-statistic score 2.000775 on the searched years, -0.709900 on
+  // 2025-08..2025-11.
+  // 2021-07..2025-06, searched: net=8978.52763, closed=3179, forced=1, win=62.16%, exp=2.824325, PF=1.298, DD=1.74%, Sharpe=2.191
+  // 2025-12..2026-06, used to develop s10_v2: net=-840.85786, closed=468, forced=0, win=60.90%, exp=-1.796705, PF=0.831, DD=1.78%, Sharpe=-1.060
+  val s1_v2_optimized_v40 = TestStrategy(
+    indicator = Indicator.compositeAnyOf(
+      Indicator.LinesCrossing(
+        source = ValueSource.HLC3,
+        line1Transformation = ValueTransformation.JMA(length = 9, phase = 53, power = 6),
+        line2Transformation = ValueTransformation.JMA(length = 34, phase = 79, power = 1)
+      ),
+      Indicator.ThresholdCrossing(
+        source = ValueSource.Close,
+        transformation = ValueTransformation.RSI(length = 15),
+        upperBoundary = 62.0,
+        lowerBoundary = 45.0
+      ),
+      Indicator.ValueTracking(role = ValueRole.Momentum, source = ValueSource.Close, transformation = ValueTransformation.RSI(length = 47)),
+      Indicator.VolatilityRegimeDetection(atrLength = 34, smoothingType = ValueTransformation.SMA(length = 35)),
+      Indicator
+        .ValueTracking(role = ValueRole.Volatility, source = ValueSource.Close, transformation = ValueTransformation.ATR(length = 34)),
+      priceStopClose
+    ),
+    rules = s1V2OptimizedRules(atrStop = 12.5)
+  )
+
+  // Found by ga-optimisation-2026-12-25-0213-s1_v2_optimized_ga_explore.md (GA, starting from s1_v2_optimized). Changed: first line,
+  // second line, RSI length, upper RSI bound, lower RSI bound, momentum RSI, regime average, stop ATR and stop distance.
+  // Reference only: not tested. Highest search score, final rank 3: t-statistic score 2.017600 on the searched years, -1.280500 on
+  // 2025-08..2025-11.
+  // 2021-07..2025-06, searched: net=7498.21254, closed=1566, forced=2, win=66.99%, exp=4.788131, PF=1.384, DD=3.52%, Sharpe=1.893
+  // 2025-12..2026-06, used to develop s10_v2: net=-496.84197, closed=239, forced=4, win=61.51%, exp=-2.078837, PF=0.843, DD=1.04%, Sharpe=-1.413
+  val s1_v2_optimized_v41 = TestStrategy(
+    indicator = Indicator.compositeAnyOf(
+      Indicator.LinesCrossing(
+        source = ValueSource.HLC3,
+        line1Transformation = ValueTransformation.JMA(length = 24, phase = 58, power = 3),
+        line2Transformation = ValueTransformation.JMA(length = 14, phase = -7, power = 7)
+      ),
+      Indicator.ThresholdCrossing(
+        source = ValueSource.Close,
+        transformation = ValueTransformation.RSI(length = 8),
+        upperBoundary = 73.0,
+        lowerBoundary = 28.0
+      ),
+      Indicator.ValueTracking(role = ValueRole.Momentum, source = ValueSource.Close, transformation = ValueTransformation.RSI(length = 24)),
+      Indicator.VolatilityRegimeDetection(atrLength = 32, smoothingType = ValueTransformation.SMA(length = 74)),
+      Indicator
+        .ValueTracking(role = ValueRole.Volatility, source = ValueSource.Close, transformation = ValueTransformation.ATR(length = 21)),
+      priceStopClose
+    ),
+    rules = s1V2OptimizedRules(atrStop = 15.5)
+  )
+
+  // Found by scga-optimisation-2026-12-25-0231-s1_v2_optimized_scga_explore.md (SCGA, starting from s1_v2_optimized). Changed: first line,
+  // second line, RSI length, upper RSI bound, lower RSI bound, momentum RSI, regime ATR, regime average, stop ATR and stop distance.
+  // Reference only: not tested. Highest search score, final rank 17: t-statistic score 2.028458 on the searched years, -0.260300 on
+  // 2025-08..2025-11.
+  // 2021-07..2025-06, searched: net=7230.25997, closed=1604, forced=2, win=71.88%, exp=4.507643, PF=1.390, DD=2.74%, Sharpe=1.912
+  // 2025-12..2026-06, used to develop s10_v2: net=651.83305, closed=221, forced=0, win=71.49%, exp=2.949471, PF=1.283, DD=1.00%, Sharpe=1.210
+  val s1_v2_optimized_v42 = TestStrategy(
+    indicator = Indicator.compositeAnyOf(
+      Indicator.LinesCrossing(
+        source = ValueSource.HLC3,
+        line1Transformation = ValueTransformation.JMA(length = 10, phase = 84, power = 2),
+        line2Transformation = ValueTransformation.JMA(length = 24, phase = 37, power = 8)
+      ),
+      Indicator.ThresholdCrossing(
+        source = ValueSource.Close,
+        transformation = ValueTransformation.RSI(length = 23),
+        upperBoundary = 54.0,
+        lowerBoundary = 43.0
+      ),
+      Indicator.ValueTracking(role = ValueRole.Momentum, source = ValueSource.Close, transformation = ValueTransformation.RSI(length = 20)),
+      Indicator.VolatilityRegimeDetection(atrLength = 16, smoothingType = ValueTransformation.SMA(length = 42)),
+      Indicator
+        .ValueTracking(role = ValueRole.Volatility, source = ValueSource.Close, transformation = ValueTransformation.ATR(length = 32)),
+      priceStopClose
+    ),
+    rules = s1V2OptimizedRules(atrStop = 17.5)
   )
 
   // GA-optimized indicator params for s2, which is no longer in this catalogue (rules unchanged). Champion from
@@ -809,6 +1383,172 @@ object TestStrategy {
     )
   )
 
+  // Found by ga-optimisation-2026-12-24-1727-s4_optimized_v20_ga_refine.md (GA, starting from s4_optimized_v20). Changed: trend line,
+  // channel EMA, channel ATR, upper RSI bound, regime ATR, regime average and trend age.
+  // Reference only: not tested. Highest search score, final rank 13: old score 0.110720 on the searched years, 0.000000 on
+  // 2025-08..2025-11.
+  // 2021-07..2025-06, searched: net=1917.64314, closed=1153, forced=2, win=66.78%, exp=1.663177, PF=1.116, DD=5.14%, Sharpe=0.493
+  // 2025-12..2026-06, used to develop s10_v2: net=559.09736, closed=156, forced=1, win=67.31%, exp=3.583957, PF=1.347, DD=0.93%, Sharpe=0.964
+  val s4_optimized_v28 = TestStrategy(
+    indicator = Indicator.compositeAnyOf(
+      Indicator
+        .TrendChangeDetection(source = ValueSource.HLC3, transformation = ValueTransformation.JMA(length = 80, phase = -99, power = 2)),
+      Indicator
+        .KeltnerChannel(source = ValueSource.Close, middleBand = ValueTransformation.EMA(length = 36), atrLength = 20, atrMultiplier = 2.9),
+      Indicator.ThresholdCrossing(
+        source = ValueSource.Close,
+        transformation = ValueTransformation.RSI(length = 13),
+        upperBoundary = 68.0,
+        lowerBoundary = 31.0
+      ),
+      Indicator.VolatilityRegimeDetection(atrLength = 14, smoothingType = ValueTransformation.SMA(length = 54))
+    ),
+    rules = s4OptimizedV2Rules(trendAge = 4.hours)
+  )
+
+  // Found by ga-optimisation-2026-12-24-1736-s4_optimized_v20_ga_explore.md (GA, starting from s4_optimized_v20). Changed: trend line,
+  // channel EMA, channel ATR, channel multiplier, RSI length, upper RSI bound, lower RSI bound, regime ATR, regime average and trend age.
+  // Reference only: not tested. Highest search score, final rank 2: old score 0.134847 on the searched years, 0.000000 on
+  // 2025-08..2025-11.
+  // 2021-07..2025-06, searched: net=1716.37731, closed=1559, forced=2, win=74.92%, exp=1.100948, PF=1.067, DD=6.21%, Sharpe=0.379
+  // 2025-12..2026-06, used to develop s10_v2: net=95.67379, closed=241, forced=1, win=75.10%, exp=0.396987, PF=1.031, DD=1.91%, Sharpe=0.169
+  val s4_optimized_v29 = TestStrategy(
+    indicator = Indicator.compositeAnyOf(
+      Indicator
+        .TrendChangeDetection(source = ValueSource.HLC3, transformation = ValueTransformation.JMA(length = 86, phase = -66, power = 1)),
+      Indicator
+        .KeltnerChannel(source = ValueSource.Close, middleBand = ValueTransformation.EMA(length = 34), atrLength = 28, atrMultiplier = 2.1),
+      Indicator.ThresholdCrossing(
+        source = ValueSource.Close,
+        transformation = ValueTransformation.RSI(length = 14),
+        upperBoundary = 70.0,
+        lowerBoundary = 33.0
+      ),
+      Indicator.VolatilityRegimeDetection(atrLength = 23, smoothingType = ValueTransformation.SMA(length = 50))
+    ),
+    rules = s4OptimizedV2Rules(trendAge = 2.hours)
+  )
+
+  // Found by scga-optimisation-2026-12-24-1747-s4_optimized_v20_scga_explore.md (SCGA, starting from s4_optimized_v20). Changed: trend
+  // line, channel EMA, channel ATR, channel multiplier, RSI length, upper RSI bound, lower RSI bound, regime ATR and regime average.
+  // Reference only: failed the long-history test (t=-1.76). Final rank 1: old score 0.073021 on the searched years, 0.271693 on
+  // 2025-08..2025-11.
+  // 2021-07..2025-06, searched: net=55.62394, closed=1399, forced=0, win=56.18%, exp=0.039760, PF=1.003, DD=5.93%, Sharpe=0.022
+  // 2025-12..2026-06, used to develop s10_v2: net=527.99820, closed=204, forced=1, win=62.26%, exp=2.588226, PF=1.292, DD=0.97%, Sharpe=1.636
+  val s4_optimized_v30 = TestStrategy(
+    indicator = Indicator.compositeAnyOf(
+      Indicator
+        .TrendChangeDetection(source = ValueSource.HLC3, transformation = ValueTransformation.JMA(length = 79, phase = -100, power = 1)),
+      Indicator.KeltnerChannel(
+        source = ValueSource.Close,
+        middleBand = ValueTransformation.EMA(length = 100),
+        atrLength = 30,
+        atrMultiplier = 3.7
+      ),
+      Indicator.ThresholdCrossing(
+        source = ValueSource.Close,
+        transformation = ValueTransformation.RSI(length = 5),
+        upperBoundary = 77.0,
+        lowerBoundary = 50.0
+      ),
+      Indicator.VolatilityRegimeDetection(atrLength = 19, smoothingType = ValueTransformation.SMA(length = 44))
+    ),
+    rules = s4OptimizedV2Rules(trendAge = 6.hours)
+  )
+
+  // Found by scga-optimisation-2026-12-24-1747-s4_optimized_v20_scga_explore.md (SCGA, starting from s4_optimized_v20). Changed: trend
+  // line, channel EMA, channel ATR, channel multiplier, RSI length, upper RSI bound, lower RSI bound, regime average and trend age.
+  // Reference only: not tested. Highest search score, final rank 4: old score 0.172455 on the searched years, 0.000000 on
+  // 2025-08..2025-11.
+  // 2021-07..2025-06, searched: net=2581.19948, closed=1132, forced=1, win=63.87%, exp=2.280212, PF=1.197, DD=3.98%, Sharpe=0.829
+  // 2025-12..2026-06, used to develop s10_v2: net=439.40179, closed=153, forced=0, win=66.67%, exp=2.871907, PF=1.295, DD=0.99%, Sharpe=1.066
+  val s4_optimized_v31 = TestStrategy(
+    indicator = Indicator.compositeAnyOf(
+      Indicator
+        .TrendChangeDetection(source = ValueSource.HLC3, transformation = ValueTransformation.JMA(length = 75, phase = -52, power = 1)),
+      Indicator
+        .KeltnerChannel(source = ValueSource.Close, middleBand = ValueTransformation.EMA(length = 36), atrLength = 36, atrMultiplier = 2.8),
+      Indicator.ThresholdCrossing(
+        source = ValueSource.Close,
+        transformation = ValueTransformation.RSI(length = 5),
+        upperBoundary = 77.0,
+        lowerBoundary = 36.0
+      ),
+      Indicator.VolatilityRegimeDetection(atrLength = 22, smoothingType = ValueTransformation.SMA(length = 55))
+    ),
+    rules = s4OptimizedV2Rules(trendAge = 1.hour)
+  )
+
+  // Found by ga-optimisation-2026-12-24-2328-s4_optimized_v20_ga_refine.md (GA, starting from s4_optimized_v20). Changed: trend line,
+  // channel EMA, channel ATR, channel multiplier, upper RSI bound, lower RSI bound, regime ATR, regime average and trend age.
+  // Reference only: not tested. Highest search score, final rank 2: t-statistic score 0.913790 on the searched years, -0.730700 on
+  // 2025-08..2025-11.
+  // 2021-07..2025-06, searched: net=1171.08038, closed=1232, forced=1, win=62.50%, exp=0.950552, PF=1.072, DD=4.70%, Sharpe=0.334
+  // 2025-12..2026-06, used to develop s10_v2: net=692.78510, closed=166, forced=0, win=64.46%, exp=4.173404, PF=1.445, DD=0.80%, Sharpe=1.373
+  val s4_optimized_v32 = TestStrategy(
+    indicator = Indicator.compositeAnyOf(
+      Indicator
+        .TrendChangeDetection(source = ValueSource.HLC3, transformation = ValueTransformation.JMA(length = 61, phase = -27, power = 2)),
+      Indicator
+        .KeltnerChannel(source = ValueSource.Close, middleBand = ValueTransformation.EMA(length = 36), atrLength = 31, atrMultiplier = 2.8),
+      Indicator.ThresholdCrossing(
+        source = ValueSource.Close,
+        transformation = ValueTransformation.RSI(length = 13),
+        upperBoundary = 68.0,
+        lowerBoundary = 33.0
+      ),
+      Indicator.VolatilityRegimeDetection(atrLength = 17, smoothingType = ValueTransformation.SMA(length = 51))
+    ),
+    rules = s4OptimizedV2Rules(trendAge = 3.hours)
+  )
+
+  // Found by ga-optimisation-2026-12-24-2337-s4_optimized_v20_ga_explore.md (GA, starting from s4_optimized_v20). Changed: trend line,
+  // channel EMA, channel ATR, RSI length, upper RSI bound, lower RSI bound, regime ATR, regime average and trend age.
+  // Reference only: not tested. Highest search score, final rank 2: t-statistic score 1.051246 on the searched years, -0.950400 on
+  // 2025-08..2025-11.
+  // 2021-07..2025-06, searched: net=2111.78525, closed=1150, forced=0, win=61.30%, exp=1.836335, PF=1.151, DD=3.41%, Sharpe=0.633
+  // 2025-12..2026-06, used to develop s10_v2: net=765.73547, closed=145, forced=0, win=62.76%, exp=5.280934, PF=1.601, DD=0.60%, Sharpe=1.665
+  val s4_optimized_v33 = TestStrategy(
+    indicator = Indicator.compositeAnyOf(
+      Indicator
+        .TrendChangeDetection(source = ValueSource.HLC3, transformation = ValueTransformation.JMA(length = 61, phase = -68, power = 2)),
+      Indicator
+        .KeltnerChannel(source = ValueSource.Close, middleBand = ValueTransformation.EMA(length = 37), atrLength = 28, atrMultiplier = 2.9),
+      Indicator.ThresholdCrossing(
+        source = ValueSource.Close,
+        transformation = ValueTransformation.RSI(length = 7),
+        upperBoundary = 72.0,
+        lowerBoundary = 35.0
+      ),
+      Indicator.VolatilityRegimeDetection(atrLength = 18, smoothingType = ValueTransformation.SMA(length = 50))
+    ),
+    rules = s4OptimizedV2Rules(trendAge = 7.hours)
+  )
+
+  // Found by scga-optimisation-2026-12-24-2346-s4_optimized_v20_scga_explore.md (SCGA, starting from s4_optimized_v20). Changed: trend
+  // line, channel EMA, channel ATR, channel multiplier, RSI length, upper RSI bound, lower RSI bound, regime ATR, regime average and trend
+  // age.
+  // Reference only: not tested. Highest search score, final rank 2: t-statistic score 1.012313 on the searched years, -1.327500 on
+  // 2025-08..2025-11.
+  // 2021-07..2025-06, searched: net=2327.66062, closed=1209, forced=0, win=64.52%, exp=1.925278, PF=1.151, DD=2.20%, Sharpe=0.806
+  // 2025-12..2026-06, used to develop s10_v2: net=232.59770, closed=160, forced=0, win=65.63%, exp=1.453736, PF=1.133, DD=0.78%, Sharpe=0.590
+  val s4_optimized_v34 = TestStrategy(
+    indicator = Indicator.compositeAnyOf(
+      Indicator
+        .TrendChangeDetection(source = ValueSource.HLC3, transformation = ValueTransformation.JMA(length = 78, phase = -45, power = 3)),
+      Indicator
+        .KeltnerChannel(source = ValueSource.Close, middleBand = ValueTransformation.EMA(length = 35), atrLength = 27, atrMultiplier = 2.8),
+      Indicator.ThresholdCrossing(
+        source = ValueSource.Close,
+        transformation = ValueTransformation.RSI(length = 7),
+        upperBoundary = 72.0,
+        lowerBoundary = 26.0
+      ),
+      Indicator.VolatilityRegimeDetection(atrLength = 10, smoothingType = ValueTransformation.SMA(length = 21))
+    ),
+    rules = s4OptimizedV2Rules(trendAge = 1.hour)
+  )
+
   // GA-optimized indicator params for s5_optimized, which is no longer in this catalogue (rules unchanged). Champion from
   // ga-optimisation-2026-08-25-2011-s5_optimized.md (training 0.387064 -> validation 0.106525, retaining 27.5%).
   // The only s5 champion of the 2026-08-25/26 batch: the shuffled twin
@@ -864,69 +1604,71 @@ object TestStrategy {
       priceStopAtr,
       priceStopClose
     ),
-    rules = TradeStrategy(
-      openRules = List(
-        Rule(
-          action = TradeAction.OpenLong,
-          conditions = Rule.Condition.allOf(
-            Rule.Condition.NoPosition,
-            Rule.Condition.anyOf(
-              // 1. Breakout Entry (Trend Following)
-              Rule.Condition.allOf(
-                Rule.Condition.trendIsUpward,
-                Rule.Condition.volatilityIsLow,                   // Squeeze
-                Rule.Condition.UpperBandCrossed(Direction.Upward) // Bollinger Breakout
-              ),
-              // 2. Reversion Entry (Counter Trend / Deep Pullback)
-              Rule.Condition.allOf(
-                Rule.Condition.LowerBandCrossed(Direction.Upward),   // Price Re-enters Channel
-                Rule.Condition.MomentumEntered(MomentumZone.Neutral) // Momentum turns up
-              )
-            )
-          )
-        ),
-        Rule(
-          action = TradeAction.OpenShort,
-          conditions = Rule.Condition.allOf(
-            Rule.Condition.NoPosition,
-            Rule.Condition.anyOf(
-              // 1. Breakout Entry
-              Rule.Condition.allOf(
-                Rule.Condition.trendIsDownward,
-                Rule.Condition.volatilityIsLow,
-                Rule.Condition.LowerBandCrossed(Direction.Downward)
-              ),
-              // 2. Reversion Entry
-              Rule.Condition.allOf(
-                Rule.Condition.UpperBandCrossed(Direction.Downward), // Price Re-enters Channel
-                Rule.Condition.MomentumEntered(MomentumZone.Neutral) // Momentum turns down
-              )
+    rules = s5Rules(atrStop = 14.0)
+  )
+
+  private def s5Rules(atrStop: Double): TradeStrategy = TradeStrategy(
+    openRules = List(
+      Rule(
+        action = TradeAction.OpenLong,
+        conditions = Rule.Condition.allOf(
+          Rule.Condition.NoPosition,
+          Rule.Condition.anyOf(
+            // 1. Breakout Entry (Trend Following)
+            Rule.Condition.allOf(
+              Rule.Condition.trendIsUpward,
+              Rule.Condition.volatilityIsLow,                   // Squeeze
+              Rule.Condition.UpperBandCrossed(Direction.Upward) // Bollinger Breakout
+            ),
+            // 2. Reversion Entry (Counter Trend / Deep Pullback)
+            Rule.Condition.allOf(
+              Rule.Condition.LowerBandCrossed(Direction.Upward),   // Price Re-enters Channel
+              Rule.Condition.MomentumEntered(MomentumZone.Neutral) // Momentum turns up
             )
           )
         )
       ),
-      closeRules = List(
-        Rule(
-          action = TradeAction.ClosePosition,
-          conditions = Rule.Condition.anyOf(
+      Rule(
+        action = TradeAction.OpenShort,
+        conditions = Rule.Condition.allOf(
+          Rule.Condition.NoPosition,
+          Rule.Condition.anyOf(
+            // 1. Breakout Entry
             Rule.Condition.allOf(
-              Rule.Condition.positionIsBuy,
-              Rule.Condition.TrendChangedTo(Direction.Downward)
+              Rule.Condition.trendIsDownward,
+              Rule.Condition.volatilityIsLow,
+              Rule.Condition.LowerBandCrossed(Direction.Downward)
             ),
+            // 2. Reversion Entry
             Rule.Condition.allOf(
-              Rule.Condition.positionIsSell,
-              Rule.Condition.TrendChangedTo(Direction.Upward)
-            ),
-            Rule.Condition.allOf(
-              Rule.Condition.positionIsBuy,
-              Rule.Condition.momentumEnteredOverbought
-            ),
-            Rule.Condition.allOf(
-              Rule.Condition.positionIsSell,
-              Rule.Condition.momentumEnteredOversold
-            ),
-            priceStop
+              Rule.Condition.UpperBandCrossed(Direction.Downward), // Price Re-enters Channel
+              Rule.Condition.MomentumEntered(MomentumZone.Neutral) // Momentum turns down
+            )
           )
+        )
+      )
+    ),
+    closeRules = List(
+      Rule(
+        action = TradeAction.ClosePosition,
+        conditions = Rule.Condition.anyOf(
+          Rule.Condition.allOf(
+            Rule.Condition.positionIsBuy,
+            Rule.Condition.TrendChangedTo(Direction.Downward)
+          ),
+          Rule.Condition.allOf(
+            Rule.Condition.positionIsSell,
+            Rule.Condition.TrendChangedTo(Direction.Upward)
+          ),
+          Rule.Condition.allOf(
+            Rule.Condition.positionIsBuy,
+            Rule.Condition.momentumEnteredOverbought
+          ),
+          Rule.Condition.allOf(
+            Rule.Condition.positionIsSell,
+            Rule.Condition.momentumEnteredOversold
+          ),
+          Rule.Condition.PriceMovedAgainstEntry(nAtr = atrStop)
         )
       )
     )
@@ -1258,6 +2000,174 @@ object TestStrategy {
     )
   )
 
+  // Found by ga-optimisation-2026-12-24-1926-s13_ga_refine.md (GA, starting from s13). Changed: trend line, band average, deviation
+  // length, band multiplier, regime ATR, regime average, RSI length, upper RSI bound and lower RSI bound.
+  // Reference only: not tested. Final rank 1 and highest search score: old score 0.662131 on the searched years, 0.000000 on
+  // 2025-08..2025-11.
+  // 2021-07..2025-06, searched: net=12024.31060, closed=1677, forced=4, win=66.85%, exp=7.170132, PF=1.498, DD=2.05%, Sharpe=2.709
+  // 2025-12..2026-06, used to develop s10_v2: net=270.39449, closed=241, forced=2, win=64.73%, exp=1.121969, PF=1.070, DD=1.35%, Sharpe=0.445
+  val s13_optimized_v34 = TestStrategy(
+    indicator = Indicator.compositeAnyOf(
+      Indicator
+        .TrendChangeDetection(source = ValueSource.HLC3, transformation = ValueTransformation.JMA(length = 80, phase = -74, power = 3)),
+      Indicator.BollingerBands(
+        source = ValueSource.Close,
+        middleBand = ValueTransformation.SMA(length = 64),
+        stdDevLength = 49,
+        stdDevMultiplier = 2.6
+      ),
+      Indicator.VolatilityRegimeDetection(atrLength = 18, smoothingType = ValueTransformation.SMA(length = 48)),
+      Indicator.ThresholdCrossing(
+        source = ValueSource.Close,
+        transformation = ValueTransformation.RSI(length = 9),
+        upperBoundary = 60.0,
+        lowerBoundary = 31.0
+      ),
+      Indicator.ValueTracking(role = ValueRole.Momentum, source = ValueSource.Close, transformation = ValueTransformation.CMF(length = 20))
+    ),
+    rules = s13.rules
+  )
+
+  // Found by ga-optimisation-2026-12-24-1940-s13_ga_explore.md (GA, starting from s13). Changed: trend line, band average, deviation
+  // length, band multiplier, regime ATR, regime average, upper RSI bound and lower RSI bound.
+  // Reference only: not tested. Final rank 1 and highest search score: old score 0.679976 on the searched years, 0.000000 on
+  // 2025-08..2025-11.
+  // 2021-07..2025-06, searched: net=11646.94501, closed=1715, forced=3, win=67.99%, exp=6.791222, PF=1.502, DD=2.53%, Sharpe=2.854
+  // 2025-12..2026-06, used to develop s10_v2: net=323.25759, closed=247, forced=1, win=63.56%, exp=1.308735, PF=1.092, DD=1.74%, Sharpe=0.718
+  val s13_optimized_v35 = TestStrategy(
+    indicator = Indicator.compositeAnyOf(
+      Indicator
+        .TrendChangeDetection(source = ValueSource.HLC3, transformation = ValueTransformation.JMA(length = 81, phase = -22, power = 4)),
+      Indicator.BollingerBands(
+        source = ValueSource.Close,
+        middleBand = ValueTransformation.SMA(length = 64),
+        stdDevLength = 50,
+        stdDevMultiplier = 2.6
+      ),
+      Indicator.VolatilityRegimeDetection(atrLength = 18, smoothingType = ValueTransformation.SMA(length = 47)),
+      Indicator.ThresholdCrossing(
+        source = ValueSource.Close,
+        transformation = ValueTransformation.RSI(length = 8),
+        upperBoundary = 66.0,
+        lowerBoundary = 34.0
+      ),
+      Indicator.ValueTracking(role = ValueRole.Momentum, source = ValueSource.Close, transformation = ValueTransformation.CMF(length = 20))
+    ),
+    rules = s13.rules
+  )
+
+  // Found by scga-optimisation-2026-12-24-1954-s13_scga_explore.md (SCGA, starting from s13). Changed: trend line, band average, deviation
+  // length, band multiplier, regime ATR, regime average, RSI length, upper RSI bound, lower RSI bound and momentum CMF.
+  // Reference only: not tested. Final rank 1 and highest search score: old score 0.762291 on the searched years, 0.000000 on
+  // 2025-08..2025-11.
+  // 2021-07..2025-06, searched: net=9800.20854, closed=1379, forced=1, win=69.62%, exp=7.106750, PF=1.696, DD=1.25%, Sharpe=2.642
+  // 2025-12..2026-06, used to develop s10_v2: net=373.39149, closed=185, forced=1, win=62.16%, exp=2.018332, PF=1.183, DD=1.07%, Sharpe=0.991
+  val s13_optimized_v36 = TestStrategy(
+    indicator = Indicator.compositeAnyOf(
+      Indicator
+        .TrendChangeDetection(source = ValueSource.HLC3, transformation = ValueTransformation.JMA(length = 55, phase = 32, power = 1)),
+      Indicator.BollingerBands(
+        source = ValueSource.Close,
+        middleBand = ValueTransformation.SMA(length = 90),
+        stdDevLength = 49,
+        stdDevMultiplier = 3.3
+      ),
+      Indicator.VolatilityRegimeDetection(atrLength = 19, smoothingType = ValueTransformation.SMA(length = 44)),
+      Indicator.ThresholdCrossing(
+        source = ValueSource.Close,
+        transformation = ValueTransformation.RSI(length = 5),
+        upperBoundary = 78.0,
+        lowerBoundary = 37.0
+      ),
+      Indicator.ValueTracking(role = ValueRole.Momentum, source = ValueSource.Close, transformation = ValueTransformation.CMF(length = 28))
+    ),
+    rules = s13.rules
+  )
+
+  // Found by ga-optimisation-2026-12-25-0115-s13_ga_refine.md (GA, starting from s13). Changed: trend line, band average, deviation
+  // length, regime ATR, regime average, RSI length, upper RSI bound, lower RSI bound and momentum CMF.
+  // Reference only: not tested. Final rank 1 and highest search score: t-statistic score 2.168342 on the searched years, -3.000000 on
+  // 2025-08..2025-11.
+  // 2021-07..2025-06, searched: net=9527.86756, closed=1622, forced=3, win=68.37%, exp=5.874148, PF=1.448, DD=1.61%, Sharpe=2.575
+  // 2025-12..2026-06, used to develop s10_v2: net=-305.39376, closed=217, forced=2, win=67.28%, exp=-1.407345, PF=0.915, DD=1.68%, Sharpe=-0.431
+  val s13_optimized_v37 = TestStrategy(
+    indicator = Indicator.compositeAnyOf(
+      Indicator
+        .TrendChangeDetection(source = ValueSource.HLC3, transformation = ValueTransformation.JMA(length = 92, phase = -48, power = 2)),
+      Indicator.BollingerBands(
+        source = ValueSource.Close,
+        middleBand = ValueTransformation.SMA(length = 68),
+        stdDevLength = 47,
+        stdDevMultiplier = 2.8
+      ),
+      Indicator.VolatilityRegimeDetection(atrLength = 25, smoothingType = ValueTransformation.SMA(length = 22)),
+      Indicator.ThresholdCrossing(
+        source = ValueSource.Close,
+        transformation = ValueTransformation.RSI(length = 7),
+        upperBoundary = 66.0,
+        lowerBoundary = 30.0
+      ),
+      Indicator.ValueTracking(role = ValueRole.Momentum, source = ValueSource.Close, transformation = ValueTransformation.CMF(length = 22))
+    ),
+    rules = s13.rules
+  )
+
+  // Found by ga-optimisation-2026-12-25-0128-s13_ga_explore.md (GA, starting from s13). Changed: trend line, band average, deviation
+  // length, band multiplier, regime ATR, regime average, RSI length, upper RSI bound, lower RSI bound and momentum CMF.
+  // Reference only: not tested. Final rank 1 and highest search score: t-statistic score 2.117475 on the searched years, -2.230800 on
+  // 2025-08..2025-11.
+  // 2021-07..2025-06, searched: net=9195.26134, closed=1566, forced=4, win=67.11%, exp=5.871814, PF=1.445, DD=2.16%, Sharpe=2.216
+  // 2025-12..2026-06, used to develop s10_v2: net=599.45158, closed=227, forced=2, win=66.52%, exp=2.640756, PF=1.199, DD=1.50%, Sharpe=1.203
+  val s13_optimized_v38 = TestStrategy(
+    indicator = Indicator.compositeAnyOf(
+      Indicator
+        .TrendChangeDetection(source = ValueSource.HLC3, transformation = ValueTransformation.JMA(length = 87, phase = -30, power = 2)),
+      Indicator.BollingerBands(
+        source = ValueSource.Close,
+        middleBand = ValueTransformation.SMA(length = 46),
+        stdDevLength = 45,
+        stdDevMultiplier = 2.6
+      ),
+      Indicator.VolatilityRegimeDetection(atrLength = 23, smoothingType = ValueTransformation.SMA(length = 51)),
+      Indicator.ThresholdCrossing(
+        source = ValueSource.Close,
+        transformation = ValueTransformation.RSI(length = 5),
+        upperBoundary = 67.0,
+        lowerBoundary = 21.0
+      ),
+      Indicator.ValueTracking(role = ValueRole.Momentum, source = ValueSource.Close, transformation = ValueTransformation.CMF(length = 25))
+    ),
+    rules = s13.rules
+  )
+
+  // Found by scga-optimisation-2026-12-25-0141-s13_scga_explore.md (SCGA, starting from s13). Changed: trend line, band average, deviation
+  // length, band multiplier, regime ATR, regime average, RSI length, upper RSI bound, lower RSI bound and momentum CMF.
+  // Reference only: not tested. Final rank 1 and highest search score: t-statistic score 2.218079 on the searched years, -1.496100 on
+  // 2025-08..2025-11.
+  // 2021-07..2025-06, searched: net=10288.01968, closed=1643, forced=3, win=67.86%, exp=6.261728, PF=1.498, DD=1.36%, Sharpe=3.208
+  // 2025-12..2026-06, used to develop s10_v2: net=513.76546, closed=239, forced=1, win=64.02%, exp=2.149646, PF=1.179, DD=1.29%, Sharpe=1.091
+  val s13_optimized_v39 = TestStrategy(
+    indicator = Indicator.compositeAnyOf(
+      Indicator
+        .TrendChangeDetection(source = ValueSource.HLC3, transformation = ValueTransformation.JMA(length = 24, phase = -47, power = 3)),
+      Indicator.BollingerBands(
+        source = ValueSource.Close,
+        middleBand = ValueTransformation.SMA(length = 63),
+        stdDevLength = 50,
+        stdDevMultiplier = 2.6
+      ),
+      Indicator.VolatilityRegimeDetection(atrLength = 13, smoothingType = ValueTransformation.SMA(length = 20)),
+      Indicator.ThresholdCrossing(
+        source = ValueSource.Close,
+        transformation = ValueTransformation.RSI(length = 6),
+        upperBoundary = 66.0,
+        lowerBoundary = 28.0
+      ),
+      Indicator.ValueTracking(role = ValueRole.Momentum, source = ValueSource.Close, transformation = ValueTransformation.CMF(length = 27))
+    ),
+    rules = s13.rules
+  )
+
   // S12: CMF Trend Confirmation
   // Enter when CMF confirms trend direction — buying pressure aligns with uptrend, selling pressure with downtrend.
   // CMF threshold cross acts as the primary entry trigger; Ichimoku Kijun-Sen provides trend context.
@@ -1303,42 +2213,44 @@ object TestStrategy {
         smoothingType = ValueTransformation.SMA(length = 20)
       )
     ),
-    rules = TradeStrategy(
-      openRules = List(
-        Rule(
-          action = TradeAction.OpenLong,
-          conditions = Rule.Condition.allOf(
-            Rule.Condition.NoPosition,
-            Rule.Condition.trendIsUpward,
-            Rule.Condition.TrendActiveFor(1.hour),
-            Rule.Condition.momentumEnteredOverbought, // CMF crossed above +0.17
-            Rule.Condition.volatilityIsLow
-          )
-        ),
-        Rule(
-          action = TradeAction.OpenShort,
-          conditions = Rule.Condition.allOf(
-            Rule.Condition.NoPosition,
-            Rule.Condition.trendIsDownward,
-            Rule.Condition.TrendActiveFor(1.hour),
-            Rule.Condition.momentumEnteredOversold, // CMF crossed below -0.17
-            Rule.Condition.volatilityIsLow
-          )
+    rules = s12Rules(trendAge = 1.hour)
+  )
+
+  private def s12Rules(trendAge: FiniteDuration): TradeStrategy = TradeStrategy(
+    openRules = List(
+      Rule(
+        action = TradeAction.OpenLong,
+        conditions = Rule.Condition.allOf(
+          Rule.Condition.NoPosition,
+          Rule.Condition.trendIsUpward,
+          Rule.Condition.TrendActiveFor(trendAge),
+          Rule.Condition.momentumEnteredOverbought, // CMF crossed above upper boundary
+          Rule.Condition.volatilityIsLow
         )
       ),
-      closeRules = List(
-        Rule(
-          action = TradeAction.ClosePosition,
-          conditions = Rule.Condition.anyOf(
-            // Ride the trend; exit only when the Ichimoku trend reverses against the position.
-            Rule.Condition.allOf(
-              Rule.Condition.positionIsBuy,
-              Rule.Condition.TrendChangedTo(Direction.Downward)
-            ),
-            Rule.Condition.allOf(
-              Rule.Condition.positionIsSell,
-              Rule.Condition.TrendChangedTo(Direction.Upward)
-            )
+      Rule(
+        action = TradeAction.OpenShort,
+        conditions = Rule.Condition.allOf(
+          Rule.Condition.NoPosition,
+          Rule.Condition.trendIsDownward,
+          Rule.Condition.TrendActiveFor(trendAge),
+          Rule.Condition.momentumEnteredOversold, // CMF crossed below lower boundary
+          Rule.Condition.volatilityIsLow
+        )
+      )
+    ),
+    closeRules = List(
+      Rule(
+        action = TradeAction.ClosePosition,
+        conditions = Rule.Condition.anyOf(
+          // Ride the trend; exit only when the Ichimoku trend reverses against the position.
+          Rule.Condition.allOf(
+            Rule.Condition.positionIsBuy,
+            Rule.Condition.TrendChangedTo(Direction.Downward)
+          ),
+          Rule.Condition.allOf(
+            Rule.Condition.positionIsSell,
+            Rule.Condition.TrendChangedTo(Direction.Upward)
           )
         )
       )
@@ -1373,46 +2285,167 @@ object TestStrategy {
       ),
       Indicator.VolatilityRegimeDetection(atrLength = 23, smoothingType = ValueTransformation.SMA(length = 57))
     ),
-    rules = TradeStrategy(
-      openRules = List(
-        Rule(
-          action = TradeAction.OpenLong,
-          conditions = Rule.Condition.allOf(
-            Rule.Condition.NoPosition,
-            Rule.Condition.trendIsUpward,
-            Rule.Condition.TrendActiveFor(4.hours),
-            Rule.Condition.momentumEnteredOverbought, // CMF crossed above 0.32
-            Rule.Condition.volatilityIsLow
-          )
-        ),
-        Rule(
-          action = TradeAction.OpenShort,
-          conditions = Rule.Condition.allOf(
-            Rule.Condition.NoPosition,
-            Rule.Condition.trendIsDownward,
-            Rule.Condition.TrendActiveFor(4.hours),
-            Rule.Condition.momentumEnteredOversold, // CMF crossed below -0.02
-            Rule.Condition.volatilityIsLow
-          )
-        )
+    rules = s12Rules(trendAge = 4.hours)
+  )
+
+  // Found by ga-optimisation-2026-12-24-2108-s12_optimized_ga_refine.md (GA, starting from s12_optimized). Changed: trend line, upper CMF
+  // bound, lower CMF bound, regime ATR, regime average and trend age.
+  // Reference only: failed the long-history test (t=-1.65). Final rank 1: old score 0.075576 on the searched years, 0.086419 on
+  // 2025-08..2025-11.
+  // 2021-07..2025-06, searched: net=84.50785, closed=1454, forced=2, win=37.55%, exp=0.058121, PF=1.004, DD=5.32%, Sharpe=0.030
+  // 2025-12..2026-06, used to develop s10_v2: net=4.95582, closed=182, forced=0, win=32.97%, exp=0.027230, PF=1.002, DD=1.59%, Sharpe=0.016
+  val s12_optimized_v19 = TestStrategy(
+    indicator = Indicator.compositeAnyOf(
+      Indicator.TrendChangeDetection(source = ValueSource.HLC3, transformation = ValueTransformation.IchimokuKijunSen(length = 18)),
+      Indicator.ThresholdCrossing(
+        source = ValueSource.Close,
+        transformation = ValueTransformation.CMF(length = 13),
+        upperBoundary = 0.34,
+        lowerBoundary = -0.06
       ),
-      closeRules = List(
-        Rule(
-          action = TradeAction.ClosePosition,
-          conditions = Rule.Condition.anyOf(
-            // Ride the trend; exit only when the Ichimoku trend reverses against the position.
-            Rule.Condition.allOf(
-              Rule.Condition.positionIsBuy,
-              Rule.Condition.TrendChangedTo(Direction.Downward)
-            ),
-            Rule.Condition.allOf(
-              Rule.Condition.positionIsSell,
-              Rule.Condition.TrendChangedTo(Direction.Upward)
-            )
-          )
-        )
-      )
-    )
+      Indicator.VolatilityRegimeDetection(atrLength = 20, smoothingType = ValueTransformation.SMA(length = 47))
+    ),
+    rules = s12Rules(trendAge = 9.hours)
+  )
+
+  // Found by ga-optimisation-2026-12-24-2108-s12_optimized_ga_refine.md (GA, starting from s12_optimized). Changed: trend line, upper CMF
+  // bound, lower CMF bound, regime ATR, regime average and trend age.
+  // Reference only: not tested. Highest search score, final rank 14: old score 0.079793 on the searched years, 0.008509 on
+  // 2025-08..2025-11.
+  // 2021-07..2025-06, searched: net=-190.12204, closed=1446, forced=3, win=36.93%, exp=-0.131481, PF=0.991, DD=4.76%, Sharpe=-0.038
+  // 2025-12..2026-06, used to develop s10_v2: net=20.70678, closed=191, forced=0, win=33.51%, exp=0.108412, PF=1.009, DD=1.64%, Sharpe=0.035
+  val s12_optimized_v20 = TestStrategy(
+    indicator = Indicator.compositeAnyOf(
+      Indicator.TrendChangeDetection(source = ValueSource.HLC3, transformation = ValueTransformation.IchimokuKijunSen(length = 19)),
+      Indicator.ThresholdCrossing(
+        source = ValueSource.Close,
+        transformation = ValueTransformation.CMF(length = 13),
+        upperBoundary = 0.34,
+        lowerBoundary = -0.06
+      ),
+      Indicator.VolatilityRegimeDetection(atrLength = 17, smoothingType = ValueTransformation.SMA(length = 53))
+    ),
+    rules = s12Rules(trendAge = 9.hours)
+  )
+
+  // Found by ga-optimisation-2026-12-24-2113-s12_optimized_ga_explore.md (GA, starting from s12_optimized). Changed: trend line, CMF
+  // length, upper CMF bound, lower CMF bound, regime ATR, regime average and trend age.
+  // Reference only: failed the long-history test (t=-1.92). Final rank 1: old score 0.079648 on the searched years, 0.005355 on
+  // 2025-08..2025-11.
+  // 2021-07..2025-06, searched: net=149.08167, closed=1811, forced=1, win=35.17%, exp=0.082320, PF=1.006, DD=5.44%, Sharpe=0.043
+  // 2025-12..2026-06, used to develop s10_v2: net=-338.02942, closed=217, forced=1, win=31.80%, exp=-1.557739, PF=0.879, DD=1.57%, Sharpe=-0.445
+  val s12_optimized_v21 = TestStrategy(
+    indicator = Indicator.compositeAnyOf(
+      Indicator.TrendChangeDetection(source = ValueSource.HLC3, transformation = ValueTransformation.IchimokuKijunSen(length = 18)),
+      Indicator.ThresholdCrossing(
+        source = ValueSource.Close,
+        transformation = ValueTransformation.CMF(length = 14),
+        upperBoundary = 0.26,
+        lowerBoundary = -0.04
+      ),
+      Indicator.VolatilityRegimeDetection(atrLength = 16, smoothingType = ValueTransformation.SMA(length = 47))
+    ),
+    rules = s12Rules(trendAge = 7.hours)
+  )
+
+  // Found by ga-optimisation-2026-12-24-2113-s12_optimized_ga_explore.md (GA, starting from s12_optimized). Changed: trend line, CMF
+  // length, upper CMF bound, lower CMF bound, regime ATR, regime average and trend age.
+  // Reference only: not tested. Highest search score, final rank 12: old score 0.082838 on the searched years, 0.000000 on
+  // 2025-08..2025-11.
+  // 2021-07..2025-06, searched: net=542.86993, closed=1882, forced=1, win=35.28%, exp=0.288454, PF=1.020, DD=5.35%, Sharpe=0.126
+  // 2025-12..2026-06, used to develop s10_v2: net=-201.96784, closed=239, forced=0, win=33.89%, exp=-0.845054, PF=0.933, DD=1.77%, Sharpe=-0.283
+  val s12_optimized_v22 = TestStrategy(
+    indicator = Indicator.compositeAnyOf(
+      Indicator.TrendChangeDetection(source = ValueSource.HLC3, transformation = ValueTransformation.IchimokuKijunSen(length = 18)),
+      Indicator.ThresholdCrossing(
+        source = ValueSource.Close,
+        transformation = ValueTransformation.CMF(length = 14),
+        upperBoundary = 0.26,
+        lowerBoundary = -0.06
+      ),
+      Indicator.VolatilityRegimeDetection(atrLength = 12, smoothingType = ValueTransformation.SMA(length = 47))
+    ),
+    rules = s12Rules(trendAge = 6.hours)
+  )
+
+  // Found by ga-optimisation-2026-12-25-0250-s12_optimized_ga_refine.md (GA, starting from s12_optimized). Changed: CMF length, upper CMF
+  // bound, regime ATR, regime average and trend age.
+  // Reference only: not tested. Final rank 1 and highest search score: t-statistic score 0.576739 on the searched years, -1.684700 on
+  // 2025-08..2025-11.
+  // 2021-07..2025-06, searched: net=341.02284, closed=1367, forced=1, win=33.14%, exp=0.249468, PF=1.025, DD=3.91%, Sharpe=0.128
+  // 2025-12..2026-06, used to develop s10_v2: net=202.76067, closed=210, forced=0, win=37.62%, exp=0.965527, PF=1.108, DD=0.55%, Sharpe=0.578
+  val s12_optimized_v23 = TestStrategy(
+    indicator = Indicator.compositeAnyOf(
+      Indicator.TrendChangeDetection(source = ValueSource.HLC3, transformation = ValueTransformation.IchimokuKijunSen(length = 11)),
+      Indicator.ThresholdCrossing(
+        source = ValueSource.Close,
+        transformation = ValueTransformation.CMF(length = 10),
+        upperBoundary = 0.28,
+        lowerBoundary = -0.02
+      ),
+      Indicator.VolatilityRegimeDetection(atrLength = 12, smoothingType = ValueTransformation.SMA(length = 32))
+    ),
+    rules = s12Rules(trendAge = 9.hours)
+  )
+
+  // Found by ga-optimisation-2026-12-25-0253-s12_optimized_ga_explore.md (GA, starting from s12_optimized). Changed: trend line, upper CMF
+  // bound, lower CMF bound, regime ATR, regime average and trend age.
+  // Reference only: not tested. Final rank 1 and highest search score: t-statistic score 0.626628 on the searched years, -0.308200 on
+  // 2025-08..2025-11.
+  // 2021-07..2025-06, searched: net=1628.35520, closed=1096, forced=1, win=36.86%, exp=1.485726, PF=1.129, DD=1.62%, Sharpe=0.701
+  // 2025-12..2026-06, used to develop s10_v2: net=63.98655, closed=149, forced=0, win=32.22%, exp=0.429440, PF=1.042, DD=0.98%, Sharpe=0.123
+  val s12_optimized_v24 = TestStrategy(
+    indicator = Indicator.compositeAnyOf(
+      Indicator.TrendChangeDetection(source = ValueSource.HLC3, transformation = ValueTransformation.IchimokuKijunSen(length = 15)),
+      Indicator.ThresholdCrossing(
+        source = ValueSource.Close,
+        transformation = ValueTransformation.CMF(length = 13),
+        upperBoundary = 0.2,
+        lowerBoundary = 0.0
+      ),
+      Indicator.VolatilityRegimeDetection(atrLength = 22, smoothingType = ValueTransformation.SMA(length = 34))
+    ),
+    rules = s12Rules(trendAge = 16.hours)
+  )
+
+  // Found by scga-optimisation-2026-12-25-0258-s12_optimized_scga_explore.md (SCGA, starting from s12_optimized). Changed: trend line, CMF
+  // length, upper CMF bound, lower CMF bound, regime ATR, regime average and trend age.
+  // Reference only: failed the long-history test (t=-0.43). Final rank 1: t-statistic score 0.242243 on the searched years, 0.315181 on
+  // 2025-08..2025-11.
+  // 2021-07..2025-06, searched: net=1417.42988, closed=912, forced=0, win=34.87%, exp=1.554199, PF=1.124, DD=2.32%, Sharpe=0.609
+  // 2025-12..2026-06, used to develop s10_v2: net=-640.62360, closed=154, forced=0, win=26.62%, exp=-4.159894, PF=0.689, DD=1.26%, Sharpe=-1.670
+  val s12_optimized_v25 = TestStrategy(
+    indicator = Indicator.compositeAnyOf(
+      Indicator.TrendChangeDetection(source = ValueSource.HLC3, transformation = ValueTransformation.IchimokuKijunSen(length = 17)),
+      Indicator.ThresholdCrossing(
+        source = ValueSource.Close,
+        transformation = ValueTransformation.CMF(length = 25),
+        upperBoundary = 0.46,
+        lowerBoundary = 0.0
+      ),
+      Indicator.VolatilityRegimeDetection(atrLength = 5, smoothingType = ValueTransformation.SMA(length = 5))
+    ),
+    rules = s12Rules(trendAge = 0.hours)
+  )
+
+  // Found by scga-optimisation-2026-12-25-0258-s12_optimized_scga_explore.md (SCGA, starting from s12_optimized). Changed: trend line, CMF
+  // length, upper CMF bound, regime ATR, regime average and trend age.
+  // Reference only: not tested. Highest search score, final rank 3: t-statistic score 0.694380 on the searched years, -1.476300 on
+  // 2025-08..2025-11.
+  // 2021-07..2025-06, searched: net=2289.75075, closed=1372, forced=1, win=36.74%, exp=1.668915, PF=1.136, DD=2.48%, Sharpe=0.731
+  // 2025-12..2026-06, used to develop s10_v2: net=-381.45980, closed=190, forced=0, win=33.16%, exp=-2.007683, PF=0.835, DD=1.63%, Sharpe=-0.699
+  val s12_optimized_v26 = TestStrategy(
+    indicator = Indicator.compositeAnyOf(
+      Indicator.TrendChangeDetection(source = ValueSource.HLC3, transformation = ValueTransformation.IchimokuKijunSen(length = 18)),
+      Indicator.ThresholdCrossing(
+        source = ValueSource.Close,
+        transformation = ValueTransformation.CMF(length = 31),
+        upperBoundary = 0.16,
+        lowerBoundary = -0.02
+      ),
+      Indicator.VolatilityRegimeDetection(atrLength = 9, smoothingType = ValueTransformation.SMA(length = 7))
+    ),
+    rules = s12Rules(trendAge = 9.hours)
   )
 
   // GA-optimized indicator params for the previous s6_optimized (rules unchanged). Champion from
@@ -1587,6 +2620,176 @@ object TestStrategy {
     )
   )
 
+  // Found by ga-optimisation-2026-12-24-1758-s6_optimized_v28_ga_refine.md (GA, starting from s6_optimized_v28). Changed: trend line, band
+  // average, deviation length, band multiplier, regime ATR, regime average, RSI length, upper RSI bound, lower RSI bound and momentum RSI.
+  // Reference only: not tested. Final rank 1 and highest search score: old score 0.691970 on the searched years, 0.000000 on
+  // 2025-08..2025-11.
+  // 2021-07..2025-06, searched: net=13639.21726, closed=1749, forced=4, win=66.78%, exp=7.798295, PF=1.504, DD=2.37%, Sharpe=2.527
+  // 2025-12..2026-06, used to develop s10_v2: net=215.33471, closed=244, forced=3, win=65.98%, exp=0.882519, PF=1.052, DD=1.89%, Sharpe=0.332
+  val s6_optimized_v34 = TestStrategy(
+    indicator = Indicator.compositeAnyOf(
+      Indicator
+        .TrendChangeDetection(source = ValueSource.HLC3, transformation = ValueTransformation.JMA(length = 63, phase = 87, power = 1)),
+      Indicator.BollingerBands(
+        source = ValueSource.Close,
+        middleBand = ValueTransformation.SMA(length = 47),
+        stdDevLength = 47,
+        stdDevMultiplier = 2.5
+      ),
+      Indicator.VolatilityRegimeDetection(atrLength = 18, smoothingType = ValueTransformation.SMA(length = 47)),
+      Indicator.ThresholdCrossing(
+        source = ValueSource.Close,
+        transformation = ValueTransformation.RSI(length = 11),
+        upperBoundary = 58.0,
+        lowerBoundary = 33.0
+      ),
+      Indicator.ValueTracking(role = ValueRole.Momentum, source = ValueSource.Close, transformation = ValueTransformation.RSI(length = 5))
+    ),
+    rules = s6_optimized.rules
+  )
+
+  // Found by ga-optimisation-2026-12-24-1811-s6_optimized_v28_ga_explore.md (GA, starting from s6_optimized_v28). Changed: trend line,
+  // band average, deviation length, band multiplier, regime ATR, regime average, RSI length, upper RSI bound, lower RSI bound and momentum
+  // RSI.
+  // Reference only: not tested. Final rank 1 and highest search score: old score 0.649054 on the searched years, 0.000000 on
+  // 2025-08..2025-11.
+  // 2021-07..2025-06, searched: net=12467.20919, closed=1702, forced=4, win=66.75%, exp=7.325035, PF=1.454, DD=2.09%, Sharpe=2.227
+  // 2025-12..2026-06, used to develop s10_v2: net=613.93727, closed=238, forced=3, win=67.65%, exp=2.579568, PF=1.155, DD=1.81%, Sharpe=0.880
+  val s6_optimized_v35 = TestStrategy(
+    indicator = Indicator.compositeAnyOf(
+      Indicator
+        .TrendChangeDetection(source = ValueSource.HLC3, transformation = ValueTransformation.JMA(length = 66, phase = 60, power = 1)),
+      Indicator.BollingerBands(
+        source = ValueSource.Close,
+        middleBand = ValueTransformation.SMA(length = 47),
+        stdDevLength = 48,
+        stdDevMultiplier = 2.5
+      ),
+      Indicator.VolatilityRegimeDetection(atrLength = 21, smoothingType = ValueTransformation.SMA(length = 55)),
+      Indicator.ThresholdCrossing(
+        source = ValueSource.Close,
+        transformation = ValueTransformation.RSI(length = 10),
+        upperBoundary = 60.0,
+        lowerBoundary = 31.0
+      ),
+      Indicator.ValueTracking(role = ValueRole.Momentum, source = ValueSource.Close, transformation = ValueTransformation.RSI(length = 6))
+    ),
+    rules = s6_optimized.rules
+  )
+
+  // Found by scga-optimisation-2026-12-24-1826-s6_optimized_v28_scga_explore.md (SCGA, starting from s6_optimized_v28). Changed: trend
+  // line, band average, deviation length, band multiplier, regime ATR, regime average, RSI length, upper RSI bound and lower RSI bound.
+  // Reference only: not tested. Final rank 1 and highest search score: old score 0.686477 on the searched years, 0.000000 on
+  // 2025-08..2025-11.
+  // 2021-07..2025-06, searched: net=13491.30433, closed=1759, forced=4, win=66.29%, exp=7.669872, PF=1.496, DD=2.68%, Sharpe=2.537
+  // 2025-12..2026-06, used to develop s10_v2: net=374.06004, closed=246, forced=3, win=66.67%, exp=1.520569, PF=1.092, DD=1.89%, Sharpe=0.514
+  val s6_optimized_v36 = TestStrategy(
+    indicator = Indicator.compositeAnyOf(
+      Indicator
+        .TrendChangeDetection(source = ValueSource.HLC3, transformation = ValueTransformation.JMA(length = 100, phase = 42, power = 2)),
+      Indicator.BollingerBands(
+        source = ValueSource.Close,
+        middleBand = ValueTransformation.SMA(length = 47),
+        stdDevLength = 47,
+        stdDevMultiplier = 2.5
+      ),
+      Indicator.VolatilityRegimeDetection(atrLength = 18, smoothingType = ValueTransformation.SMA(length = 47)),
+      Indicator.ThresholdCrossing(
+        source = ValueSource.Close,
+        transformation = ValueTransformation.RSI(length = 11),
+        upperBoundary = 58.0,
+        lowerBoundary = 33.0
+      ),
+      Indicator.ValueTracking(role = ValueRole.Momentum, source = ValueSource.Close, transformation = ValueTransformation.RSI(length = 7))
+    ),
+    rules = s6_optimized.rules
+  )
+
+  // Found by ga-optimisation-2026-12-24-2357-s6_optimized_v28_ga_refine.md (GA, starting from s6_optimized_v28). Changed: trend line, band
+  // average, deviation length, band multiplier, regime ATR, regime average, upper RSI bound, lower RSI bound and momentum RSI.
+  // Reference only: failed the long-history test (t=-0.84). Final rank 1 and highest search score: t-statistic score 1.917677 on the
+  // searched years, 0.390500 on 2025-08..2025-11.
+  // 2021-07..2025-06, searched: net=9838.11217, closed=1596, forced=4, win=65.60%, exp=6.164231, PF=1.380, DD=2.20%, Sharpe=2.345
+  // 2025-12..2026-06, used to develop s10_v2: net=1126.15698, closed=237, forced=3, win=70.89%, exp=4.751717, PF=1.308, DD=1.61%, Sharpe=2.815
+  val s6_optimized_v37 = TestStrategy(
+    indicator = Indicator.compositeAnyOf(
+      Indicator
+        .TrendChangeDetection(source = ValueSource.HLC3, transformation = ValueTransformation.JMA(length = 55, phase = 13, power = 1)),
+      Indicator.BollingerBands(
+        source = ValueSource.Close,
+        middleBand = ValueTransformation.SMA(length = 40),
+        stdDevLength = 48,
+        stdDevMultiplier = 2.5
+      ),
+      Indicator.VolatilityRegimeDetection(atrLength = 21, smoothingType = ValueTransformation.SMA(length = 52)),
+      Indicator.ThresholdCrossing(
+        source = ValueSource.Close,
+        transformation = ValueTransformation.RSI(length = 7),
+        upperBoundary = 63.0,
+        lowerBoundary = 22.0
+      ),
+      Indicator.ValueTracking(role = ValueRole.Momentum, source = ValueSource.Close, transformation = ValueTransformation.RSI(length = 9))
+    ),
+    rules = s6_optimized.rules
+  )
+
+  // Found by ga-optimisation-2026-12-25-0009-s6_optimized_v28_ga_explore.md (GA, starting from s6_optimized_v28). Changed: trend line,
+  // regime ATR, regime average, RSI length, upper RSI bound, lower RSI bound and momentum RSI.
+  // Reference only: not tested. Highest search score, final rank 2: t-statistic score 2.025217 on the searched years, -2.482500 on
+  // 2025-08..2025-11.
+  // 2021-07..2025-06, searched: net=7345.80963, closed=1729, forced=4, win=63.79%, exp=4.248589, PF=1.349, DD=2.90%, Sharpe=1.936
+  // 2025-12..2026-06, used to develop s10_v2: net=1323.44914, closed=239, forced=2, win=70.29%, exp=5.537444, PF=1.612, DD=1.41%, Sharpe=2.378
+  val s6_optimized_v38 = TestStrategy(
+    indicator = Indicator.compositeAnyOf(
+      Indicator
+        .TrendChangeDetection(source = ValueSource.HLC3, transformation = ValueTransformation.JMA(length = 73, phase = 24, power = 2)),
+      Indicator.BollingerBands(
+        source = ValueSource.Close,
+        middleBand = ValueTransformation.SMA(length = 35),
+        stdDevLength = 41,
+        stdDevMultiplier = 2.6
+      ),
+      Indicator.VolatilityRegimeDetection(atrLength = 23, smoothingType = ValueTransformation.SMA(length = 49)),
+      Indicator.ThresholdCrossing(
+        source = ValueSource.Close,
+        transformation = ValueTransformation.RSI(length = 5),
+        upperBoundary = 62.0,
+        lowerBoundary = 25.0
+      ),
+      Indicator.ValueTracking(role = ValueRole.Momentum, source = ValueSource.Close, transformation = ValueTransformation.RSI(length = 6))
+    ),
+    rules = s6_optimized.rules
+  )
+
+  // Found by scga-optimisation-2026-12-25-0021-s6_optimized_v28_scga_explore.md (SCGA, starting from s6_optimized_v28). Changed: trend
+  // line, band average, deviation length, band multiplier, regime ATR, regime average, RSI length, upper RSI bound, lower RSI bound and
+  // momentum RSI.
+  // Reference only: not tested. Highest search score, final rank 3: t-statistic score 2.197858 on the searched years, -0.283900 on
+  // 2025-08..2025-11.
+  // 2021-07..2025-06, searched: net=10131.91128, closed=1399, forced=3, win=65.90%, exp=7.242253, PF=1.486, DD=2.05%, Sharpe=2.691
+  // 2025-12..2026-06, used to develop s10_v2: net=576.49560, closed=173, forced=2, win=68.21%, exp=3.332345, PF=1.204, DD=1.64%, Sharpe=1.119
+  val s6_optimized_v39 = TestStrategy(
+    indicator = Indicator.compositeAnyOf(
+      Indicator
+        .TrendChangeDetection(source = ValueSource.HLC3, transformation = ValueTransformation.JMA(length = 51, phase = 8, power = 1)),
+      Indicator.BollingerBands(
+        source = ValueSource.Close,
+        middleBand = ValueTransformation.SMA(length = 50),
+        stdDevLength = 43,
+        stdDevMultiplier = 2.8
+      ),
+      Indicator.VolatilityRegimeDetection(atrLength = 34, smoothingType = ValueTransformation.SMA(length = 69)),
+      Indicator.ThresholdCrossing(
+        source = ValueSource.Close,
+        transformation = ValueTransformation.RSI(length = 8),
+        upperBoundary = 60.0,
+        lowerBoundary = 25.0
+      ),
+      Indicator.ValueTracking(role = ValueRole.Momentum, source = ValueSource.Close, transformation = ValueTransformation.RSI(length = 50))
+    ),
+    rules = s6_optimized.rules
+  )
+
   // GA-optimized indicator params for s2_optimized_v3 (rules unchanged). Training fitness leader from ga-optimisation-2026-09-05-2037-s2_optimized_v3_shuffle.md (training 1.169610 -> validation 0.000000, retaining 0.0%), shuffled GA.
   // BREACHES 6 constraint(s) on validation data:
   //   - profitable pair-months is 0.433, required >= 0.550
@@ -1653,6 +2856,198 @@ object TestStrategy {
         )
       )
     )
+  )
+
+  // Found by ga-optimisation-2026-12-24-1509-s2_optimized_ga_refine.md (GA, starting from s2_optimized). Changed: first line, second line,
+  // RSI length, upper RSI bound, lower RSI bound, regime ATR and regime average.
+  // Reference only: not tested. Final rank 1 and highest search score: old score 0.382288 on the searched years, 0.000000 on
+  // 2025-08..2025-11.
+  // 2021-07..2025-06, searched: net=10548.30046, closed=2334, forced=6, win=50.69%, exp=4.519409, PF=1.226, DD=4.27%, Sharpe=1.209
+  // 2025-12..2026-06, used to develop s10_v2: net=-742.74350, closed=370, forced=4, win=47.03%, exp=-2.007415, PF=0.892, DD=2.82%, Sharpe=-0.847
+  val s2_optimized_v36 = TestStrategy(
+    indicator = Indicator.compositeAnyOf(
+      Indicator.LinesCrossing(
+        source = ValueSource.HLC3,
+        line1Transformation = ValueTransformation.JMA(length = 17, phase = 64, power = 3),
+        line2Transformation = ValueTransformation.JMA(length = 28, phase = -14, power = 1)
+      ),
+      Indicator.ThresholdCrossing(
+        source = ValueSource.Close,
+        transformation = ValueTransformation.RSI(length = 27),
+        upperBoundary = 60.0,
+        lowerBoundary = 30.0
+      ),
+      Indicator.VolatilityRegimeDetection(atrLength = 8, smoothingType = ValueTransformation.SMA(length = 8))
+    ),
+    rules = s2_optimized.rules
+  )
+
+  // Found by ga-optimisation-2026-12-24-1522-s2_optimized_ga_explore.md (GA, starting from s2_optimized). Changed: first line, second
+  // line, RSI length, upper RSI bound, lower RSI bound, regime ATR and regime average.
+  // Reference only: failed the long-history test (t=-0.75). Final rank 1 and highest search score: old score 0.457959 on the searched
+  // years, 0.239584 on 2025-08..2025-11.
+  // 2021-07..2025-06, searched: net=8980.99411, closed=1958, forced=5, win=74.46%, exp=4.586820, PF=1.334, DD=3.20%, Sharpe=1.590
+  // 2025-12..2026-06, used to develop s10_v2: net=-180.97683, closed=275, forced=1, win=72.73%, exp=-0.658098, PF=0.956, DD=3.07%, Sharpe=-0.135
+  val s2_optimized_v37 = TestStrategy(
+    indicator = Indicator.compositeAnyOf(
+      Indicator.LinesCrossing(
+        source = ValueSource.HLC3,
+        line1Transformation = ValueTransformation.JMA(length = 14, phase = 51, power = 4),
+        line2Transformation = ValueTransformation.JMA(length = 20, phase = -48, power = 1)
+      ),
+      Indicator.ThresholdCrossing(
+        source = ValueSource.Close,
+        transformation = ValueTransformation.RSI(length = 50),
+        upperBoundary = 50.0,
+        lowerBoundary = 48.0
+      ),
+      Indicator.VolatilityRegimeDetection(atrLength = 30, smoothingType = ValueTransformation.SMA(length = 28))
+    ),
+    rules = s2_optimized.rules
+  )
+
+  // Found by scga-optimisation-2026-12-24-1536-s2_optimized_scga_explore.md (SCGA, starting from s2_optimized). Changed: first line,
+  // second line, RSI length, upper RSI bound, lower RSI bound, regime ATR and regime average.
+  // Reference only: failed the long-history test (t=-0.39). Final rank 1: old score 0.441056 on the searched years, 0.559156 on
+  // 2025-08..2025-11.
+  // 2021-07..2025-06, searched: net=6972.24941, closed=1765, forced=3, win=72.30%, exp=3.950283, PF=1.297, DD=3.28%, Sharpe=1.456
+  // 2025-12..2026-06, used to develop s10_v2: net=772.88769, closed=235, forced=1, win=75.75%, exp=3.288884, PF=1.306, DD=1.41%, Sharpe=1.021
+  val s2_optimized_v38 = TestStrategy(
+    indicator = Indicator.compositeAnyOf(
+      Indicator.LinesCrossing(
+        source = ValueSource.HLC3,
+        line1Transformation = ValueTransformation.JMA(length = 39, phase = 8, power = 7),
+        line2Transformation = ValueTransformation.JMA(length = 59, phase = 92, power = 2)
+      ),
+      Indicator.ThresholdCrossing(
+        source = ValueSource.Close,
+        transformation = ValueTransformation.RSI(length = 34),
+        upperBoundary = 54.0,
+        lowerBoundary = 48.0
+      ),
+      Indicator.VolatilityRegimeDetection(atrLength = 48, smoothingType = ValueTransformation.SMA(length = 95))
+    ),
+    rules = s2_optimized.rules
+  )
+
+  // Found by scga-optimisation-2026-12-24-1536-s2_optimized_scga_explore.md (SCGA, starting from s2_optimized). Changed: first line,
+  // second line, RSI length, upper RSI bound, lower RSI bound, regime ATR and regime average.
+  // Reference only: not tested. Highest search score, final rank 11: old score 0.544110 on the searched years, 0.000000 on
+  // 2025-08..2025-11.
+  // 2021-07..2025-06, searched: net=9022.31514, closed=1649, forced=3, win=73.26%, exp=5.471386, PF=1.374, DD=3.36%, Sharpe=1.762
+  // 2025-12..2026-06, used to develop s10_v2: net=592.44105, closed=249, forced=2, win=73.49%, exp=2.379281, PF=1.185, DD=2.13%, Sharpe=0.733
+  val s2_optimized_v39 = TestStrategy(
+    indicator = Indicator.compositeAnyOf(
+      Indicator.LinesCrossing(
+        source = ValueSource.HLC3,
+        line1Transformation = ValueTransformation.JMA(length = 15, phase = -15, power = 1),
+        line2Transformation = ValueTransformation.JMA(length = 36, phase = 96, power = 1)
+      ),
+      Indicator.ThresholdCrossing(
+        source = ValueSource.Close,
+        transformation = ValueTransformation.RSI(length = 34),
+        upperBoundary = 54.0,
+        lowerBoundary = 48.0
+      ),
+      Indicator.VolatilityRegimeDetection(atrLength = 15, smoothingType = ValueTransformation.SMA(length = 46))
+    ),
+    rules = s2_optimized.rules
+  )
+
+  // Found by ga-optimisation-2026-12-24-2121-s2_optimized_ga_refine.md (GA, starting from s2_optimized). Changed: first line, second line,
+  // RSI length, upper RSI bound, lower RSI bound, regime ATR and regime average.
+  // Reference only: not tested. Highest search score, final rank 11: t-statistic score 1.725667 on the searched years, 0.133400 on
+  // 2025-08..2025-11.
+  // 2021-07..2025-06, searched: net=7258.78429, closed=2016, forced=5, win=75.15%, exp=3.600587, PF=1.249, DD=3.93%, Sharpe=1.347
+  // 2025-12..2026-06, used to develop s10_v2: net=525.39597, closed=284, forced=1, win=76.06%, exp=1.849986, PF=1.137, DD=2.90%, Sharpe=0.446
+  val s2_optimized_v40 = TestStrategy(
+    indicator = Indicator.compositeAnyOf(
+      Indicator.LinesCrossing(
+        source = ValueSource.HLC3,
+        line1Transformation = ValueTransformation.JMA(length = 29, phase = 27, power = 4),
+        line2Transformation = ValueTransformation.JMA(length = 47, phase = -28, power = 4)
+      ),
+      Indicator.ThresholdCrossing(
+        source = ValueSource.Close,
+        transformation = ValueTransformation.RSI(length = 45),
+        upperBoundary = 50.0,
+        lowerBoundary = 48.0
+      ),
+      Indicator.VolatilityRegimeDetection(atrLength = 29, smoothingType = ValueTransformation.SMA(length = 29))
+    ),
+    rules = s2_optimized.rules
+  )
+
+  // Found by ga-optimisation-2026-12-24-2134-s2_optimized_ga_explore.md (GA, starting from s2_optimized). Changed: first line, second
+  // line, RSI length, upper RSI bound, lower RSI bound, regime ATR and regime average.
+  // Reference only: not tested. Highest search score, final rank 2: t-statistic score 1.904033 on the searched years, -0.283600 on
+  // 2025-08..2025-11.
+  // 2021-07..2025-06, searched: net=7137.73050, closed=2353, forced=3, win=69.49%, exp=3.033460, PF=1.267, DD=2.33%, Sharpe=1.691
+  // 2025-12..2026-06, used to develop s10_v2: net=-192.44352, closed=357, forced=1, win=71.15%, exp=-0.539057, PF=0.952, DD=2.13%, Sharpe=-0.205
+  val s2_optimized_v41 = TestStrategy(
+    indicator = Indicator.compositeAnyOf(
+      Indicator.LinesCrossing(
+        source = ValueSource.HLC3,
+        line1Transformation = ValueTransformation.JMA(length = 36, phase = 88, power = 4),
+        line2Transformation = ValueTransformation.JMA(length = 61, phase = -44, power = 3)
+      ),
+      Indicator.ThresholdCrossing(
+        source = ValueSource.Close,
+        transformation = ValueTransformation.RSI(length = 18),
+        upperBoundary = 59.0,
+        lowerBoundary = 45.0
+      ),
+      Indicator.VolatilityRegimeDetection(atrLength = 8, smoothingType = ValueTransformation.SMA(length = 35))
+    ),
+    rules = s2_optimized.rules
+  )
+
+  // Found by scga-optimisation-2026-12-24-2147-s2_optimized_scga_explore.md (SCGA, starting from s2_optimized). Changed: first line,
+  // second line, RSI length, upper RSI bound, lower RSI bound and regime average.
+  // Reference only: failed the long-history test (t=-1.35). Final rank 1: t-statistic score 1.729392 on the searched years, 0.415700 on
+  // 2025-08..2025-11.
+  // 2021-07..2025-06, searched: net=7414.85455, closed=2193, forced=5, win=73.46%, exp=3.381147, PF=1.259, DD=3.14%, Sharpe=1.359
+  // 2025-12..2026-06, used to develop s10_v2: net=-1100.13933, closed=297, forced=2, win=72.39%, exp=-3.704173, PF=0.783, DD=3.09%, Sharpe=-1.055
+  val s2_optimized_v42 = TestStrategy(
+    indicator = Indicator.compositeAnyOf(
+      Indicator.LinesCrossing(
+        source = ValueSource.HLC3,
+        line1Transformation = ValueTransformation.JMA(length = 10, phase = -86, power = 2),
+        line2Transformation = ValueTransformation.JMA(length = 5, phase = -90, power = 1)
+      ),
+      Indicator.ThresholdCrossing(
+        source = ValueSource.Close,
+        transformation = ValueTransformation.RSI(length = 40),
+        upperBoundary = 50.0,
+        lowerBoundary = 47.0
+      ),
+      Indicator.VolatilityRegimeDetection(atrLength = 37, smoothingType = ValueTransformation.SMA(length = 35))
+    ),
+    rules = s2_optimized.rules
+  )
+
+  // Found by scga-optimisation-2026-12-24-2147-s2_optimized_scga_explore.md (SCGA, starting from s2_optimized). Changed: first line,
+  // second line, RSI length, upper RSI bound, lower RSI bound, regime ATR and regime average.
+  // Reference only: not tested. Highest search score, final rank 16: t-statistic score 1.851842 on the searched years, 0.280600 on
+  // 2025-08..2025-11.
+  // 2021-07..2025-06, searched: net=7178.10725, closed=2193, forced=5, win=73.32%, exp=3.273191, PF=1.238, DD=3.15%, Sharpe=1.396
+  // 2025-12..2026-06, used to develop s10_v2: net=-301.01615, closed=306, forced=2, win=74.51%, exp=-0.983713, PF=0.934, DD=3.04%, Sharpe=-0.249
+  val s2_optimized_v43 = TestStrategy(
+    indicator = Indicator.compositeAnyOf(
+      Indicator.LinesCrossing(
+        source = ValueSource.HLC3,
+        line1Transformation = ValueTransformation.JMA(length = 16, phase = -100, power = 4),
+        line2Transformation = ValueTransformation.JMA(length = 31, phase = -63, power = 2)
+      ),
+      Indicator.ThresholdCrossing(
+        source = ValueSource.Close,
+        transformation = ValueTransformation.RSI(length = 41),
+        upperBoundary = 50.0,
+        lowerBoundary = 47.0
+      ),
+      Indicator.VolatilityRegimeDetection(atrLength = 38, smoothingType = ValueTransformation.SMA(length = 27))
+    ),
+    rules = s2_optimized.rules
   )
 
   // GA-optimized indicator params for s5_optimized_v2 (rules unchanged). Training fitness leader from ga-optimisation-2026-09-06-0219-s5_optimized_v2_shuffle.md (training 1.128736 -> validation 0.000000, retaining 0.0%), shuffled GA.
@@ -1749,5 +3144,223 @@ object TestStrategy {
       priceStopClose
     ),
     rules = s5_optimized_v2.rules
+  )
+
+  // Found by ga-optimisation-2026-12-24-1640-s5_optimized_v3_ga_refine.md (GA, starting from s5_optimized_v3). Changed: trend line, band
+  // average, deviation length, regime ATR, regime average, RSI length, upper RSI bound, lower RSI bound and stop distance.
+  // Reference only: not tested. Final rank 1 and highest search score: old score 0.507355 on the searched years, 0.000000 on
+  // 2025-08..2025-11.
+  // 2021-07..2025-06, searched: net=7962.18320, closed=1677, forced=2, win=62.91%, exp=4.747873, PF=1.382, DD=0.99%, Sharpe=2.680
+  // 2025-12..2026-06, used to develop s10_v2: net=406.65073, closed=255, forced=2, win=56.47%, exp=1.594709, PF=1.144, DD=0.98%, Sharpe=0.880
+  val s5_optimized_v30 = TestStrategy(
+    indicator = Indicator.compositeAnyOf(
+      Indicator
+        .TrendChangeDetection(source = ValueSource.HLC3, transformation = ValueTransformation.JMA(length = 61, phase = 44, power = 1)),
+      Indicator.BollingerBands(
+        source = ValueSource.Close,
+        middleBand = ValueTransformation.SMA(length = 38),
+        stdDevLength = 44,
+        stdDevMultiplier = 2.4
+      ),
+      Indicator.VolatilityRegimeDetection(atrLength = 23, smoothingType = ValueTransformation.SMA(length = 52)),
+      Indicator.ThresholdCrossing(
+        source = ValueSource.Close,
+        transformation = ValueTransformation.RSI(length = 6),
+        upperBoundary = 72.0,
+        lowerBoundary = 27.0
+      ),
+      Indicator.ValueTracking(role = ValueRole.Momentum, source = ValueSource.Close, transformation = ValueTransformation.RSI(length = 14)),
+      priceStopAtr,
+      priceStopClose
+    ),
+    rules = s5Rules(atrStop = 18.0)
+  )
+
+  // Found by ga-optimisation-2026-12-24-1655-s5_optimized_v3_ga_explore.md (GA, starting from s5_optimized_v3). Changed: trend line, band
+  // average, deviation length, regime ATR, regime average, RSI length, upper RSI bound, lower RSI bound and stop distance.
+  // Reference only: not tested. Final rank 1 and highest search score: old score 0.546043 on the searched years, 0.000000 on
+  // 2025-08..2025-11.
+  // 2021-07..2025-06, searched: net=7933.47390, closed=1683, forced=2, win=63.58%, exp=4.713888, PF=1.375, DD=1.29%, Sharpe=2.449
+  // 2025-12..2026-06, used to develop s10_v2: net=545.77476, closed=257, forced=2, win=57.98%, exp=2.123637, PF=1.198, DD=0.98%, Sharpe=1.618
+  val s5_optimized_v31 = TestStrategy(
+    indicator = Indicator.compositeAnyOf(
+      Indicator
+        .TrendChangeDetection(source = ValueSource.HLC3, transformation = ValueTransformation.JMA(length = 60, phase = 8, power = 1)),
+      Indicator.BollingerBands(
+        source = ValueSource.Close,
+        middleBand = ValueTransformation.SMA(length = 38),
+        stdDevLength = 44,
+        stdDevMultiplier = 2.4
+      ),
+      Indicator.VolatilityRegimeDetection(atrLength = 23, smoothingType = ValueTransformation.SMA(length = 52)),
+      Indicator.ThresholdCrossing(
+        source = ValueSource.Close,
+        transformation = ValueTransformation.RSI(length = 6),
+        upperBoundary = 72.0,
+        lowerBoundary = 27.0
+      ),
+      Indicator.ValueTracking(role = ValueRole.Momentum, source = ValueSource.Close, transformation = ValueTransformation.RSI(length = 14)),
+      priceStopAtr,
+      priceStopClose
+    ),
+    rules = s5Rules(atrStop = 9.5)
+  )
+
+  // Found by scga-optimisation-2026-12-24-1711-s5_optimized_v3_scga_explore.md (SCGA, starting from s5_optimized_v3). Changed: trend line,
+  // band average, deviation length, band multiplier, regime ATR, regime average, RSI length, lower RSI bound, stop ATR and stop distance.
+  // Reference only: not tested. Final rank 1 and highest search score: old score 0.592788 on the searched years, 0.000000 on
+  // 2025-08..2025-11.
+  // 2021-07..2025-06, searched: net=7537.51192, closed=1471, forced=3, win=65.87%, exp=5.124073, PF=1.576, DD=1.11%, Sharpe=3.319
+  // 2025-12..2026-06, used to develop s10_v2: net=874.22190, closed=217, forced=1, win=67.28%, exp=4.028672, PF=1.555, DD=0.61%, Sharpe=2.293
+  val s5_optimized_v32 = TestStrategy(
+    indicator = Indicator.compositeAnyOf(
+      Indicator
+        .TrendChangeDetection(source = ValueSource.HLC3, transformation = ValueTransformation.JMA(length = 90, phase = 61, power = 3)),
+      Indicator.BollingerBands(
+        source = ValueSource.Close,
+        middleBand = ValueTransformation.SMA(length = 70),
+        stdDevLength = 46,
+        stdDevMultiplier = 2.8
+      ),
+      Indicator.VolatilityRegimeDetection(atrLength = 14, smoothingType = ValueTransformation.SMA(length = 19)),
+      Indicator.ThresholdCrossing(
+        source = ValueSource.Close,
+        transformation = ValueTransformation.RSI(length = 5),
+        upperBoundary = 68.0,
+        lowerBoundary = 33.0
+      ),
+      Indicator.ValueTracking(role = ValueRole.Momentum, source = ValueSource.Close, transformation = ValueTransformation.RSI(length = 14)),
+      Indicator
+        .ValueTracking(role = ValueRole.Volatility, source = ValueSource.Close, transformation = ValueTransformation.ATR(length = 30)),
+      priceStopClose
+    ),
+    rules = s5Rules(atrStop = 9.5)
+  )
+
+  // Found by ga-optimisation-2026-12-24-2245-s5_optimized_v3_ga_refine.md (GA, starting from s5_optimized_v3). Changed: trend line, band
+  // average, deviation length, band multiplier, regime ATR, regime average, RSI length, upper RSI bound, lower RSI bound, stop ATR and
+  // stop distance.
+  // Reference only: not tested. Highest search score, final rank 2: t-statistic score 2.045501 on the searched years, -1.903400 on
+  // 2025-08..2025-11.
+  // 2021-07..2025-06, searched: net=7320.59729, closed=1482, forced=2, win=64.91%, exp=4.939674, PF=1.411, DD=1.19%, Sharpe=2.782
+  // 2025-12..2026-06, used to develop s10_v2: net=395.75438, closed=202, forced=0, win=59.41%, exp=1.959180, PF=1.162, DD=0.93%, Sharpe=0.956
+  val s5_optimized_v33 = TestStrategy(
+    indicator = Indicator.compositeAnyOf(
+      Indicator
+        .TrendChangeDetection(source = ValueSource.HLC3, transformation = ValueTransformation.JMA(length = 74, phase = 48, power = 1)),
+      Indicator.BollingerBands(
+        source = ValueSource.Close,
+        middleBand = ValueTransformation.SMA(length = 50),
+        stdDevLength = 43,
+        stdDevMultiplier = 2.6
+      ),
+      Indicator.VolatilityRegimeDetection(atrLength = 25, smoothingType = ValueTransformation.SMA(length = 36)),
+      Indicator.ThresholdCrossing(
+        source = ValueSource.Close,
+        transformation = ValueTransformation.RSI(length = 6),
+        upperBoundary = 72.0,
+        lowerBoundary = 28.0
+      ),
+      Indicator.ValueTracking(role = ValueRole.Momentum, source = ValueSource.Close, transformation = ValueTransformation.RSI(length = 14)),
+      Indicator
+        .ValueTracking(role = ValueRole.Volatility, source = ValueSource.Close, transformation = ValueTransformation.ATR(length = 19)),
+      priceStopClose
+    ),
+    rules = s5Rules(atrStop = 11.5)
+  )
+
+  // Found by ga-optimisation-2026-12-24-2259-s5_optimized_v3_ga_explore.md (GA, starting from s5_optimized_v3). Changed: trend line, band
+  // average, deviation length, band multiplier, regime ATR, regime average, RSI length, upper RSI bound, lower RSI bound, stop ATR and
+  // stop distance.
+  // Reference only: not tested. Highest search score, final rank 2: t-statistic score 1.767835 on the searched years, -0.647400 on
+  // 2025-08..2025-11.
+  // 2021-07..2025-06, searched: net=5348.83708, closed=1454, forced=1, win=61.49%, exp=3.678705, PF=1.249, DD=2.07%, Sharpe=1.547
+  // 2025-12..2026-06, used to develop s10_v2: net=248.61782, closed=211, forced=0, win=60.19%, exp=1.178284, PF=1.096, DD=1.03%, Sharpe=0.560
+  val s5_optimized_v34 = TestStrategy(
+    indicator = Indicator.compositeAnyOf(
+      Indicator
+        .TrendChangeDetection(source = ValueSource.HLC3, transformation = ValueTransformation.JMA(length = 61, phase = 48, power = 1)),
+      Indicator.BollingerBands(
+        source = ValueSource.Close,
+        middleBand = ValueTransformation.SMA(length = 50),
+        stdDevLength = 47,
+        stdDevMultiplier = 2.5
+      ),
+      Indicator.VolatilityRegimeDetection(atrLength = 22, smoothingType = ValueTransformation.SMA(length = 58)),
+      Indicator.ThresholdCrossing(
+        source = ValueSource.Close,
+        transformation = ValueTransformation.RSI(length = 8),
+        upperBoundary = 67.0,
+        lowerBoundary = 28.0
+      ),
+      Indicator.ValueTracking(role = ValueRole.Momentum, source = ValueSource.Close, transformation = ValueTransformation.RSI(length = 14)),
+      Indicator
+        .ValueTracking(role = ValueRole.Volatility, source = ValueSource.Close, transformation = ValueTransformation.ATR(length = 21)),
+      priceStopClose
+    ),
+    rules = s5Rules(atrStop = 10.5)
+  )
+
+  // Found by scga-optimisation-2026-12-24-2313-s5_optimized_v3_scga_explore.md (SCGA, starting from s5_optimized_v3). Changed: trend line,
+  // band average, deviation length, band multiplier, regime ATR, regime average, upper RSI bound, lower RSI bound, stop ATR and stop
+  // distance.
+  // Reference only: failed the long-history test (t=-0.28). Final rank 1: t-statistic score 1.882404 on the searched years, 0.599300 on
+  // 2025-08..2025-11.
+  // 2021-07..2025-06, searched: net=8688.18564, closed=1522, forced=3, win=64.85%, exp=5.708401, PF=1.349, DD=3.02%, Sharpe=1.852
+  // 2025-12..2026-06, used to develop s10_v2: net=-354.46608, closed=218, forced=3, win=59.17%, exp=-1.625991, PF=0.909, DD=1.76%, Sharpe=-0.607
+  val s5_optimized_v35 = TestStrategy(
+    indicator = Indicator.compositeAnyOf(
+      Indicator
+        .TrendChangeDetection(source = ValueSource.HLC3, transformation = ValueTransformation.JMA(length = 97, phase = -2, power = 1)),
+      Indicator.BollingerBands(
+        source = ValueSource.Close,
+        middleBand = ValueTransformation.SMA(length = 71),
+        stdDevLength = 50,
+        stdDevMultiplier = 2.3
+      ),
+      Indicator.VolatilityRegimeDetection(atrLength = 9, smoothingType = ValueTransformation.SMA(length = 7)),
+      Indicator.ThresholdCrossing(
+        source = ValueSource.Close,
+        transformation = ValueTransformation.RSI(length = 10),
+        upperBoundary = 70.0,
+        lowerBoundary = 31.0
+      ),
+      Indicator.ValueTracking(role = ValueRole.Momentum, source = ValueSource.Close, transformation = ValueTransformation.RSI(length = 14)),
+      Indicator
+        .ValueTracking(role = ValueRole.Volatility, source = ValueSource.Close, transformation = ValueTransformation.ATR(length = 13)),
+      priceStopClose
+    ),
+    rules = s5Rules(atrStop = 19.5)
+  )
+
+  // Found by scga-optimisation-2026-12-24-2313-s5_optimized_v3_scga_explore.md (SCGA, starting from s5_optimized_v3). Changed: trend line,
+  // band average, deviation length, band multiplier, regime ATR, regime average, RSI length, lower RSI bound and stop ATR.
+  // Reference only: not tested. Highest search score, final rank 3: t-statistic score 2.309765 on the searched years, -2.937400 on
+  // 2025-08..2025-11.
+  // 2021-07..2025-06, searched: net=7704.65783, closed=1529, forced=2, win=66.71%, exp=5.039018, PF=1.480, DD=1.04%, Sharpe=3.312
+  // 2025-12..2026-06, used to develop s10_v2: net=589.64371, closed=219, forced=1, win=66.67%, exp=2.692437, PF=1.289, DD=0.83%, Sharpe=1.504
+  val s5_optimized_v36 = TestStrategy(
+    indicator = Indicator.compositeAnyOf(
+      Indicator
+        .TrendChangeDetection(source = ValueSource.HLC3, transformation = ValueTransformation.JMA(length = 74, phase = -31, power = 2)),
+      Indicator.BollingerBands(
+        source = ValueSource.Close,
+        middleBand = ValueTransformation.SMA(length = 70),
+        stdDevLength = 46,
+        stdDevMultiplier = 2.8
+      ),
+      Indicator.VolatilityRegimeDetection(atrLength = 9, smoothingType = ValueTransformation.SMA(length = 25)),
+      Indicator.ThresholdCrossing(
+        source = ValueSource.Close,
+        transformation = ValueTransformation.RSI(length = 5),
+        upperBoundary = 68.0,
+        lowerBoundary = 27.0
+      ),
+      Indicator.ValueTracking(role = ValueRole.Momentum, source = ValueSource.Close, transformation = ValueTransformation.RSI(length = 14)),
+      Indicator
+        .ValueTracking(role = ValueRole.Volatility, source = ValueSource.Close, transformation = ValueTransformation.ATR(length = 20)),
+      priceStopClose
+    ),
+    rules = s5Rules(atrStop = 14.0)
   )
 }
