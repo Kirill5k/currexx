@@ -7,6 +7,8 @@ final case class CurrencyPair(base: Currency, quote: Currency):
   override def toString: String = s"${base.code}${quote.code}"
 
 object CurrencyPair:
+  extension (pair: CurrencyPair) def pipSize: BigDecimal = if (pair.quote.code == "JPY") BigDecimal("0.01") else BigDecimal("0.0001")
+
   inline def from(strRepr: String): Either[String, CurrencyPair] =
     for
       pair <- Either.cond(
