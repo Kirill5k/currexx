@@ -14,10 +14,13 @@ object BatchBacktester extends IOApp.Simple {
 
   /** The test years are not here on purpose. Years that are looked at while a strategy is being tuned are no longer a fair test of it. */
   val periods: List[(DateRange, String)] =
-    MarketDataProvider.searchedYears.split(partMonths = 12).map(_ -> "searched by the optimiser") ++ List(
-      MarketDataProvider.searchedYears          -> "all of the above as one run",
-      DateRange.inclusive("2025-12", "2026-06") -> "reused for developing s10_v2"
-    )
+    MarketDataProvider.searchedYears
+      .split(partMonths = 12)
+      .map(_ -> "searched by the optimiser") ++
+      List(
+        MarketDataProvider.searchedYears          -> "all of the above as one run",
+        DateRange.inclusive("2025-12", "2026-06") -> "reused for developing s10_v2"
+      )
 
   private val riskSettings = RiskSettings()
 
